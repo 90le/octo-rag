@@ -86,7 +86,9 @@ func appendRecoveryControls(t *testing.T, db *gorm.DB, task im.OctoTaskRef, stat
 }
 
 func TestOctoTeamRecoveryTaskControlRealAdapter(t *testing.T) {
+	t.Parallel()
 	t.Run("pending supplement is applied by real resume and delivery callback", func(t *testing.T) {
+		t.Parallel()
 		source, tc, task, original := prepareTeamTaskRecoverySource(t)
 		db := snapshotTeamTaskDB(t, source.adapter.db)
 		appendRecoveryControls(t, db, task, "running")
@@ -162,6 +164,7 @@ func TestOctoTeamRecoveryTaskControlRealAdapter(t *testing.T) {
 	})
 
 	t.Run("durable stop prevents real recovery delivery and claims no isolation", func(t *testing.T) {
+		t.Parallel()
 		source, tc, task, original := prepareTeamTaskRecoverySource(t)
 		db := snapshotTeamTaskDB(t, source.adapter.db)
 		stopAt := time.Now().UTC().Add(-time.Minute)
@@ -208,6 +211,7 @@ func TestOctoTeamRecoveryTaskControlRealAdapter(t *testing.T) {
 	})
 
 	t.Run("recovery lease loss preserves its first failure cause", func(t *testing.T) {
+		t.Parallel()
 		source, tc, task, original := prepareTeamTaskRecoverySource(t)
 		db := snapshotTeamTaskDB(t, source.adapter.db)
 		appendRecoveryControls(t, db, task, "running")

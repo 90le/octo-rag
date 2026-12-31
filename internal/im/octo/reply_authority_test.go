@@ -8,6 +8,7 @@ import (
 )
 
 func TestReplyAuthorityAllowsSuccessfulBindingButNotPartialRevocation(t *testing.T) {
+	t.Parallel()
 	old := &im.ExecutionScope{AccountID: "a", ScopeID: "s", Revision: "r", KnowledgeBaseIDs: []string{"a", "b"}, ReadIssueScopeIDs: []string{"s"}}
 	current := *old
 	current.KnowledgeBaseIDs = []string{"a", "b", "created"}
@@ -29,6 +30,7 @@ func TestReplyAuthorityAllowsSuccessfulBindingButNotPartialRevocation(t *testing
 }
 
 func TestReplyAuthorityRejectsDraftAfterManagementRevocationWithReadBindingRetained(t *testing.T) {
+	t.Parallel()
 	old := &im.ExecutionScope{AccountID: "a", ScopeID: "s", Revision: "r", KnowledgeBaseIDs: []string{"kb"}, ManageKnowledgeBaseIDs: []string{"kb"}, CanManageScope: true}
 	current := *old
 	if !permitsReply(encodeAuthority(old), &current) {
@@ -51,6 +53,7 @@ func TestReplyAuthorityRejectsDraftAfterManagementRevocationWithReadBindingRetai
 }
 
 func TestReplyAuthorityRejectsRevokedPublicWebEvidence(t *testing.T) {
+	t.Parallel()
 	old := &im.ExecutionScope{AccountID: "a", ScopeID: "group", Revision: "r", KnowledgeBaseIDs: []string{"kb"}, AllowPublicWeb: true}
 	current := *old
 	if !permitsReply(encodeAuthority(old), &current) {
@@ -68,6 +71,7 @@ func TestReplyAuthorityRejectsRevokedPublicWebEvidence(t *testing.T) {
 }
 
 func TestReplyAuthorityRejectsRevokedProjectCapability(t *testing.T) {
+	t.Parallel()
 	old := &im.ExecutionScope{KnowledgeBaseIDs: []string{"kb"}, Revision: "r", AllowProject: true}
 	current := *old
 	if !permitsReply(encodeAuthority(old), &current) {
@@ -80,6 +84,7 @@ func TestReplyAuthorityRejectsRevokedProjectCapability(t *testing.T) {
 }
 
 func TestReplyAuthorityAllowsOpenKnowledgeRevisionWidening(t *testing.T) {
+	t.Parallel()
 	old := &im.ExecutionScope{
 		AccountID: "a", ScopeID: "s", Revision: "ch1ag1ts1:open:rev1",
 		OpenOriginals: "rev1", KnowledgeBaseIDs: []string{"kb-a"}, OriginalKnowledgeBaseIDs: []string{"kb-a"},
@@ -128,6 +133,7 @@ func TestReplyAuthorityAllowsOpenKnowledgeRevisionWidening(t *testing.T) {
 }
 
 func TestLiveOriginalScopeRevocation(t *testing.T) {
+	t.Parallel()
 	old := &im.ExecutionScope{
 		AccountID: "a", ScopeID: "group", Revision: "r", OpenOriginals: types.IMOriginalsLiveMode,
 		KnowledgeBaseIDs: []string{"a", "b"}, OriginalKnowledgeBaseIDs: []string{"a", "b"}, AllowOriginalDelivery: true,
@@ -144,6 +150,7 @@ func TestLiveOriginalScopeRevocation(t *testing.T) {
 }
 
 func TestLiveUnbindReceiptIsLimitedToTheConfirmedLibrary(t *testing.T) {
+	t.Parallel()
 	old := &im.ExecutionScope{
 		AccountID: "a", ScopeID: "s", Revision: "r", CanManageScope: true, ManageKnowledgeBaseIDs: []string{"a", "b"},
 		KnowledgeBaseIDs: []string{"a", "b"}, OriginalKnowledgeBaseIDs: []string{"a", "b"}, OpenOriginals: types.IMOriginalsLiveMode, AllowOriginalDelivery: true,

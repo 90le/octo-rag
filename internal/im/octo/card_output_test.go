@@ -10,6 +10,7 @@ import (
 )
 
 func TestOutputProgressSummary(t *testing.T) {
+	t.Parallel()
 	for _, team := range []bool{false, true} {
 		card := &progressCard{message: &im.IncomingMessage{ChatType: im.ChatTypeGroup}, updates: make(chan struct{}, 1)}
 		if team {
@@ -38,6 +39,7 @@ func TestOutputProgressSummary(t *testing.T) {
 }
 
 func TestOutputStatusPriority(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		state   string
 		waiting bool
@@ -63,6 +65,7 @@ func TestOutputStatusPriority(t *testing.T) {
 }
 
 func TestOutputStagedIsNotPendingDelivery(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"reasoning", "answering", "completed"} {
 		data := map[string]any{"state": state, "statusLabel": "原状态", "collapsedSummary": "进度"}
 		appendOutput(data, readOutput(`{"Saved":3,"Staged":3}`), false)

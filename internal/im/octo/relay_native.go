@@ -44,9 +44,20 @@ type RelayNative struct {
 	questionConfirmed   func()
 	// These values come only from the previously delivered turn in the same
 	// authenticated employee session. A gap never permits unquoted replies.
-	previousChild string
-	previousEnd   uint32
-	settled       *settledSyncCache
+	previousChild      string
+	previousEnd        uint32
+	settled            *settledSyncCache
+	settleWaitOverride *time.Duration
+}
+
+func (n *RelayNative) settleWait() time.Duration {
+	if n != nil && n.settleWaitOverride != nil {
+		return *n.settleWaitOverride
+	}
+	if n != nil && n.Adapter != nil {
+		return n.Adapter.relaySettleWait()
+	}
+	return defaultRelaySettleWait
 }
 
 type settledSyncKey struct {
@@ -104,12 +115,6 @@ const (
 	settledSyncMaxUses = 2
 	relayScanStateTTL  = 15 * time.Minute
 )
-
-// relayAdaptiveSettleWait bounds the quiet-period confirmation for dedicated
-// non-[RELAY_DONE] replies. Waking early on a WS remote wakeup avoids blind
-// sleeps during multi-chunk bursts, while already-stabilized replies skip
-// waiting completely.
-var relayAdaptiveSettleWait = 400 * time.Millisecond
 
 func (c *settledSyncCache) getScan(t oi.RelayTarget, child, question string, start uint32) (relayScanState, bool) {
 	if c == nil || start == 0 {
@@ -526,7 +531,6 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 		}
 		return page, nil
 	}
-
 	now := time.Now()
 	end := relayBodyEnd(page.Messages)
 	endSeq := page.Messages[end].Seq
@@ -544,13 +548,14 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 	// Wait only the remaining adaptive settle window (not a mandatory 2s blind
 	// sleep). An early WS wakeup may trigger an early re-sync to detect
 	// [RELAY_DONE] or newly arrived chunks, but MUST NOT prematurely finalize
-	// an unchanged non-[RELAY_DONE] reply before relayAdaptiveSettleWait elapses.
+	// an unchanged non-[RELAY_DONE] reply before settleWait elapses.
+	settleWait := n.settleWait()
 	wakeCh, unsubWake := collaboration.SubscribeRemoteWakeup(child)
 	defer unsubWake()
 
 	for {
 		wokeEarly := false
-		remaining := relayAdaptiveSettleWait - time.Since(state.bodyObservedAt)
+		remaining := settleWait - time.Since(state.bodyObservedAt)
 		if remaining > 0 {
 			timer := time.NewTimer(remaining)
 			select {
@@ -562,6 +567,8 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 				wokeEarly = true
 			case <-timer.C:
 			}
+		} else if err := ctx.Err(); err != nil {
+			return oi.RelayReplyPage{}, err
 		}
 
 		if err := n.verify(withoutForceFresh(ctx), t); err != nil {
@@ -603,7 +610,7 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 			// Preserve the cursor until the complete set has settled.
 			return oi.RelayReplyPage{Complete: true}, nil
 		}
-		if wokeEarly && time.Since(state.bodyObservedAt) < relayAdaptiveSettleWait {
+		if wokeEarly && settleWait > 0 && time.Since(state.bodyObservedAt) < settleWait {
 			// Spurious or delayed WS wakeup for the already-observed message:
 			// keep waiting for the remainder of the quiet period.
 			continue

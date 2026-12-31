@@ -24,6 +24,7 @@ import (
 )
 
 func TestConnectionCancellationClosesSocketBeforeAuthentication(t *testing.T) {
+	t.Parallel()
 	connected := make(chan struct{})
 	closed := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +79,7 @@ func TestConnectionCancellationClosesSocketBeforeAuthentication(t *testing.T) {
 }
 
 func TestRejectUntrustedSocketOrigins(t *testing.T) {
+	t.Parallel()
 	for _, address := range []string{"ws://im.deepminer.com.cn/ws", "wss://evil.test/ws", "wss://im.deepminer.com.cn.evil.test/ws", "wss://user@im.deepminer.com.cn/ws", "wss://im.deepminer.com.cn:444/ws"} {
 		err := RunConnection(context.Background(), Credentials{UID: "bot", Token: "test", URL: address}, func(context.Context, *Message) error { return nil })
 		if err == nil || !strings.Contains(err.Error(), "untrusted") {

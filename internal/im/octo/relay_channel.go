@@ -263,6 +263,8 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 	}
 	a.api.base = f.source.api.base
 	a.api.http = f.source.api.http
+	a.api.readBackoffs = f.source.api.readBackoffs
+	a.testTimings = f.source.testTimings
 	check := func(ctx context.Context, target oi.RelayTarget) error {
 		fresh := isForceFresh(ctx)
 		freshTarget := fresh || isFreshTargetOnly(ctx)

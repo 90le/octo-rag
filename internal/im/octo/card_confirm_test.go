@@ -129,6 +129,7 @@ func confirmationFixture(t *testing.T) (*Adapter, octobusiness.Proposal, *atomic
 }
 
 func TestCardConfirmationBindsIdentityAndNeverReplays(t *testing.T) {
+	t.Parallel()
 	a, p, calls := confirmationFixture(t)
 	ctx := context.Background()
 	// A previously sent card remains usable by its owner even if its original
@@ -229,6 +230,7 @@ func TestCardConfirmationBindsIdentityAndNeverReplays(t *testing.T) {
 }
 
 func TestCardCancellationUsesCurrentDisplayNameWithoutEmptyQuote(t *testing.T) {
+	t.Parallel()
 	a, p, calls := confirmationFixture(t)
 	scope := &im.ExecutionScope{
 		AccountID: "account", ScopeID: "scope", Revision: "r", SenderName: "丘😀",
@@ -284,6 +286,7 @@ func TestCardCancellationUsesCurrentDisplayNameWithoutEmptyQuote(t *testing.T) {
 }
 
 func TestCardConfirmationCancelExpiryAndRevocation(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"cancel", "expired", "revoked"} {
 		t.Run(scenario, func(t *testing.T) {
 			a, p, calls := confirmationFixture(t)
@@ -338,6 +341,7 @@ func TestCardConfirmationCancelExpiryAndRevocation(t *testing.T) {
 }
 
 func TestCardEventPollingKeepsUnknownAndFindsLateCollidingEvents(t *testing.T) {
+	t.Parallel()
 	a, p, calls := confirmationFixture(t)
 	var polls atomic.Int32
 	var acknowledgements atomic.Int32
@@ -384,6 +388,7 @@ func TestCardEventPollingKeepsUnknownAndFindsLateCollidingEvents(t *testing.T) {
 }
 
 func TestCardEventPollingDoesNotSkipCollisionAtFullPageBoundary(t *testing.T) {
+	t.Parallel()
 	a, p, calls := confirmationFixture(t)
 	var reads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -434,6 +439,7 @@ func TestCardEventPollingDoesNotSkipCollisionAtFullPageBoundary(t *testing.T) {
 }
 
 func TestCardQueuedWorkRecoversWithoutReplayingMutation(t *testing.T) {
+	t.Parallel()
 	a, p, calls := confirmationFixture(t)
 	e := storedCardEvent{
 		TenantID:    a.tenantID,
@@ -469,6 +475,7 @@ func TestCardQueuedWorkRecoversWithoutReplayingMutation(t *testing.T) {
 }
 
 func TestCardConfirmationRetriesOnlyPreExecutionFailure(t *testing.T) {
+	t.Parallel()
 	a, p, calls := confirmationFixture(t)
 	e := storedCardEvent{
 		TenantID:    a.tenantID,

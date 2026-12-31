@@ -4,26 +4,18 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/utils"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func scheduledAdapter(t *testing.T) (*Adapter, im.OctoReportSchedule) {
 	t.Helper()
-	t.Setenv("SYSTEM_AES_KEY", "01234567890123456789012345678901")
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "schedule-policy.db")), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, _ := db.DB()
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db := openFastMemorySQLite(t, false)
+	var err error
 	if err = db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.Connection{}, &octointegration.KnowledgeManagementGrant{}); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +54,7 @@ func scheduledAdapter(t *testing.T) (*Adapter, im.OctoReportSchedule) {
 }
 
 func TestScheduledChildScopeUsesNativeShortID(t *testing.T) {
+	t.Parallel()
 	a, schedule := scheduledAdapter(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/bot/groups/group/threads/2098355867442221056" {
@@ -78,6 +71,7 @@ func TestScheduledChildScopeUsesNativeShortID(t *testing.T) {
 }
 
 func TestScheduledPrivateChildRequiresCurrentParentMembership(t *testing.T) {
+	t.Parallel()
 	a, schedule := scheduledAdapter(t)
 	schedule.RecipientType = "private"
 	schedule.RecipientUID = "owner"
@@ -101,6 +95,7 @@ func TestScheduledPrivateChildRequiresCurrentParentMembership(t *testing.T) {
 }
 
 func TestScheduledDeliveryDeniesDifferentTenantAndDisabledChannel(t *testing.T) {
+	t.Parallel()
 	a, schedule := scheduledAdapter(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("denied schedule reached platform") }))
 	defer server.Close()

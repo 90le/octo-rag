@@ -14,6 +14,7 @@ import (
 )
 
 func TestRelayReceiptNativeOrigin(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		channel string
 		kind    byte
@@ -45,6 +46,7 @@ func TestRelayReceiptNativeOrigin(t *testing.T) {
 }
 
 func TestRelayReceiptUnknownNeverRetries(t *testing.T) {
+	t.Parallel()
 	a, p := scenarioAdapter(t, supportedProgressProfile)
 	msg := scenarioInput(t, a, "alice", "42", "room", 2)
 	ctx, id := relayReceiptContext(t.Context())
@@ -69,6 +71,7 @@ func TestRelayReceiptUnknownNeverRetries(t *testing.T) {
 }
 
 func TestRelayReceiptReservesBeforeSend(t *testing.T) {
+	t.Parallel()
 	a, _ := scenarioAdapter(t, supportedProgressProfile)
 	msg := scenarioInput(t, a, "alice", "22", "room", 2)
 	require.NoError(t, a.db.Create(&octobusiness.Contact{
@@ -112,6 +115,7 @@ func TestRelayReceiptReservesBeforeSend(t *testing.T) {
 }
 
 func TestRelayReceiptDeniesRedirectSplitAndRevocation(t *testing.T) {
+	t.Parallel()
 	a, p := scenarioAdapter(t, supportedProgressProfile)
 	msg := scenarioInput(t, a, "alice", "23", "room", 2)
 	ctx, id := relayReceiptContext(t.Context())

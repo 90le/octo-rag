@@ -26,6 +26,7 @@ import (
 )
 
 func TestRelayLeadDiscoveryAndPinnedDelivery(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"single", "batch", "stale", "unrelated"} {
 		t.Run(tc, func(t *testing.T) {
 			f := newRelayFlow(t)
@@ -104,6 +105,7 @@ func TestRelayLeadDiscoveryAndPinnedDelivery(t *testing.T) {
 }
 
 func TestRelayLeadRebuildOnlyPreviouslyAskedClause(t *testing.T) {
+	t.Parallel()
 	original := "Example 如何配置？Sample 如何使用？"
 	part := "Example 如何配置？"
 	proof := "lead:" + relayKey("plan")[:48] + ":" + relayKey(part) + ":" + strconv.Itoa(len(part))
@@ -125,6 +127,7 @@ func TestRelayLeadRebuildOnlyPreviouslyAskedClause(t *testing.T) {
 }
 
 func TestRelayLeadContinuationUsesOnlyPriorAuthorizedMember(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	for _, tc := range []struct {
@@ -173,6 +176,7 @@ func (b *syncLogBuffer) String() string {
 }
 
 func TestRelayLeadDiscoveryDiagnostics(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	path := f.activate(t, "Example", "expert_bot")
 	targetID := strings.TrimPrefix(path, "/targets/")
@@ -226,6 +230,7 @@ func TestRelayLeadDiscoveryDiagnostics(t *testing.T) {
 }
 
 func TestRelayLeadDiscoveryExplicitMultiTargetAndPrefixed(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.additionalFlow = true
 	t1 := strings.TrimPrefix(f.activate(t, "ADM", "expert_bot"), "/targets/")
@@ -270,6 +275,7 @@ func TestRelayLeadDiscoveryExplicitMultiTargetAndPrefixed(t *testing.T) {
 }
 
 func TestRelayLeadSixTargetsMultiBatchAndRecovery(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		maxBatch int
@@ -278,6 +284,7 @@ func TestRelayLeadSixTargetsMultiBatchAndRecovery(t *testing.T) {
 		{"single_concurrent_batch_of_6", 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRelayFlow(t)
 			const dest = "/v1/bot/groups/" + testRelayGroup
 			const source = "/v1/bot/groups/" + flowOrigin + "/members"
@@ -429,6 +436,7 @@ func TestRelayLeadSixTargetsMultiBatchAndRecovery(t *testing.T) {
 }
 
 func TestRelayZeroSilentDropSixBucketsWarnf(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.additionalFlow = true
 
@@ -547,6 +555,7 @@ func TestRelayZeroSilentDropSixBucketsWarnf(t *testing.T) {
 }
 
 func TestRelayLeadEightTargetBatchAndNineRejected(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	const dest = "/v1/bot/groups/" + testRelayGroup
 	const source = "/v1/bot/groups/" + flowOrigin + "/members"
@@ -685,6 +694,7 @@ func TestRelayLeadEightTargetBatchAndNineRejected(t *testing.T) {
 }
 
 func TestRelayLeadMultiTargetOutOfOrderAttributionConsistency(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	const dest = "/v1/bot/groups/" + testRelayGroup
 	const source = "/v1/bot/groups/" + flowOrigin + "/members"
@@ -874,6 +884,7 @@ func TestRelayLeadMultiTargetOutOfOrderAttributionConsistency(t *testing.T) {
 }
 
 func TestRelayDiscoveryPartialDegradationZeroLeak(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.additionalFlow = true
 	t1 := strings.TrimPrefix(f.activate(t, "ProdHealthy1", "expert_bot"), "/targets/")
@@ -929,6 +940,7 @@ func TestRelayDiscoveryPartialDegradationZeroLeak(t *testing.T) {
 }
 
 func TestDiscoverCapabilitiesLogsInspectFailure(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "TargetA", "expert_bot")
 
@@ -1009,6 +1021,7 @@ func TestDiscoverCapabilitiesLogsInspectFailure(t *testing.T) {
 }
 
 func TestDiscoveryShortOpaqueRefsAndInvalidRefError(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	baseRT := f.a.api.http.Transport
 	if baseRT == nil {
@@ -1061,6 +1074,7 @@ func TestDiscoveryShortOpaqueRefsAndInvalidRefError(t *testing.T) {
 }
 
 func TestMentionLeadingAndMultipleSpacesAndEnterpriseRelayDisclosure(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	baseRT := f.a.api.http.Transport
 	if baseRT == nil {

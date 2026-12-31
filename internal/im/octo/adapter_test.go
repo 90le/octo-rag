@@ -13,6 +13,7 @@ import (
 )
 
 func TestNormalizationPreservesScopeAndNativeIdentity(t *testing.T) {
+	t.Parallel()
 	a, _ := NewAdapter("bf_test", "knowledge_bot")
 	if m, err := a.Normalize(&wire.Message{ID: "0", Payload: json.RawMessage(`{"type":1000}`)}); err != nil || m != nil {
 		t.Fatal("system event stopped receiver")
@@ -50,6 +51,7 @@ func TestNormalizationPreservesScopeAndNativeIdentity(t *testing.T) {
 }
 
 func TestQuotedAttachmentKeepsNativeFileReference(t *testing.T) {
+	t.Parallel()
 	a, _ := NewAdapter("bf_test", "knowledge_bot")
 	for _, tc := range []struct{ payload, kind, name, key string }{
 		{
@@ -115,6 +117,7 @@ func TestQuotedAttachmentKeepsNativeFileReference(t *testing.T) {
 }
 
 func TestVoiceAndVideoDoNotFailSilentlyInDirectOrAddressedGroups(t *testing.T) {
+	t.Parallel()
 	a, _ := NewAdapter("bf_test", "bot")
 	for _, tc := range []struct {
 		payload, kind string
@@ -149,6 +152,7 @@ func TestVoiceAndVideoDoNotFailSilentlyInDirectOrAddressedGroups(t *testing.T) {
 }
 
 func TestReplyUsesOriginalTargetQuoteAndUTF16Mention(t *testing.T) {
+	t.Parallel()
 	var sent map[string]json.RawMessage
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer bf_test" {
@@ -195,6 +199,7 @@ func TestReplyUsesOriginalTargetQuoteAndUTF16Mention(t *testing.T) {
 }
 
 func TestAPIRejectsRedirectAndDoesNotEchoSecrets(t *testing.T) {
+	t.Parallel()
 	called := false
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
 	defer destination.Close()
@@ -209,6 +214,7 @@ func TestAPIRejectsRedirectAndDoesNotEchoSecrets(t *testing.T) {
 }
 
 func TestRejectUnsignedCallbackAndUnsafeAttachment(t *testing.T) {
+	t.Parallel()
 	a, _ := NewAdapter("bf_test", "bot")
 	if a.VerifyCallback(nil) == nil {
 		t.Fatal("unsigned callback accepted")

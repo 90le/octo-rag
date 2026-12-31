@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/stretchr/testify/require"
@@ -88,9 +88,7 @@ func nativeFixture(t *testing.T) (*RelayNative, oi.RelayTarget, *atomic.Int32) {
 	})
 	target := oi.RelayTarget{TenantID: 1, Enabled: true, Revision: 2, ID: "target", GroupID: testRelayGroup, AccountID: "relay", BotUID: "expert_bot"}
 	claims := openNativeClaims(t, filepath.Join(t.TempDir(), "claims.db"))
-	migration, err := os.ReadFile("../../../migrations/sqlite/000087_octo_relay_runtime.up.sql")
-	require.NoError(t, err)
-	require.NoError(t, claims.db.Exec(string(migration)).Error)
+	require.NoError(t, claims.db.Exec(relayRuntimeMigrationSQL(t)).Error)
 	require.NoError(t, claims.db.Exec("ALTER TABLE octo_relay_claims ADD COLUMN confirmed_at BIGINT NOT NULL DEFAULT 0").Error)
 	require.NoError(t, claims.db.AutoMigrate(&oi.RelayTarget{}))
 	require.NoError(t, claims.db.Create(&target).Error)
@@ -104,6 +102,7 @@ func nativeFixture(t *testing.T) (*RelayNative, oi.RelayTarget, *atomic.Int32) {
 }
 
 func TestRelayNativeResumesWithReceipts(t *testing.T) {
+	t.Parallel()
 	n, target, writes := nativeFixture(t)
 	ctx := t.Context()
 	for range 2 {
@@ -145,6 +144,7 @@ func TestRelayNativeResumesWithReceipts(t *testing.T) {
 }
 
 func TestRelayNativeUnconfirmedAndRevoked(t *testing.T) {
+	t.Parallel()
 	n, target, writes := nativeFixture(t)
 	ctx := t.Context()
 	db := n.Claims.(relayClaims).db
@@ -180,6 +180,7 @@ func TestRelayNativeUnconfirmedAndRevoked(t *testing.T) {
 }
 
 func TestRelayNativeRequiresQuotedTerminal(t *testing.T) {
+	t.Parallel()
 	target := oi.RelayTarget{BotUID: "expert_bot"}
 	for _, msg := range []RelayMessage{
 		{Type: 1, SenderID: "other_bot", QuoteID: "500", Text: relayDone},
@@ -198,6 +199,7 @@ func TestRelayNativeRequiresQuotedTerminal(t *testing.T) {
 }
 
 func TestRelayPlainAssociation(t *testing.T) {
+	t.Parallel()
 	target := oi.RelayTarget{BotUID: "expert_bot"}
 	m := RelayMessage{ID: "501", Seq: 2, SenderID: target.BotUID, Type: 1, Text: "常规答复"}
 	read := func(m RelayMessage, exclusive bool) oi.RelayReply {
@@ -233,6 +235,7 @@ func TestRelayPlainAssociation(t *testing.T) {
 }
 
 func TestRelayNativeReplyForms(t *testing.T) {
+	t.Parallel()
 	const mention = `"mention":{"uids":["source_bot"],"entities":[{"uid":"source_bot","offset":0,"length":5}]}`
 	const quote = `"reply":{"message_id":500,"from_uid":"source_bot"}`
 	for _, tc := range []struct {
@@ -274,6 +277,7 @@ func TestRelayNativeReplyForms(t *testing.T) {
 }
 
 func TestRelayNativeCardAndFile(t *testing.T) {
+	t.Parallel()
 	const card = `{"type":17,"profile":"octo/v1","card_version":"1.5","card":{"type":"AdaptiveCard","version":"1.5","body":[{"type":"TextBlock","text":"答案\n[RELAY_DONE]"}]}}`
 	read := func(raw string) oi.RelayReply {
 		m, err := decodeRelayMessage(syncedGroupMessage{Sender: "expert_bot", Sequence: 2, ID: json.RawMessage("501"), Payload: json.RawMessage(raw)})
@@ -302,10 +306,34 @@ func TestRelayNativeCardAndFile(t *testing.T) {
 }
 
 func TestRelayFinalAfterProgress(t *testing.T) {
+	t.Parallel()
 	span := []oi.RelayReply{{Seq: 2, Kind: "text", Text: "答案"}, {Seq: 3, Kind: "file"}, {Seq: 4, Kind: "progress"}}
 	require.True(t, settleBody(span, 1))
 	require.Equal(t, 1, relayBodyEnd(span))
 	require.False(t, settleBody(span, 3))
 	span[0].Final = true
 	require.False(t, settleBody(span, 1))
+}
+
+func TestRelayNativeDefaultSettleWait(t *testing.T) {
+	t.Parallel()
+	var nilNative *RelayNative
+	require.Equal(t, 400*time.Millisecond, nilNative.settleWait())
+	n := &RelayNative{Adapter: &Adapter{}}
+	require.Equal(t, 400*time.Millisecond, n.settleWait())
+	custom := 5 * time.Millisecond
+	n.settleWaitOverride = &custom
+	require.Equal(t, custom, n.settleWait())
+	n.settleWaitOverride = nil
+	n.Adapter.setRelaySettleWaitForTest(time.Millisecond)
+	require.Equal(t, time.Millisecond, n.settleWait())
+	require.Equal(t, []time.Duration{80 * time.Millisecond, 240 * time.Millisecond, 600 * time.Millisecond}, (&apiClient{}).readBackoffSchedule())
+	require.Equal(t, []time.Duration{150 * time.Millisecond, 450 * time.Millisecond, 1200 * time.Millisecond}, (&Adapter{}).seqReconcileBackoffs())
+	require.Equal(t, []time.Duration{100 * time.Millisecond, 250 * time.Millisecond}, (&Adapter{}).gapRetryBackoffs())
+	initS, maxS := (&Adapter{}).relaySinglePollBounds()
+	require.Equal(t, time.Second, initS)
+	require.Equal(t, 5*time.Second, maxS)
+	initM, maxM := (&Adapter{}).relayMemberPollBounds()
+	require.Equal(t, 250*time.Millisecond, initM)
+	require.Equal(t, 4*time.Second, maxM)
 }

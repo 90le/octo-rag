@@ -33,6 +33,7 @@ const (
 // manual and the local file backend. Inspect both stored tool results and
 // the outbound native reply, without contacting a live Octo client.
 func TestOctoHistorySaveAndEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, question string }{
 		{"stage_three", saveNeutralFiles},
 		{"document_reply", manualQuestion},

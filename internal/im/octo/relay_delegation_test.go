@@ -17,6 +17,7 @@ import (
 const delegationThread = `{"group_no":"%s","short_id":"%s","channel_id":"%s","creator_uid":"source_bot","channel_type":5,"status":%d}`
 
 func TestRelayNaturalNativeQuestion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, question string
 		allowed        bool
@@ -73,6 +74,7 @@ func TestRelayNaturalNativeQuestion(t *testing.T) {
 }
 
 func TestRelayNaturalSourceDoesNotDropConditions(t *testing.T) {
+	t.Parallel()
 	s, _ := newRelaySourceFixture(t, 0)
 	target := oi.RelayTarget{TenantID: 1, Enabled: true, GroupID: "other"}
 	for _, q := range []string{"Example", "如何配置?", "quoted private text", "Example 如何配置? 还要执行操作"} {
@@ -82,12 +84,14 @@ func TestRelayNaturalSourceDoesNotDropConditions(t *testing.T) {
 }
 
 func TestRelayNaturalNewTopic(t *testing.T) {
+	t.Parallel()
 	require.True(t, sameRelayQuestion(" 统计示例如何使用？", "统计示例如何使用?"))
 	require.False(t, sameRelayQuestion("统计示例如何使用？", "统计示例如何导出？"))
 	require.False(t, sameRelayQuestion("接口是否支持上传?", "请上传文件。"))
 }
 
 func TestRelayNativeProgressEditsSameSequence(t *testing.T) {
+	t.Parallel()
 	n, target, _ := nativeFixture(t)
 	n.dedicated = true
 	id, err := n.AskRelayProduct(t.Context(), target, testRelayChild, "card", "query")
@@ -122,6 +126,7 @@ func TestRelayNativeProgressEditsSameSequence(t *testing.T) {
 }
 
 func TestRelayNativeProgressEditsRequireSameIdentity(t *testing.T) {
+	t.Parallel()
 	const progress = `{"channel_id":"%s","channel_type":5,"message_id":501,"message_seq":2,"from_uid":"expert_bot","payload":{"type":17,"reply":{"message_id":500}}}`
 	const final = `{"channel_id":"%s","channel_type":5,"message_id":501,"message_seq":3,"from_uid":"expert_bot","payload":{"type":17,"reply":{"message_id":500},"profile":"octo/v1","card_version":"1.5","card":{"type":"AdaptiveCard","version":"1.5","body":[{"type":"TextBlock","text":"答复\n[RELAY_DONE]"}]}}}`
 	for _, second := range []string{final, strings.Replace(final, "expert_bot", "other_bot", 1), strings.Replace(final, "500", "499", 1)} {
@@ -141,6 +146,7 @@ func TestRelayNativeProgressEditsRequireSameIdentity(t *testing.T) {
 }
 
 func TestRelayHistoryReplacementBasis(t *testing.T) {
+	t.Parallel()
 	for _, explicit := range []bool{true, false} {
 		a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
 			if explicit {
@@ -165,6 +171,7 @@ func TestRelayHistoryReplacementBasis(t *testing.T) {
 }
 
 func TestRelayNaturalQuestionPreservesNativeSpelling(t *testing.T) {
+	t.Parallel()
 	native := "旧版 X 与 X² 的口径有何不同？"
 	question, ok := naturalRelayQuestion(native, "旧版 X 与 X2 的口径有何不同?")
 	require.True(t, ok)
@@ -179,6 +186,7 @@ func TestRelayNaturalQuestionPreservesNativeSpelling(t *testing.T) {
 }
 
 func TestRelayMultiBatchRejectsSingleTargetOnlyModes(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.additionalFlow = true
 	f.activate(t, "Example", "expert_bot")

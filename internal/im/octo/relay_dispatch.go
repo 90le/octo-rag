@@ -1005,7 +1005,8 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, hardDeadlin
 	default:
 		return oi.ErrRelayDenied
 	}
-	delay := time.Second
+	initDelay, maxDelay := f.source.relaySinglePollBounds()
+	delay := initDelay
 	for err == nil {
 		switch step.Status {
 		case "delivered":
@@ -1020,11 +1021,13 @@ func (f *relayChannel) single(ctx context.Context, s *oi.RelayStore, hardDeadlin
 		default:
 			return oi.ErrRelayDenied
 		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			err = ctx.Err()
-		case <-time.After(delay):
-			delay = min(5*time.Second, delay*2)
+		case <-timer.C:
+			delay = min(maxDelay, delay*2)
 			step, err = s.ResumeSingleRelay(ctx, tenant, o, step.TurnID)
 		}
 	}

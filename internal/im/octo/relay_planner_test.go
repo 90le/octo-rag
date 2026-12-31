@@ -71,6 +71,7 @@ func chooseFixtureProducts(raw string) string {
 }
 
 func TestRelayPlannerAdmissionAndDispatch(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"authorized", "internal_off_authorized", "internal_off_with_selected", "channel_off", "external_off", "scope_off", "refused", "no_model", "local", "invalid", "clarify", "required", "revoked", "roster_changed"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newRelayFlow(t)

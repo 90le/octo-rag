@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,11 +22,10 @@ import (
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestSplitOctoSegmentsDualLimitsAndMarkdownStructures(t *testing.T) {
+	t.Parallel()
 	t.Run("short text returned verbatim", func(t *testing.T) {
 		raw := "  保留首尾空格\n\n短消息  "
 		segs := splitOctoSegments(raw, octoSplitOptions{})
@@ -321,13 +319,8 @@ func newOverflowHarness(t *testing.T, allowFileDelivery bool) *overflowHarness {
 		Timeout:   5 * time.Second,
 		Transport: &rewriteHostTransport{target: h.server.URL, base: http.DefaultTransport},
 	}
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "overflow.db")), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, _ := db.DB()
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	a.db = db
-	require.NoError(t, a.db.AutoMigrate(&Inbox{}, &fileDeliveryEntry{}, &octobusiness.Contact{}))
-	require.NoError(t, a.db.Exec(`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, platform TEXT, name TEXT, enabled BOOLEAN, credentials TEXT, updated_at DATETIME, deleted_at DATETIME)`).Error)
+	a.db = openFastMemorySQLite(t, true)
+	applyCachedDDL(t, a.db, cachedOverflowDDL(t))
 	a.channelID = "channel"
 	a.tenantID = 1
 
@@ -433,6 +426,7 @@ func makeMultiParagraphReply(paragraphs int, runesEach int) string {
 }
 
 func TestSendReplyMultiSegmentQuotesAllAndMentionsOnlyFirst(t *testing.T) {
+	t.Parallel()
 	h := newOverflowHarness(t, false)
 	require.NoError(t, h.adapter.db.Create(&octobusiness.Contact{
 		ID: "c1", TenantID: 1, KnowledgeBaseID: "kb-1", UID: "contact-uid-1", Name: "李工",
@@ -477,6 +471,7 @@ func TestSendReplyMultiSegmentQuotesAllAndMentionsOnlyFirst(t *testing.T) {
 }
 
 func TestContactEntitiesNeverExceedSafePayloadCap(t *testing.T) {
+	t.Parallel()
 	// I01 regression: 5 contacts with 128-byte UIDs appended to a dense payload
 	// must still stay <= octoHardMaxPayloadBytes (9 KiB).
 	h := newOverflowHarness(t, false)
@@ -498,6 +493,7 @@ func TestContactEntitiesNeverExceedSafePayloadCap(t *testing.T) {
 }
 
 func TestSendReplyMultiSegmentCheckpointResumeUnknownAndRevocation(t *testing.T) {
+	t.Parallel()
 	t.Run("resumes from unacknowledged segment on definite rejection without duplicating segment 1", func(t *testing.T) {
 		h := newOverflowHarness(t, false)
 		msg := h.seedInbox(t, "502", "alice", "group1", 2, "长问答恢复测试")
@@ -628,6 +624,7 @@ func TestSendReplyMultiSegmentCheckpointResumeUnknownAndRevocation(t *testing.T)
 }
 
 func TestSendReplyExtremeOverflowToMarkdownFileAndFallbacks(t *testing.T) {
+	t.Parallel()
 	// ~12,000 runes -> 7 segments (> 5 threshold).
 	hugeReply := makeMultiParagraphReply(7, 1700)
 
@@ -759,6 +756,7 @@ func TestSendReplyExtremeOverflowToMarkdownFileAndFallbacks(t *testing.T) {
 }
 
 func TestSendReplyPartsLegacyRecoveryAndOversizedSubSplits(t *testing.T) {
+	t.Parallel()
 	t.Run("legacy 2-part replyCutKey retry resumes only part 2 even when combined > 1800 runes", func(t *testing.T) {
 		// B06 regression: two 1200-rune parts fit individually on the legacy 2-part
 		// path, so combined (>2400 runes) must NOT hijack replyCutKey on retry.
@@ -823,6 +821,7 @@ func TestSendReplyPartsLegacyRecoveryAndOversizedSubSplits(t *testing.T) {
 }
 
 func TestRelayReceiptMultiSegmentAndOverflow(t *testing.T) {
+	t.Parallel()
 	t.Run("multi-segment relay receipt quotes all segments and mentions first only", func(t *testing.T) {
 		h := newOverflowHarness(t, false)
 		msg := h.seedInbox(t, "751", "alice", "group1", 2, "请转询专家")
@@ -865,6 +864,7 @@ func TestRelayReceiptMultiSegmentAndOverflow(t *testing.T) {
 }
 
 func TestManualReplyMultiSegmentAndOverflow(t *testing.T) {
+	t.Parallel()
 	t.Run("splits long manual reply with quote on all and mention on first", func(t *testing.T) {
 		h := newOverflowHarness(t, false)
 		msg := h.seedInbox(t, "801", "alice", "group1", 2, "人工回复测试")
@@ -939,6 +939,7 @@ func TestManualReplyMultiSegmentAndOverflow(t *testing.T) {
 }
 
 func TestScheduledReportMarkdownSplitAndOverflow(t *testing.T) {
+	t.Parallel()
 	t.Run("multi-segment scheduled report splits cleanly", func(t *testing.T) {
 		h := newOverflowHarness(t, false)
 		longMD := makeMultiParagraphReply(3, 1650)
@@ -978,6 +979,7 @@ func TestScheduledReportMarkdownSplitAndOverflow(t *testing.T) {
 }
 
 func TestSessionBridgeReplyQuotesAllAndOverflowsToMarkdown(t *testing.T) {
+	t.Parallel()
 	t.Run("multi-segment bridge reply quotes all segments and mentions first only", func(t *testing.T) {
 		h := newOverflowHarness(t, false)
 		msg := h.seedInbox(t, "901", "alice", "group1", 2, "桥接长回复测试")
@@ -1083,6 +1085,7 @@ func TestSessionBridgeReplyQuotesAllAndOverflowsToMarkdown(t *testing.T) {
 }
 
 func TestRound2BlockerRegressions(t *testing.T) {
+	t.Parallel()
 	t.Run("B01 real card event with huge whitespace never sends raw oversized payload", func(t *testing.T) {
 		h := newOverflowHarness(t, false)
 		msg := h.seedInbox(t, "951", "alice", "group1", 2, "卡片操作")

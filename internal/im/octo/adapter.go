@@ -68,6 +68,7 @@ type Adapter struct {
 	retryMu                sync.Mutex
 	retrySchedule          map[string]time.Time
 	retryWake              chan struct{}
+	testTimings            *adapterTestTimings
 }
 
 func (a *Adapter) beginActiveDelivery(messageID string) func() {

@@ -93,6 +93,7 @@ func freshCompletionProof(t *testing.T, revoked *atomic.Bool) context.Context {
 }
 
 func TestOctoCompletionEvidenceRetryRequiresLiveProof(t *testing.T) {
+	t.Parallel()
 	a, m := durableAdapter(t)
 	raw, err := json.Marshal(m)
 	require.NoError(t, err)
@@ -116,6 +117,7 @@ func TestOctoCompletionEvidenceRetryRequiresLiveProof(t *testing.T) {
 }
 
 func TestOctoCompletionEvidenceAuthorizedReplyIsDeliveredOnce(t *testing.T) {
+	t.Parallel()
 	a, msg, scope, calls := completionInboxAdapter(t, nil)
 	completionInboxRow(t, a, msg, scope, "processing", "", false)
 	ctx := freshCompletionProof(t, nil)
@@ -132,6 +134,7 @@ func TestOctoCompletionEvidenceAuthorizedReplyIsDeliveredOnce(t *testing.T) {
 }
 
 func TestOctoCompletionEvidenceDurableRetryRequiresFreshReauthorization(t *testing.T) {
+	t.Parallel()
 	t.Run("missing fresh proof fails closed", func(t *testing.T) {
 		a, msg, scope, calls := completionInboxAdapter(t, nil)
 		completionInboxRow(t, a, msg, scope, "reply_pending", "stored answer", true)
@@ -242,6 +245,7 @@ func TestOctoCompletionEvidenceDurableRetryRequiresFreshReauthorization(t *testi
 }
 
 func TestOctoCompletionEvidenceUnknownReceiptDoesNotReplay(t *testing.T) {
+	t.Parallel()
 	a, msg, scope, calls := completionInboxAdapter(t, func(int) bool { return false })
 	completionInboxRow(t, a, msg, scope, "processing", "", false)
 	ctx := freshCompletionProof(t, nil)
@@ -265,6 +269,7 @@ func TestOctoCompletionEvidenceUnknownReceiptDoesNotReplay(t *testing.T) {
 }
 
 func TestOctoReplyFailureClassification(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, replySendRejected, replyFailureCode(&apiStatusError{Status: http.StatusBadRequest}))
 	require.Equal(t, replySendRejected, replyFailureCode(&apiStatusError{Status: http.StatusForbidden}))
 	require.Equal(t, "send_failed", replyFailureCode(&apiStatusError{Status: http.StatusBadGateway}))
@@ -272,6 +277,7 @@ func TestOctoReplyFailureClassification(t *testing.T) {
 }
 
 func TestOctoRecoveredCompletedAssistantIsWithheld(t *testing.T) {
+	t.Parallel()
 	a, msg, scope, _ := completionInboxAdapter(t, nil)
 	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
 	completionInboxRow(t, a, msg, scope, "processing", "", false)
@@ -327,6 +333,7 @@ func TestOctoRecoveredCompletedAssistantIsWithheld(t *testing.T) {
 }
 
 func TestOctoWithholdAssistantPersistsMessageWhenArtifactDeleteFails(t *testing.T) {
+	t.Parallel()
 	a, msg, scope, _ := completionInboxAdapter(t, nil)
 	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
 	completionInboxRow(t, a, msg, scope, "processing", "", false)
@@ -370,6 +377,7 @@ func TestOctoWithholdAssistantPersistsMessageWhenArtifactDeleteFails(t *testing.
 }
 
 func TestOctoFailRevokedInboxSurfacesTransientUpdateFailure(t *testing.T) {
+	t.Parallel()
 	a, msg, scope, _ := completionInboxAdapter(t, nil)
 	completionInboxRow(t, a, msg, scope, "reply_pending", "pending secret", false)
 	require.NoError(t, a.db.Exec(
@@ -391,6 +399,7 @@ func TestOctoFailRevokedInboxSurfacesTransientUpdateFailure(t *testing.T) {
 }
 
 func TestOctoAwaitingInputAssistantIsPreserved(t *testing.T) {
+	t.Parallel()
 	a, msg, scope, _ := completionInboxAdapter(t, nil)
 	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
 	completionInboxRow(t, a, msg, scope, "processing", "", false)
@@ -445,6 +454,7 @@ func TestOctoAwaitingInputAssistantIsPreserved(t *testing.T) {
 }
 
 func TestOctoAwaitingInputAssistantIsWithheldWhenAuthorizationChanges(t *testing.T) {
+	t.Parallel()
 	for _, route := range []string{"recover", "send"} {
 		t.Run(route, func(t *testing.T) {
 			a, msg, scope, calls := completionInboxAdapter(t, nil)
@@ -504,6 +514,7 @@ func TestOctoAwaitingInputAssistantIsWithheldWhenAuthorizationChanges(t *testing
 }
 
 func TestOctoTeamAwaitingInputAssistantIsWithheldWhenAuthorizationChanges(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"revoked", "authority_changed"} {
 		for _, route := range []string{"recover", "expire"} {
 			t.Run(change+"/"+route, func(t *testing.T) {
@@ -576,6 +587,7 @@ func TestOctoTeamAwaitingInputAssistantIsWithheldWhenAuthorizationChanges(t *tes
 }
 
 func TestOctoAcknowledgedReplyCrashReconcilesWithoutResend(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T, proof bool) (*Adapter, *im.IncomingMessage, *im.ExecutionScope, *atomic.Int32, *types.Session, *types.Message, *[]string) {
 		t.Helper()
 		a, msg, scope, calls := completionInboxAdapter(t, nil)
@@ -700,6 +712,7 @@ func TestOctoAcknowledgedReplyCrashReconcilesWithoutResend(t *testing.T) {
 }
 
 func TestOctoAcknowledgedReplyCleanupFailureStillTerminalizesInbox(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T) (*Adapter, *im.IncomingMessage, string, string, *atomic.Int32) {
 		t.Helper()
 		a, msg, scope, _ := completionInboxAdapter(t, nil)
@@ -817,6 +830,7 @@ func TestOctoAcknowledgedReplyCleanupFailureStillTerminalizesInbox(t *testing.T)
 }
 
 func TestOctoDeliveredTeamReplyRechecksCurrentEvidence(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T, withRefs bool) (*Adapter, *im.IncomingMessage, string, string) {
 		t.Helper()
 		a, msg, scope, _ := completionInboxAdapter(t, nil)
@@ -939,6 +953,7 @@ func TestOctoDeliveredTeamReplyRechecksCurrentEvidence(t *testing.T) {
 }
 
 func TestOctoDeliveredTeamReplyTenantScopeAndWikiProof(t *testing.T) {
+	t.Parallel()
 	setupWiki := func(t *testing.T, page types.WikiPage, quality octobusiness.QualityTurn) (*Adapter, *im.IncomingMessage) {
 		t.Helper()
 		a, msg, scope, _ := completionInboxAdapter(t, nil)
@@ -1249,6 +1264,7 @@ func prepareDeliveredProofReply(
 }
 
 func TestOctoDeliveredTeamReplyPDFOnlyProofAndAckRecovery(t *testing.T) {
+	t.Parallel()
 	t.Run("follow-up accepts current OpenOriginals PDF proof", func(t *testing.T) {
 		a, msg, scope, quality, _ := deliveredPDFProofFixture(t)
 		_, _ = prepareDeliveredProofReply(t, a, msg, scope, quality)
@@ -1313,6 +1329,7 @@ func TestOctoDeliveredTeamReplyPDFOnlyProofAndAckRecovery(t *testing.T) {
 }
 
 func TestOctoDirectAndSingleAgentWikiProofACKRecovery(t *testing.T) {
+	t.Parallel()
 	for _, chatType := range []im.ChatType{im.ChatTypeDirect, im.ChatTypeGroup} {
 		t.Run(string(chatType), func(t *testing.T) {
 			for _, revoked := range []bool{false, true} {
@@ -1395,6 +1412,7 @@ func TestOctoDirectAndSingleAgentWikiProofACKRecovery(t *testing.T) {
 }
 
 func TestOctoDeliveredTeamReplyAcceptsOnlyDeterministicIMTextProjection(t *testing.T) {
+	t.Parallel()
 	const rawContent = "allowed ![private](resource://hidden)\n> **Image text (OCR):** secret"
 	run := func(t *testing.T, referenceContent string, project bool) (*Adapter, *im.IncomingMessage, string) {
 		t.Helper()

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,7 +21,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -55,24 +52,21 @@ type relayFlow struct {
 
 func newRelayFlow(t *testing.T) *relayFlow {
 	t.Helper()
-	t.Setenv("SYSTEM_AES_KEY", "01234567890123456789012345678901")
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "flow.db")), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&Inbox{}, &oi.Scope{}, &oi.Connection{}, &oi.Binding{}, &oi.KnowledgeManagementGrant{}, &types.CustomAgent{}, &types.AuditLog{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
-	for _, name := range []string{"000051_octo_file_deliveries", "000084_octo_relay", "000085_octo_relay_rule", "000087_octo_relay_runtime", "000088_octo_expert_policies", "000095_octo_relay_target_revisions", "000105_octo_relay_request_timing"} {
-		script, err := os.ReadFile("../../../migrations/sqlite/" + name + ".up.sql")
-		require.NoError(t, err)
-		require.NoError(t, db.Exec(string(script)).Error)
-	}
+	db := openFastMemorySQLite(t, true)
+	applyCachedDDL(t, db, cachedRelayFlowDDL(t))
+	return newRelayFlowWithDB(t, db)
+}
+
+func newRelayFlowDisk(t *testing.T) *relayFlow {
+	t.Helper()
+	return newRelayFlowWithDB(t, openRelayFlowDiskDB(t))
+}
+
+func newRelayFlowWithDB(t *testing.T, db *gorm.DB) *relayFlow {
+	t.Helper()
 	require.NoError(t, db.Create(&types.CustomAgent{TenantID: 1, ID: "agent", Name: "Example"}).Error)
 	for _, stmt := range []string{
-		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, agent_id TEXT, platform TEXT, enabled BOOLEAN, credentials TEXT, updated_at DATETIME, deleted_at DATETIME)`,
 		`INSERT INTO im_channels VALUES ('channel',1,'agent','octo',1,'{"account_id":"origin","bot_uid":"source_bot"}',CURRENT_TIMESTAMP,NULL)`,
-		`CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`,
 		`INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb',1,NULL)`,
 	} {
 		require.NoError(t, db.Exec(stmt).Error)
@@ -98,6 +92,7 @@ func newRelayFlow(t *testing.T) *relayFlow {
 	a.api.token = "bf_fixture_origin"
 	a.tenantID, a.channelID, a.db = 1, "channel", db
 	a.policy = runtimePolicy(db, a, a.channelID, 1, "origin", sourceKey)
+	applyFastRelayTimings(a)
 	f.a = a
 	h := oi.NewHandler(db).WithRelayProbe(func(ctx context.Context, token, uid, group, bot string) (int, int, string, error) {
 		sender, err := NewAdapter(token, uid)
@@ -544,6 +539,7 @@ func (f *relayFlow) run(t *testing.T, in relayInput) (bool, error) {
 }
 
 func TestRelayChannelFlow(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	path := f.activate(t, "Example", "expert_bot")
 	for _, in := range []relayInput{
@@ -599,6 +595,7 @@ func (f *relayFlow) assertNoRelayLoop(t *testing.T) {
 }
 
 func TestRelayChannelPausedRecovery(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	path := f.activate(t, "Example", "expert_bot")
 	in := f.question(t, "42", "alice", "Example 如何配置")
@@ -617,6 +614,7 @@ func TestRelayChannelPausedRecovery(t *testing.T) {
 }
 
 func TestRelayChannelQuotedFollowup(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	handled, err := f.run(t, f.question(t, "42", "alice", "Example 如何配置"))
@@ -633,6 +631,7 @@ func TestRelayChannelQuotedFollowup(t *testing.T) {
 }
 
 func TestRelayChannelPlainAnswerAndFollowup(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.plainReplies.Store(true)
 	f.activate(t, "Example", "expert_bot")
@@ -655,6 +654,7 @@ func TestRelayChannelPlainAnswerAndFollowup(t *testing.T) {
 }
 
 func TestRelayChannelAudienceChanged(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	f.changed.Store(true)
@@ -665,6 +665,7 @@ func TestRelayChannelAudienceChanged(t *testing.T) {
 }
 
 func TestRelayChannelMultipleProducts(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	f.activate(t, "Sample", "second_bot")
@@ -699,6 +700,7 @@ func persistRelayFlowControl(t *testing.T, f *relayFlow, msg *im.IncomingMessage
 }
 
 func TestRelayLeadBatchPreflightControlBarrier(t *testing.T) {
+	t.Parallel()
 	for _, choice := range []string{"answer", "stop"} {
 		t.Run(choice, func(t *testing.T) {
 			f := newRelayFlow(t)

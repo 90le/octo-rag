@@ -32,6 +32,7 @@ func cardStoreFixture(t *testing.T) (*Adapter, string) {
 }
 
 func TestCardEventStoreIsIdempotentAndCursorNeverMovesBackwards(t *testing.T) {
+	t.Parallel()
 	a, _ := cardStoreFixture(t)
 	ctx := context.Background()
 	action := cardAction{
@@ -81,6 +82,7 @@ func TestCardEventStoreIsIdempotentAndCursorNeverMovesBackwards(t *testing.T) {
 }
 
 func TestCardEventStoreRejectsFormInputsForConfirmation(t *testing.T) {
+	t.Parallel()
 	a, _ := cardStoreFixture(t)
 	action := cardAction{EventID: 42, Inputs: map[string]string{"unexpected": "value"}}
 	if err := a.recordCardEvent(context.Background(), action); err == nil {
