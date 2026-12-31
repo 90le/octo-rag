@@ -124,6 +124,8 @@ func TestTeamProgressPostgresMetadataCAS(t *testing.T) {
         channel_id VARCHAR(36) NOT NULL, message_id VARCHAR(255) NOT NULL,
         tenant_id BIGINT NOT NULL, authority TEXT NOT NULL, input TEXT NOT NULL, reply TEXT NOT NULL DEFAULT '',
         state VARCHAR(32) NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error_code VARCHAR(64) NOT NULL DEFAULT '',
+        progress_seq BIGINT NOT NULL DEFAULT 0, ack_digest VARCHAR(128) NOT NULL DEFAULT '',
+        team_claim_id VARCHAR(128) NOT NULL DEFAULT '', reply_plan_state VARCHAR(32) NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY(channel_id,message_id)
     ) ON COMMIT DROP`).Error)

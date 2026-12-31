@@ -14,6 +14,8 @@ import (
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 // Progress cards are independent of durable answer delivery. Only fixed labels
@@ -396,10 +398,73 @@ const (
 	progressTeamCardKey = "octo_progress_team_card"
 )
 
+func effectiveProgressSeq(row Inbox, stored *im.IncomingMessage) int64 {
+	seq := row.ProgressSeq
+	if stored != nil && stored.Extra != nil {
+		if legacy, err := strconv.ParseInt(stored.Extra["octo_progress_seq"], 10, 64); err == nil && legacy > seq {
+			seq = legacy
+		}
+	}
+	return seq
+}
+
+// advanceProgressSeq reserves a strictly monotonic card_seq using a lightweight
+// column-scoped CAS (WHERE progress_seq = ?) without rewriting or byte-comparing
+// the input TEXT blob on 800ms transient edits. This eliminates CAS collisions
+// with concurrent BindTurnAssistant, preparePlannedReply, updatePersistedReplyPlan,
+// and changeRelayWindow updates.
+func (p *progressCard) advanceProgressSeq(ctx context.Context) error {
+	for range 4 {
+		var row struct {
+			ProgressSeq int64
+		}
+		if err := p.adapter.inboxQuery(ctx, p.message.MessageID).
+			Select("progress_seq").First(&row).Error; err != nil {
+			return err
+		}
+		if row.ProgressSeq == 0 && p.seq > 0 {
+			return errors.New("progress card changed or closed")
+		}
+		last := max(row.ProgressSeq, p.seq)
+		if row.ProgressSeq == 0 {
+			// Legacy pre-migration row: verify card is still open and read any
+			// legacy octo_progress_seq before seeding progress_seq.
+			var legacy Inbox
+			if err := p.adapter.inboxQuery(ctx, p.message.MessageID).
+				Select("input").First(&legacy).Error; err != nil {
+				return err
+			}
+			var stored im.IncomingMessage
+			if err := json.Unmarshal([]byte(legacy.Input), &stored); err != nil {
+				return err
+			}
+			if stored.Extra["octo_progress_closed"] == "true" || stored.Extra[progressStateKey] == "stopped" {
+				return errors.New("progress card changed or closed")
+			}
+			if l := effectiveProgressSeq(legacy, &stored); l > last {
+				last = l
+			}
+		}
+		next := max(time.Now().UnixMicro(), last+1)
+		res := p.adapter.inboxQuery(ctx, p.message.MessageID).
+			Session(&gorm.Session{Logger: gormlogger.Discard}).
+			Where("progress_seq = ?", row.ProgressSeq).
+			UpdateColumn("progress_seq", next)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 1 {
+			p.seq = next
+			return nil
+		}
+	}
+	return errors.New("progress sequence changed repeatedly")
+}
+
 func (p *progressCard) saveProgressFrame(ctx context.Context, id string, closed, stopped bool, history ...[]string) error {
 	for range 4 {
 		var row Inbox
-		if err := p.adapter.inboxQuery(ctx, p.message.MessageID).Select("input", "state", "attempts").First(&row).Error; err != nil {
+		if err := p.adapter.inboxQuery(ctx, p.message.MessageID).Select("input", "state", "attempts", "progress_seq").First(&row).Error; err != nil {
 			return err
 		}
 		var stored im.IncomingMessage
@@ -451,12 +516,19 @@ func (p *progressCard) saveProgressFrame(ctx context.Context, id string, closed,
 				stored.Extra[teamProgressKey] = string(encoded)
 			}
 		}
-		if len(history) > 0 && !closed {
-			// Reserve the sequence before posting. A restart, delayed frame
-			// or backwards clock must not supersede the terminal edit.
-			last, _ := strconv.ParseInt(stored.Extra["octo_progress_seq"], 10, 64)
+		last := max(effectiveProgressSeq(row, &stored), p.seq)
+		nextSeq := int64(0)
+		if !closed {
+			// Reserve a strictly monotonic sequence before posting and keep
+			// progress_seq > 0 while the card is open so recoverProgressCards
+			// locates unclosed cards via idx_octo_inbox_progress_seq.
 			p.seq = max(time.Now().UnixMicro(), last+1)
+			nextSeq = p.seq
 			stored.Extra["octo_progress_seq"] = strconv.FormatInt(p.seq, 10)
+		} else if last > 0 {
+			// Preserve the final card_seq in input JSON for ReconcileTeamFiles
+			// while resetting progress_seq to 0 so closed cards leave the open index.
+			stored.Extra["octo_progress_seq"] = strconv.FormatInt(last, 10)
 		}
 		if !stopped && len(history) > 0 && len(history[0]) > 0 {
 			encoded, _ := json.Marshal(history[0])
@@ -469,8 +541,14 @@ func (p *progressCard) saveProgressFrame(ctx context.Context, id string, closed,
 		if err != nil {
 			return err
 		}
-		if ok, err := p.adapter.updateInboxSnapshot(ctx, p.message.MessageID, row, map[string]any{"input": string(raw)}); err != nil || ok {
-			return err
+		res := p.adapter.inboxQuery(ctx, p.message.MessageID).Session(&gorm.Session{Logger: gormlogger.Discard}).
+			Where("state = ? AND attempts = ? AND input = ? AND progress_seq = ?", row.State, row.Attempts, row.Input, row.ProgressSeq).
+			UpdateColumns(map[string]any{"input": string(raw), "progress_seq": nextSeq})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 1 {
+			return nil
 		}
 	}
 	return errors.New("progress metadata changed repeatedly")
@@ -831,7 +909,14 @@ func (p *progressCard) run(ctx context.Context) {
 				return true
 			}
 		}
-		if !profile.fits(data) || p.saveProgressFrame(outCtx, messageID, false, stopReceipt, history) != nil {
+		if !profile.fits(data) {
+			return false
+		}
+		if transient {
+			if p.advanceProgressSeq(outCtx) != nil {
+				return false
+			}
+		} else if p.saveProgressFrame(outCtx, messageID, false, stopReceipt, history) != nil {
 			return false
 		}
 		body := map[string]any{
@@ -969,15 +1054,45 @@ func (a *Adapter) recoverProgressCards(ctx context.Context) {
 		return
 	}
 	a.expireTeamClaims(ctx)
+	since := time.Now().Add(-24 * time.Hour)
+	states := []string{"delivered", "failed", "finished"}
 	var rows []Inbox
+	// Primary indexed scan via idx_octo_inbox_progress_seq: open progress cards
+	// always keep progress_seq > 0 until closed.
 	err := a.db.WithContext(ctx).
-		Where("tenant_id = ? AND channel_id = ? AND state IN ? AND updated_at > ? "+
-			"AND input LIKE ? AND input NOT LIKE ?",
-			a.tenantID, a.channelID, []string{"delivered", "failed", "finished"},
-			time.Now().Add(-24*time.Hour), "%octo_progress_message_id%", `%"octo_progress_closed":"true"%`).
+		Where("tenant_id = ? AND channel_id = ? AND state IN ? AND progress_seq > 0 AND updated_at > ?",
+			a.tenantID, a.channelID, states, since).
 		Order("updated_at DESC").Limit(100).Find(&rows).Error
 	if err != nil {
 		return
+	}
+	seen := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		seen[row.MessageID] = struct{}{}
+	}
+	// One-time startup drain for legacy pre-migration rows whose progress_seq
+	// column is 0 while octo_progress_message_id exists in input JSON. Once
+	// drained, steady-state sweeps never scan progress_seq = 0 rows.
+	if !a.legacyProgressDrained.Load() && len(rows) < 100 {
+		var legacy []Inbox
+		lErr := a.db.WithContext(ctx).
+			Where("tenant_id = ? AND channel_id = ? AND state IN ? AND progress_seq = 0 AND updated_at > ? "+
+				"AND input LIKE ? AND input NOT LIKE ?",
+				a.tenantID, a.channelID, states, since,
+				"%octo_progress_message_id%", `%"octo_progress_closed":"true"%`).
+			Order("updated_at DESC").Limit(100 - len(rows)).Find(&legacy).Error
+		if lErr == nil {
+			if len(legacy) == 0 {
+				a.legacyProgressDrained.Store(true)
+			} else {
+				for _, row := range legacy {
+					if _, dup := seen[row.MessageID]; !dup {
+						seen[row.MessageID] = struct{}{}
+						rows = append(rows, row)
+					}
+				}
+			}
+		}
 	}
 	for _, row := range rows {
 		if ctx.Err() != nil {
@@ -1151,7 +1266,7 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	}
 	// Reserve an edit sequence under the inbox CAS. The immutable original
 	// reply, routing data and the closed flag are not changed.
-	last, _ := strconv.ParseInt(src.Extra["octo_progress_seq"], 10, 64)
+	last := effectiveProgressSeq(row, &src)
 	seq := max(time.Now().UnixMicro(), last+1)
 	src.Extra["octo_progress_seq"] = strconv.FormatInt(seq, 10)
 	raw, err := json.Marshal(&src)

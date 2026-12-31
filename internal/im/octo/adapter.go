@@ -70,6 +70,7 @@ type Adapter struct {
 	segmentDelayOverride   *time.Duration
 	recoveryGate           sync.RWMutex
 	asyncRecoveryActive    atomic.Bool
+	legacyProgressDrained  atomic.Bool
 	liveAccepted           sync.Map
 	retryMu                sync.Mutex
 	retrySchedule          map[string]time.Time
@@ -456,11 +457,13 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		savedErr = a.inboxQuery(ctx, in.MessageID).First(&saved).Error
 		if savedErr == nil && saved.State == "reply_pending" {
 			var source im.IncomingMessage
-			if json.Unmarshal([]byte(saved.Input), &source) == nil && source.Extra[nativeAckKey] != "" {
-				if _, err := a.reconcileAcknowledgedReply(ctx, saved, &source); err != nil {
-					return err
+			if json.Unmarshal([]byte(saved.Input), &source) == nil {
+				if ack, valid := inboxAckDigest(saved, &source); !valid || ack != "" {
+					if _, err := a.reconcileAcknowledgedReply(ctx, saved, &source); err != nil {
+						return err
+					}
+					return nil
 				}
-				return nil
 			}
 		}
 		scope := receiptScope

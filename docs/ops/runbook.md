@@ -22,12 +22,13 @@
 
 ## 数据库与迁移
 
-- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **196**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
+- 生产 PostgreSQL：版本化迁移位于 `migrations/versioned/`，当前仓库最新迁移版本为 **197**（各环境实际已应用版本以库内 `schema_migrations` 为准）。
 - 生产必备环境变量：`AUTO_MIGRATE=false`、`AUTO_RECOVER_DIRTY=false`、`DISABLE_REGISTRATION=true`。
 - `OCTO_PRESERVE_DELETING_KNOWLEDGE=false`（2026-12-07 起）：设为 `false` 后，运维巡检会把超过约 1 小时仍未推进的“删除中”文档改判为失败，并在错误信息里注明是巡检回收的；设为 `true` 会保留这些行不动，历史上它们会一直留在列表里。
 - Wiki 改写优先使用系统设置。未覆盖时读取 `WEKNORA_WIKI_REWRITE_MAX_INPUT_BYTES`（0 仅关闭字节限制）与 `WEKNORA_WIKI_REWRITE_AUTO_BATCH`（默认开启）。模型窗口和分批规则见 [Wiki 说明](../product/features-reference.md#wiki)。
 - 独立 `octo-migrate up` 与 Lite 内置升级器将 PG 180/181 和 SQLite 96/97 各自成批，版本与两份 DDL 同事务。拒绝半批迁移、历史中间版本或 dirty，失败后先核对真实结构和版本。不要用原生迁移 CLI 代替，详见 [构建与部署](deploy.md)。
-- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 112。
+- SQLite（Lite 服务与测试用）：版本常量在 `internal/database/migration_sqlite_versioned_schema_test.go`，当前是 113。
+- PostgreSQL `000197` 与 SQLite `000113` 为**纯新增迁移**，在 `octo_message_inbox` 增加运行态热列 `progress_seq`（默认 `0`）、`ack_digest`、`team_claim_id`、`reply_plan_state`（默认空串）及复合索引 `idx_octo_inbox_team_claim`、`idx_octo_inbox_ack_digest`、`idx_octo_inbox_progress_seq`，不改写存量数据。旧镜像忽略新增列并继续读写 `input` JSON，新版对历史空列行保持向后兼容回读。升级前保留一致性恢复点，先执行迁移并回读 `schema_migrations`（确认 PostgreSQL 为 `197|false`、SQLite 为 `113|false`）再启用新镜像；生产回滚保留列与索引或恢复一致恢复点，严禁执行 `down.sql`。
 - PostgreSQL `000196` 与 SQLite `000112` 为**结构性删表迁移**，删除 PostgreSQL `000093` / SQLite `000014` 引入且已停用的 BrowserSkill 授权表 `browser_devices`、`browser_pairings`、`browser_task_interruptions` 及索引 `browser_pairings_expiry`。自 v1.3.1 起应用已不再读写这些表，现有功能不受影响，历史会话仍可回放。禁止仍启用 BrowserSkill 的 v1.3.1 之前的镜像连接升级后的数据库。执行 `octo-migrate up` 或升级 Lite 前先创建一致性恢复点，升级后回读 `schema_migrations`，确认 PostgreSQL 为 `196|false`、SQLite 为 `112|false`。生产回滚必须恢复升级前的一致性恢复点，严禁执行 `down.sql`。
 - PostgreSQL `000195` 与 SQLite `000111` 纯新增 `knowledges.active_parse_generation`、`chunks.parse_generation`（均为 `NOT NULL DEFAULT 0`）及未删除分块的部分复合索引 `idx_chunks_tenant_knowledge_parse_generation`。旧镜像忽略新列，可正常读取第 0 代存量数据。升级前保留一致性恢复点，先迁移并回读版本及 `dirty=false`，再启用新镜像。旧镜像无法按代过滤，回切前停止解析并核对暂存数据，生产回滚不执行 down 脚本。
 - PostgreSQL `000194` 与 SQLite `000110` 纯新增知识库 `im_visibility`、可空的 `im_visibility_updated_at` 列和未删除库的租户可见性索引。升级前保留一致性恢复点，先迁移再启用新版，回读版本及 `dirty=false`。存量和新建库默认 `restricted`，可见性时间默认为 NULL。创建公开库或切换可见性时记录时间，恢复轮询对缺少该时间的公开库使用创建时间。旧镜像忽略新列，仍按原绑定查询。生产回切保留列和索引，不执行 down 脚本。
