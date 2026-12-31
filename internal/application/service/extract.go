@@ -863,17 +863,24 @@ func (s *DataTableSummaryService) indexToVectorDB(
 	}
 
 	// 核对文档代次与分块在耗时索引期间未被新一代退役
-	if len(chunks) > 0 && !s.tableChunksStillActive(ctx, chunks, chunkIDs) {
-		dim := 0
-		if embedder != nil {
-			dim = embedder.GetDimensions()
+	if len(chunks) > 0 {
+		active, checkErr := s.tableChunksStillActive(ctx, chunks, chunkIDs)
+		if checkErr != nil {
+			logger.Errorf(ctx, "failed to verify table summary generation liveness: %v", checkErr)
+			return checkErr
 		}
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		if delErr := engine.DeleteByChunkIDList(cleanupCtx, chunkIDs, dim, types.KnowledgeBaseTypeDocument); delErr != nil {
-			logger.Warnf(cleanupCtx, "Failed to delete superseded table summary embeddings: %v", delErr)
+		if !active {
+			dim := 0
+			if embedder != nil {
+				dim = embedder.GetDimensions()
+			}
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			if delErr := engine.DeleteByChunkIDList(cleanupCtx, chunkIDs, dim, types.KnowledgeBaseTypeDocument); delErr != nil {
+				logger.Warnf(cleanupCtx, "Failed to delete superseded table summary embeddings: %v", delErr)
+			}
+			cancel()
+			return repository.ErrKnowledgeGenerationConflict
 		}
-		cancel()
-		return repository.ErrKnowledgeGenerationConflict
 	}
 
 	// 条件启用已核对存活的派生索引
@@ -898,31 +905,40 @@ func (s *DataTableSummaryService) indexToVectorDB(
 	return nil
 }
 
-func (s *DataTableSummaryService) tableChunksStillActive(ctx context.Context, chunks []*types.Chunk, chunkIDs []string) bool {
+func (s *DataTableSummaryService) tableChunksStillActive(ctx context.Context, chunks []*types.Chunk, chunkIDs []string) (bool, error) {
 	if len(chunks) == 0 {
-		return true
+		return true, nil
 	}
 	first := chunks[0]
 	if s.knowledgeService != nil && s.knowledgeService.GetRepository() != nil {
 		latest, err := s.knowledgeService.GetRepository().GetKnowledgeByID(ctx, first.TenantID, first.KnowledgeID)
-		if err != nil || latest == nil || latest.DeletedAt.Valid ||
+		if errors.Is(err, repository.ErrKnowledgeNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if latest == nil || latest.DeletedAt.Valid ||
 			latest.ParseStatus == types.ParseStatusCancelled || latest.ParseStatus == types.ParseStatusDeleting ||
 			latest.ActiveParseGeneration != first.ParseGeneration {
-			return false
+			return false, nil
 		}
 	}
 	if s.chunkService != nil && s.chunkService.GetRepository() != nil {
 		live, err := s.chunkService.GetRepository().ListChunksByID(ctx, first.TenantID, chunkIDs)
-		if err != nil || len(live) != len(chunkIDs) {
-			return false
+		if err != nil {
+			return false, err
+		}
+		if len(live) != len(chunkIDs) {
+			return false, nil
 		}
 		for _, c := range live {
 			if c == nil || c.DeletedAt.Valid || !c.IsEnabled || c.ParseGeneration != first.ParseGeneration {
-				return false
+				return false, nil
 			}
 		}
 	}
-	return true
+	return true, nil
 }
 
 // cleanupOnFailure 索引失败时的清理工作

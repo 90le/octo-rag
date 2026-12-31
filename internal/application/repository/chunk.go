@@ -763,11 +763,15 @@ func (r *chunkRepository) purgeSupersededChunks(
 						AND replacement.chunk_index = chunks.chunk_index
 						AND COALESCE(replacement.chunk_type, '') = COALESCE(chunks.chunk_type, '')
 						AND NOT (replacement.parse_generation > 0 AND replacement.is_enabled = ? AND replacement.status = ?)` + genClause + `
-						AND (replacement.parse_generation > chunks.parse_generation OR replacement.created_at >= chunks.deleted_at)
+						AND (
+							replacement.parse_generation > chunks.parse_generation
+							OR (chunks.parse_generation > 0 AND chunks.status = ? AND replacement.parse_generation >= chunks.parse_generation)
+							OR replacement.created_at >= chunks.deleted_at
+						)
 				)`
 		if len(candidateIDs) == 0 {
 			if err := tx.Unscoped().Model(&types.Chunk{}).Where(
-				baseWhere, tenantID, knowledgeID, false, int(types.ChunkStatusStored),
+				baseWhere, tenantID, knowledgeID, false, int(types.ChunkStatusStored), int(types.ChunkStatusStored),
 			).Pluck("chunks.id", &chunkIDs).Error; err != nil {
 				return err
 			}
@@ -776,7 +780,7 @@ func (r *chunkRepository) purgeSupersededChunks(
 				var matched []string
 				if err := tx.Unscoped().Model(&types.Chunk{}).Where(
 					baseWhere+" AND chunks.id IN ?",
-					tenantID, knowledgeID, false, int(types.ChunkStatusStored), batch,
+					tenantID, knowledgeID, false, int(types.ChunkStatusStored), int(types.ChunkStatusStored), batch,
 				).Pluck("chunks.id", &matched).Error; err != nil {
 					return err
 				}

@@ -706,10 +706,12 @@ func (s *knowledgeService) cleanupRetiredGeneration(ctx context.Context, kb *typ
 	// Only physically purge the exact soft-deleted retired chunks whose index
 	// entries were removed in this pass, so a delayed cleanup for an older
 	// generation can never purge rows that a newer cleanup kept for retry.
-	if embeddingsRemoved && len(retired) > 0 {
+	if embeddingsRemoved {
 		if scopedPurger, ok := s.chunkRepo.(retiredChunkPurger); ok {
-			if _, err := scopedPurger.PurgeRetiredChunks(cleanup, k.TenantID, k.ID, retired); err != nil {
-				logger.Warnf(cleanup, "Purge retired chunks for %s: %v", k.ID, err)
+			if len(retired) > 0 {
+				if _, err := scopedPurger.PurgeRetiredChunks(cleanup, k.TenantID, k.ID, retired); err != nil {
+					logger.Warnf(cleanup, "Purge retired chunks for %s: %v", k.ID, err)
+				}
 			}
 		} else if purger, ok := s.chunkRepo.(supersededChunkPurger); ok {
 			if _, err := purger.PurgeSupersededChunksByKnowledgeID(cleanup, k.TenantID, k.ID); err != nil {

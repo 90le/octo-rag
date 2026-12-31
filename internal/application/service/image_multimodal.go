@@ -767,7 +767,12 @@ func (s *ImageMultimodalService) indexChunks(
 		logger.Errorf(ctx, "[ImageMultimodal] Failed to index multimodal chunks: %v", err)
 		return
 	}
-	if !s.multimodalChunksStillActive(ctx, payload, chunkIDs) {
+	active, checkErr := s.multimodalChunksStillActive(ctx, payload, chunkIDs)
+	if checkErr != nil {
+		logger.Warnf(ctx, "[ImageMultimodal] Failed to verify multimodal chunk generation liveness: %v", checkErr)
+		return
+	}
+	if !active {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		if delErr := engine.DeleteByChunkIDList(cleanupCtx, chunkIDs, embeddingModel.GetDimensions(), types.KnowledgeBaseTypeDocument); delErr != nil {
 			logger.Warnf(cleanupCtx, "[ImageMultimodal] Failed to clean superseded multimodal embeddings: %v", delErr)
@@ -905,7 +910,12 @@ func (s *ImageMultimodalService) indexImageVector(
 		logger.Warnf(ctx, "[ImageMultimodal] Failed to index image vector for %s: %v", payload.ImageURL, err)
 		return "failed: " + err.Error()
 	}
-	if !s.multimodalChunksStillActive(ctx, payload, []string{chunk.ID}) {
+	active, checkErr := s.multimodalChunksStillActive(ctx, payload, []string{chunk.ID})
+	if checkErr != nil {
+		logger.Warnf(ctx, "[ImageMultimodal] Failed to verify image vector generation liveness for %s: %v", payload.ImageURL, checkErr)
+		return "failed: " + checkErr.Error()
+	}
+	if !active {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		if delErr := engine.DeleteByChunkIDList(cleanupCtx, []string{chunk.ID}, model.GetDimensions(), types.KnowledgeBaseTypeDocument); delErr != nil {
 			logger.Warnf(cleanupCtx, "[ImageMultimodal] Failed to clean superseded image vector embedding: %v", delErr)
@@ -931,30 +941,39 @@ func (s *ImageMultimodalService) indexImageVector(
 
 func (s *ImageMultimodalService) multimodalChunksStillActive(
 	ctx context.Context, payload types.ImageMultimodalPayload, chunkIDs []string,
-) bool {
+) (bool, error) {
 	if len(chunkIDs) == 0 {
-		return true
+		return true, nil
 	}
 	if s.knowledgeRepo != nil && payload.KnowledgeID != "" {
 		k, err := s.knowledgeRepo.GetKnowledgeByIDOnly(ctx, payload.KnowledgeID)
-		if err != nil || k == nil || k.DeletedAt.Valid ||
+		if errors.Is(err, repository.ErrKnowledgeNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if k == nil || k.DeletedAt.Valid ||
 			k.ParseStatus == types.ParseStatusCancelled || k.ParseStatus == types.ParseStatusDeleting ||
 			k.ActiveParseGeneration != payload.ParseGeneration {
-			return false
+			return false, nil
 		}
 	}
 	if s.chunkService != nil && s.chunkService.GetRepository() != nil {
 		live, err := s.chunkService.GetRepository().ListChunksByID(ctx, payload.TenantID, chunkIDs)
-		if err != nil || len(live) != len(chunkIDs) {
-			return false
+		if err != nil {
+			return false, err
+		}
+		if len(live) != len(chunkIDs) {
+			return false, nil
 		}
 		for _, c := range live {
 			if c == nil || c.DeletedAt.Valid || c.ParseGeneration != payload.ParseGeneration {
-				return false
+				return false, nil
 			}
 		}
 	}
-	return true
+	return true, nil
 }
 
 // resolveVLM creates a vlm.VLM instance for the given knowledge base,

@@ -30,9 +30,10 @@ func IsCurrentReferenceDocument(k *Knowledge) bool {
 		return false
 	}
 	// Cancellation stops the attempt, not the last published document. A
-	// successful switch sets processed_at (also true of legacy generation 0).
-	// A cancelled initial parse has no such publication and stays hidden.
-	return k.ParseStatus != ParseStatusCancelled || (k.ProcessedAt != nil && !k.ProcessedAt.IsZero())
+	// successful switch sets processed_at (completed cloned docs also carry
+	// enable_status=enabled with storage_size>0). A cancelled initial parse has
+	// neither and stays hidden.
+	return k.ParseStatus != ParseStatusCancelled || (k.ProcessedAt != nil && !k.ProcessedAt.IsZero()) || k.StorageSize > 0
 }
 
 // MatchesReferenceChunk assumes a currently published, authorized document.

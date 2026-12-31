@@ -86,6 +86,9 @@ func TestCancelledReparseRetainsOnlyPublishedReferences(t *testing.T) {
 		c := &Chunk{ID: "c", TenantID: 1, KnowledgeID: "doc", KnowledgeBaseID: "kb", Content: "live", ChunkType: ChunkTypeText, IsEnabled: true, ParseGeneration: gen}
 		r := &SearchResult{ID: "c", KnowledgeID: "doc", Content: "live"}
 		require.False(t, IsCurrentCitedChunk(k, c, r))
+		k.StorageSize = 128
+		require.True(t, IsCurrentCitedChunk(k, c, r), "completed cloned doc with storage_size>0 stays visible after cancelled reparse")
+		k.StorageSize = 0
 		k.ProcessedAt = &now
 		require.True(t, IsCurrentCitedChunk(k, c, r))
 		c.ParseGeneration++
