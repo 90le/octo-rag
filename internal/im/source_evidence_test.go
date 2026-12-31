@@ -3,8 +3,10 @@ package im
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -174,7 +176,7 @@ func TestVerifyIMSourceEvidenceWikiSourceFreshnessPolicy(t *testing.T) {
 	contentTime := pageTime.Add(time.Second)
 	require.NoError(t, doc.SetContentUpdatedAt(contentTime))
 	require.NoError(t, f.db.Model(&doc).UpdateColumn("metadata", doc.Metadata).Error)
-	require.ErrorIs(t, verify(), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, verify(), "a routine content edit does not revoke a published contributor")
 	pageTime = contentTime
 	require.NoError(t, page.UpdateColumn("updated_at", pageTime).Error)
 	require.NoError(t, verify())
@@ -194,7 +196,7 @@ func TestVerifyIMSourceEvidenceWikiSourceFreshnessPolicy(t *testing.T) {
 	// The lifecycle service writes this read-only model field directly.
 	require.NoError(t, f.db.Exec(`UPDATE knowledges SET enable_status = 'enabled',
 		octo_lifecycle = ?, updated_at = ? WHERE id = ?`, string(raw), doc.UpdatedAt, doc.ID).Error)
-	require.ErrorIs(t, verify(), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, verify(), "the approved document remains published")
 	require.NoError(t, page.UpdateColumn("updated_at", reviewedAt.Add(time.Second)).Error)
 	require.NoError(t, verify())
 }
@@ -500,4 +502,73 @@ func TestVerifyIMSourceEvidenceWikiRebuildRetainsOriginalDocuments(t *testing.T)
 	require.NoError(t, verify())
 	require.NoError(t, f.db.Delete(&types.Knowledge{}, "id = ?", "doc-chunk").Error)
 	require.ErrorIs(t, verify(), shared.ErrSourceEvidenceDenied)
+}
+
+func TestIMSourceEvidenceRetryBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		err            error
+		failures, want int
+	}{
+		{driver.ErrBadConn, 1, 2},
+		{ErrOctoMembershipUnavailable, 2, 3},
+		{driver.ErrBadConn, 3, 3},
+		{ErrScopeDenied, 1, 1},
+		{shared.ErrSourceEvidenceDenied, 1, 1},
+		{types.ErrIMSandboxDenied, 1, 1},
+		{context.Canceled, 1, 1},
+		{context.DeadlineExceeded, 1, 1},
+	} {
+		calls := 0
+		ctx, proof := withIMSourceProof(event.WithCompletionEvidence(t.Context()), func(context.Context, types.References, string) error {
+			calls++
+			if calls <= tc.failures {
+				return fmt.Errorf("wrapped: %w", tc.err)
+			}
+			return nil
+		})
+		require.True(t, proof.bind(ctx))
+		err := event.CheckCompletionEvidence(ctx)
+		if tc.want > tc.failures {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, event.ErrCompletionEvidence)
+			require.ErrorIs(t, event.CheckCompletionEvidence(ctx), event.ErrCompletionEvidence)
+		}
+		require.Equal(t, tc.want, calls)
+	}
+}
+
+func TestIMSourceEvidenceDatabaseRecoveryThenRevocation(t *testing.T) {
+	f := newSourceEvidenceFixture(t)
+	service := wireTestOctoService(&Service{db: f.db})
+	ctx, proof := service.withIMSourceEvidenceProof(event.WithCompletionEvidence(t.Context()), &qaRequest{channel: &IMChannel{TenantID: 1, KnowledgeBaseID: "kb"}})
+	proof.record(types.References{f.chunkRef}, "")
+	require.True(t, proof.bindIfEvidence(ctx))
+	var reads atomic.Int32
+	require.NoError(t, f.db.Callback().Query().Before("gorm:query").Register("test:interrupt_source_read", func(tx *gorm.DB) {
+		if tx.Statement.Table == "chunks" && reads.Add(1) == 1 {
+			_ = tx.AddError(fmt.Errorf("simulated database interruption"))
+		}
+	}))
+	require.NoError(t, event.CheckCompletionEvidence(ctx))
+	require.Equal(t, int32(2), reads.Load())
+	require.NoError(t, f.db.Exec("UPDATE chunks SET is_enabled=false").Error)
+	require.ErrorIs(t, event.CheckCompletionEvidence(ctx), event.ErrCompletionEvidence)
+	require.NoError(t, f.db.Exec("UPDATE chunks SET is_enabled=true").Error)
+	require.ErrorIs(t, event.CheckCompletionEvidence(ctx), event.ErrCompletionEvidence)
+	require.Equal(t, int32(3), reads.Load())
+}
+
+func TestIMSourceEvidenceCancellationDuringRetryIsTerminal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	calls := 0
+	_, proof := withIMSourceProof(ctx, func(context.Context, types.References, string) error {
+		calls++
+		return ErrOctoMembershipUnavailable
+	})
+	require.ErrorIs(t, proof.check(ctx), ErrScopeDenied)
+	require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+	require.ErrorIs(t, proof.check(context.WithoutCancel(ctx)), ErrScopeDenied)
+	require.Equal(t, 1, calls)
 }

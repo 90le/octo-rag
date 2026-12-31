@@ -218,7 +218,7 @@ func TestIMProjectWikiSourceProofCovered(t *testing.T) {
 	raw, err = json.Marshal(quality)
 	require.NoError(t, err)
 	_, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
-	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
 	quality.Truncated = false
 	raw, err = json.Marshal(quality)
 	require.NoError(t, err)
@@ -741,6 +741,139 @@ func TestResumeSourceLiveOriginal(t *testing.T) {
 			require.NoError(t, tx.Exec("UPDATE knowledges SET "+change+" WHERE id='doc-1'").Error)
 			check := &agentService{db: tx}
 			require.False(t, check.resumeOriginalSourceCurrent(f.ctx, src))
+		})
+	}
+}
+
+func projectSourceSession(f *imProjectSourceFixture) *sessionService {
+	return &sessionService{
+		knowledgeService:     &knowledgeService{repo: repository.NewKnowledgeRepository(f.db)},
+		chunkService:         &chunkService{chunkRepository: repository.NewChunkRepository(f.db)},
+		knowledgeBaseService: &knowledgeBaseService{repo: repository.NewKnowledgeBaseRepository(f.db)},
+		agentService:         &agentService{db: f.db},
+	}
+}
+
+func TestIMProjectSourceReparse(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	sessions := projectSourceSession(f)
+	req := &types.QARequest{KnowledgeBaseIDs: []string{"kb"}}
+	validate := func(ctx context.Context, sources []types.ResumeSource) error {
+		return sessions.ValidateIMProjectCommitSources(ctx, req, sources)
+	}
+	source := f.sources[0]
+	ref := &types.SearchResult{ID: source.ChunkID, KnowledgeID: source.KnowledgeID, KnowledgeBaseID: "kb", Content: "chunk body", ContentRevision: 2}
+	raw := `{"sources":[{"library":"kb","chunk_id":"chunk-1"}]}`
+	ctx := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{
+		References: types.References{ref}, QualityJSON: raw, ResumeSources: []types.ResumeSource{source},
+		ValidateResumeSources: validate,
+	})
+	turn := &IMProjectTurn{scope: f.scope, manager: &IMProjectTurnManager{db: f.db, files: f.files}}
+	for _, raw := range []string{`{"truncated":true}`, `{"truncated":true,"sources":[{"library":"kb","chunk_id":"chunk-1"}]}`} {
+		incomplete := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{References: types.References{ref}, QualityJSON: raw})
+		_, err := turn.projectProvenance(incomplete)
+		require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+	}
+	before, err := turn.projectProvenance(ctx)
+	require.NoError(t, err)
+	require.Len(t, before.SourceRefs, 1)
+	verify := func() error { return VerifyWorkspaceSource(ctx, f.db, f.scope, before.SourceRefs[0]) }
+	require.NoError(t, f.db.Exec("UPDATE chunks SET is_enabled=false").Error)
+	require.ErrorIs(t, verify(), ErrWorkspaceSourceProvenance)
+	_, err = turn.projectProvenance(ctx)
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+	require.NoError(t, f.db.Exec("UPDATE chunks SET deleted_at=CURRENT_TIMESTAMP").Error)
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET active_parse_generation=1").Error)
+	require.NoError(t, verify())
+	require.Error(t, sessions.ValidateResumeSources(ctx, req, []types.ResumeSource{source}))
+	require.NoError(t, validate(ctx, []types.ResumeSource{source}))
+	require.Error(t, validate(types.WithIMKnowledgeScope(ctx, []string{"other"}), []types.ResumeSource{source}))
+	after, err := turn.projectProvenance(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, after.SourceRefs)
+	require.NoError(t, f.db.Exec("UPDATE chunks SET tenant_id=8").Error)
+	require.ErrorIs(t, verify(), ErrWorkspaceSourceProvenance)
+	require.Error(t, validate(ctx, []types.ResumeSource{source}))
+	require.NoError(t, f.db.Exec("UPDATE chunks SET tenant_id=7").Error)
+	require.NoError(t, f.db.Unscoped().Delete(&types.Chunk{}, "id = ?", source.ChunkID).Error)
+	require.NoError(t, verify())
+	require.NoError(t, validate(ctx, []types.ResumeSource{source}))
+	purged, err := turn.projectProvenance(ctx)
+	require.NoError(t, err)
+	require.Len(t, purged.SourceRefs, 1)
+	require.Equal(t, types.WorkspaceSourceDocument, purged.SourceRefs[0].Kind)
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET enable_status='disabled'").Error)
+	require.ErrorIs(t, verify(), ErrWorkspaceSourceProvenance)
+	_, err = turn.projectProvenance(ctx)
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+}
+
+func TestIMProjectSourceLiveDocumentRefresh(t *testing.T) {
+	f := newLiveProjectSourceFixture(t)
+	var doc types.Knowledge
+	require.NoError(t, f.db.Take(&doc).Error)
+	ref := &types.SearchResult{
+		ID: types.DocumentResultSourceID(doc.ID), KnowledgeID: doc.ID, KnowledgeBaseID: "kb",
+		ResultDocumentVersion: types.KnowledgeDistributionFingerprint(&doc), ResultDocumentDigest: f.originalSHA, ResultDocumentPages: "1",
+	}
+	ctx := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{References: types.References{ref}})
+	turn := &IMProjectTurn{scope: f.scope, manager: &IMProjectTurnManager{db: f.db, files: f.files}}
+	before, err := turn.projectProvenance(ctx)
+	require.NoError(t, err)
+	require.Len(t, before.SourceRefs, 1)
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET octo_content_revision=3").Error)
+	require.NoError(t, VerifyWorkspaceSource(ctx, f.db, f.scope, before.SourceRefs[0]))
+	after, err := turn.projectProvenance(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, before.SourceRefs, after.SourceRefs)
+	require.NoError(t, f.db.Exec("UPDATE resource_bindings SET relation='attachment'").Error)
+	_, err = turn.projectProvenance(ctx)
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+}
+
+// TestIMProjectSourceDeletedChunks covers each verifier independently so a
+// rejection at preflight cannot hide a permissive commit or read check.
+func TestIMProjectSourceDeletedChunks(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		active, generation             int64
+		enabled, deleted, missing, faq bool
+	}{
+		{name: "manual delete", active: 1, generation: 1, enabled: true, deleted: true},
+		{name: "disabled then deleted", active: 1, generation: 1, deleted: true},
+		{name: "enabled older row", active: 1, enabled: true, deleted: true},
+		{name: "live older row", active: 1, enabled: true},
+		{name: "generation zero", deleted: true},
+		{name: "FAQ deleted", faq: true, deleted: true},
+		{name: "FAQ older row", faq: true, active: 1, deleted: true},
+		{name: "missing without reparse", missing: true},
+		{name: "missing FAQ", faq: true, active: 1, missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIMProjectSourceFixture(t)
+			src := f.sources[0]
+			kind, chunkType := "file", types.ChunkTypeText
+			if tc.faq {
+				kind, chunkType = types.KnowledgeTypeFAQ, types.ChunkTypeFAQ
+			}
+			require.NoError(t, f.db.Exec("UPDATE knowledges SET type=?,active_parse_generation=?", kind, tc.active).Error)
+			require.NoError(t, f.db.Exec("UPDATE chunks SET parse_generation=?,is_enabled=?,chunk_type=?", tc.generation, tc.enabled, chunkType).Error)
+			if tc.deleted {
+				require.NoError(t, repository.NewChunkRepository(f.db).DeleteChunk(f.ctx, 7, src.ChunkID))
+			}
+			if tc.missing {
+				src.ChunkID = "missing"
+			}
+			ref := types.WorkspaceSourceRef{
+				Kind: types.WorkspaceSourceChunk, TenantID: 7, KnowledgeBaseID: src.KnowledgeBaseID,
+				KnowledgeID: src.KnowledgeID, ChunkID: src.ChunkID, ContentRevision: src.ContentRevision, Digest: src.Digest,
+			}
+			require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, ref), ErrWorkspaceSourceProvenance)
+			req := &types.QARequest{KnowledgeBaseIDs: []string{"kb"}}
+			sources := []types.ResumeSource{src}
+			require.Error(t, projectSourceSession(f).ValidateIMProjectCommitSources(f.ctx, req, sources))
+			_, _, err := workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.files, f.scope, sources, nil, true)
+			require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
 		})
 	}
 }

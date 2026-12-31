@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 
@@ -22,6 +23,7 @@ type sourceEvidenceCheck struct {
 
 type imSourceProof struct {
 	mu           sync.Mutex
+	denied       bool
 	refs         types.References
 	quality      string
 	projectProof *types.ResultSourceProof
@@ -136,7 +138,7 @@ func (p *imSourceProof) hasEvidence() bool {
 	if json.Unmarshal([]byte(p.quality), &quality) != nil {
 		return true
 	}
-	if quality.Truncated {
+	if quality.Truncated || quality.Status == "failed" || strings.TrimSpace(p.quality) == "null" {
 		return true
 	}
 	for _, source := range quality.Sources {
@@ -159,18 +161,35 @@ func imSourceReferenceCarriesProof(ref *types.SearchResult) bool {
 }
 
 func (p *imSourceProof) check(ctx context.Context) error {
-	if p == nil || ctx == nil || ctx.Err() != nil {
+	if p == nil {
 		return ErrScopeDenied
 	}
 	p.mu.Lock()
+	if p.denied || ctx == nil || ctx.Err() != nil || p.verify == nil {
+		p.denied = true
+		p.mu.Unlock()
+		return ErrScopeDenied
+	}
 	refs := cloneIMSourceReferences(p.refs)
 	quality := p.quality
 	verify := p.verify
 	p.mu.Unlock()
-	if verify == nil || verify(ctx, refs, quality) != nil {
+	// The event guard sees only the terminal result. Direct checks at seal
+	// and delivery use the same budget, never a second round of retries.
+	err := event.RetryEvidenceCheck(ctx, func(call context.Context) error {
+		err := verify(call, refs, quality)
+		if errors.Is(err, ErrScopeDenied) || errors.Is(err, types.ErrIMSandboxDenied) || errors.Is(err, ErrOctoDenied) {
+			return ErrScopeDenied
+		}
+		return err
+	}, ErrOctoMembershipUnavailable)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil || p.denied {
+		p.denied = true
 		return ErrScopeDenied
 	}
-	return ctx.Err()
+	return nil
 }
 
 func cloneIMSourceReferences(refs types.References) types.References {
@@ -248,7 +267,10 @@ func (s *Service) withIMSourceEvidenceProof(
 				return ErrScopeDenied
 			}
 			current, err := authorizeExecution(checkCtx, req.adapter, req.channel, req.msg)
-			if err != nil || !current.MonotonicallyCovers(req.scope) {
+			if err != nil {
+				return err
+			}
+			if !current.MonotonicallyCovers(req.scope) {
 				return ErrScopeDenied
 			}
 		}
@@ -259,7 +281,13 @@ func (s *Service) withIMSourceEvidenceProof(
 		if openOriginals == "" {
 			openOriginals, _ = types.IMOriginalsFromContext(checkCtx)
 		}
-		return verifyIMSourceEvidence(checkCtx, s.db, sourceEvidenceCheck{
+		// Preserve transport errors until the retry boundary. The ordinary
+		// one-shot IM helper intentionally collapses all failures to denial.
+		port := octoBusinessPortFromContext(checkCtx)
+		if port == nil {
+			return ErrScopeDenied
+		}
+		return port.VerifyIMSourceEvidence(checkCtx, OctoSourceEvidenceCheck{
 			TenantID: tenant, AllowedKnowledgeBases: allowed, OpenOriginals: openOriginals,
 			References: refs, QualityJSON: quality,
 		})
