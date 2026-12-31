@@ -238,13 +238,6 @@ func protectedContactTokensFromRows(contacts []octobusiness.Contact) []string {
 	return tokens
 }
 
-func (a *Adapter) protectedContactTokens(ctx context.Context, in *im.IncomingMessage, scope *im.ExecutionScope) []string {
-	if a.db == nil || in == nil || scope == nil || len(scope.KnowledgeBaseIDs) == 0 {
-		return nil
-	}
-	return protectedContactTokensFromRows(a.loadScopeContacts(ctx, scope))
-}
-
 func (a *Adapter) replySplitOptions(in *im.IncomingMessage, kind int, protected []string) octoSplitOptions {
 	maxBytes := octoHardMaxPayloadBytes
 	if len(protected) > 0 {

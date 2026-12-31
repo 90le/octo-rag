@@ -105,13 +105,6 @@ func (a *Adapter) fetchCardProfile(ctx context.Context, out any) error {
 	return decodeAPIResponse(p.status, p.headers.Clone(), p.raw, out)
 }
 
-func (a *Adapter) invalidateCardProfileCache() {
-	if a == nil {
-		return
-	}
-	a.cardProfile.invalidate()
-}
-
 func (a *Adapter) invalidateCardProfileCacheOnStatus(err error) {
 	if a == nil || err == nil {
 		return

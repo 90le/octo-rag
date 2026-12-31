@@ -239,7 +239,7 @@ func TestPerfRatchetOneSegmentGroupQA(t *testing.T) {
 	msg := f.groupMessage("10001", "什么是业问")
 
 	var qaScope *im.ExecutionScope
-	err := f.adapter.accept(t.Context(), msg, func(intakeCtx context.Context, m *im.IncomingMessage) error {
+	err := f.adapter.accept(t.Context(), msg, func(_ context.Context, m *im.IncomingMessage) error {
 		// Simulate HandleMessage consuming the freshly admitted scope without
 		// a redundant AuthorizeExecution call on the same goroutine.
 		// Verify that fresh scope is carried and valid.
@@ -299,7 +299,7 @@ func TestPerfRatchetFiveSegmentReply(t *testing.T) {
 	para := strings.Repeat("这是用于分段性能防回退验证的中文知识条目说明。", 62)
 	longAnswer := strings.Join([]string{para, para, para, para, para}, "\n\n")
 
-	err := f.adapter.accept(t.Context(), msg, func(intakeCtx context.Context, m *im.IncomingMessage) error {
+	err := f.adapter.accept(t.Context(), msg, func(_ context.Context, m *im.IncomingMessage) error {
 		// Reset counter to measure the 5-segment delivery itself (or count including intake).
 		// Even including intake (1) + 5 segments (5) = 6 <= 6!
 		qaCtx := im.WithRelayAuthCache(t.Context(), f.adapter.NewTurnAuthCache(m))
