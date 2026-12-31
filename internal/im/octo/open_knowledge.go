@@ -51,7 +51,7 @@ func originalAudience(bot string, parent, audience []groupMember, thread bool) [
 	// A conflicting flag anywhere in either response overrides a human
 	// flag, including when the conflicting entry comes after the first match.
 	for _, m := range audience {
-		if m.UID != "" && !isHuman(m) && !(thread && len(m.Robot) == 0) {
+		if m.UID != "" && !isHuman(m) && (!thread || len(m.Robot) > 0) {
 			disqualified[m.UID] = true
 		}
 	}

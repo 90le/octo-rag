@@ -197,7 +197,7 @@ func (a *Adapter) originalTarget(ctx context.Context, in *im.IncomingMessage, or
 
 func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.IncomingMessage, text string, order originalOrder, ref types.KnowledgeOriginalRef) error {
 	if ctx.Err() != nil || a.db == nil || ref.TenantID != a.tenantID || ref.PolicyRevision == "" ||
-		(ref.Kind != "original" && !(types.IsIMOriginalsLiveMode(ref.PolicyRevision) && ref.Kind == "markdown_export")) {
+		(ref.Kind != "original" && (!types.IsIMOriginalsLiveMode(ref.PolicyRevision) || ref.Kind != "markdown_export")) {
 		return im.ErrScopeDenied
 	}
 	hash, err := types.RecheckIMOriginal(ctx, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
