@@ -682,6 +682,38 @@ func projectAnswerRun(log *projectOrderLog) func(context.Context, *event.EventBu
 	}
 }
 
+func TestIMProjectSoftCommandFailuresKeepAgentReply(t *testing.T) {
+	log := &projectOrderLog{}
+	runtime := &fakeProjectTurnRuntime{log: log}
+	const answer = "已生成报告。后续检查超时，仍可使用已生成的文件。"
+	run := func(ctx context.Context, bus *event.EventBus) error {
+		step := func(success bool, flag string) types.AgentStep {
+			result := &types.ToolResult{Success: success, Data: map[string]any{flag: true, "workspace_intact": true}}
+			return types.AgentStep{ToolCalls: []types.ToolCall{{Name: "shell_exec", Result: result}}}
+		}
+		steps := []types.AgentStep{step(false, "timed_out"), step(true, "truncated")}
+		if err := bus.Emit(ctx, event.Event{Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Content: answer, Done: true}}); err != nil {
+			return err
+		}
+		return bus.Emit(ctx, event.Event{Type: event.EventAgentComplete, Data: event.AgentCompleteData{AgentSteps: steps, FinalAnswer: answer}})
+	}
+	service := &Service{
+		sessionService: &exitSessionService{run: run},
+		messageService: &fullOutputMessageService{},
+		streamManager:  &fullOutputStreamManager{},
+		projectTurns:   runtime,
+	}
+	ctx := WithIMFailure(WithIMProjectTurnRequest(projectMainContext()), nil)
+	agent := &types.CustomAgent{Config: types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning}}
+	reply, err := service.runQA(ctx, &types.Session{ID: "session", TenantID: 7}, "继续", agent, nil, nil, nil, "user", nil)
+	require.NoError(t, err)
+	require.True(t, runtime.session.finished)
+	require.False(t, runtime.session.aborted)
+	require.Empty(t, FailureCodeFromContext(ctx))
+	require.Equal(t, answer, reply)
+	require.NotContains(t, reply, "隔离工作区暂时不可用，请稍后重试。")
+}
+
 func TestIMProjectMainPathFinishesBeforeExternalSend(t *testing.T) {
 	for _, stream := range []bool{true, false} {
 		name := "runQA"

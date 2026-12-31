@@ -8,6 +8,12 @@ import (
 	"errors"
 )
 
+// ErrIMWorkspaceContainerLost means the bound container disappeared or was stopped mid-turn.
+var ErrIMWorkspaceContainerLost = errors.New("IM workspace container lost")
+
+// ErrIMWorkspaceLeaseLost means the turn's workspace reservation expired or lost its lease.
+var ErrIMWorkspaceLeaseLost = errors.New("IM workspace lease lost")
+
 // IMSandboxGrant is bound by the trusted IM adapter to one native principal,
 // channel session, Agent and explicitly selected sandbox. It is not a file
 // delivery grant. Every operation must call Revalidate and verify the pin.

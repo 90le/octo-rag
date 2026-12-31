@@ -209,6 +209,9 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 			return &types.ToolResult{Error: "Version lookup requires a single persistent workspace file."}, nil
 		}
 		versions, err := source.ListWorkspaceVersions(ctx, sessionID, targetDir, min(maxEntries, 10))
+		if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+			return lost, nil
+		}
 		if err != nil || len(versions) == 0 {
 			return &types.ToolResult{Error: "No authorized versions available. Do not substitute the latest file."}, nil
 		}
@@ -226,6 +229,9 @@ func (t *ListSandboxFilesTool) Execute(ctx context.Context, args json.RawMessage
 	}
 	entries, err := t.source.ListSessionFiles(ctx, sessionID, targetDir)
 	if err != nil {
+		if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+			return lost, nil
+		}
 		logger.Warnf(ctx, "[Tool][ListSandboxFiles] list failed: session=%s dir=%s err=%v",
 			sessionID, targetDir, err)
 		return &types.ToolResult{

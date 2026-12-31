@@ -614,6 +614,7 @@ type loopGuards struct {
 	childAnswerRevised    bool
 	progressWrapUpPending bool
 	progressWrapUpUsed    bool
+	workspaceWrapUp       bool
 	// consecutiveSameContent counts plain rounds that repeated the previous
 	// plain round verbatim, an identical lack of content included.
 	consecutiveSameContent int
@@ -856,10 +857,18 @@ loop:
 		// We execute the body in a closure so `defer span.Finish()` fires at
 		// every exit path (break/continue/next) without having to sprinkle
 		// manual finish calls throughout the many branches below.
+		finalWorkspaceRound := guards.workspaceWrapUp
 		outcome, iterErr := e.runReActIteration(ctx, state, &messages, tools,
 			sessionID, messageID, query, guards)
 		if iterErr != nil {
 			return state, iterErr
+		}
+		if finalWorkspaceRound && outcome != iterOutcomeBreak {
+			// Evidence or truncated-call recovery must never reopen this workspace.
+			if err := ctx.Err(); err != nil {
+				return state, err
+			}
+			return state, types.ErrAgentNoProgress
 		}
 		switch outcome {
 		case iterOutcomeContinue:
@@ -1083,7 +1092,7 @@ func (e *AgentEngine) runReActIteration(
 	// the window. Compacting and retrying once turns that into a recovered
 	// round instead of a wasted one. Once per turn: if the retry overflows
 	// too, the problem is not the history size.
-	if !guards.truncatedToolRetryPending && !e.overflowRecovered && e.responseHitContextLimit(resp) {
+	if !guards.workspaceWrapUp && !guards.truncatedToolRetryPending && !e.overflowRecovered && e.responseHitContextLimit(resp) {
 		e.overflowRecovered = true
 		logger.Warnf(ctx, "[Agent][Round-%d] Response hit the context window (finish=%s, "+
 			"completion=%d of %d requested); compacting and retrying once",
@@ -1611,6 +1620,24 @@ func (e *AgentEngine) runReActIteration(
 	state.RoundSteps = append(state.RoundSteps, historyStep(step))
 	*messagesPtr = e.appendToolResults(*messagesPtr, step)
 	*messagesPtr = e.appendToolImages(ctx, *messagesPtr, step)
+	for _, call := range step.ToolCalls {
+		if call.Result == nil || call.Result.Success || call.Result.Data["workspace_unhealthy"] != true {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return iterOutcomeBreak, err
+		}
+		if !guards.progressWrapUpUsed && e.withinIterationBudget(state.CurrentRound+1) &&
+			!e.collaborationOwnsFailure(ctx) && (e.collaboration == nil || e.collaboration.Child == nil) {
+			guards.workspaceWrapUp = true
+			guards.progressWrapUpUsed = true
+			guards.progressWrapUpPending = true
+			guards.pendingRuntimeNotice = "The isolated workspace terminated and cannot be reused. Do not call any tools. " +
+				"Briefly tell the user what was completed, what could not be saved or verified, and that the workspace terminated."
+			return iterOutcomeNext, nil
+		}
+		break
+	}
 	notice, hold := guards.progress.observe(step.ToolCalls)
 	if hold {
 		if err := ctx.Err(); err != nil {

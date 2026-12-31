@@ -408,6 +408,45 @@ func TestWorkspaceTurnReservesActualChangedBytesAtSave(t *testing.T) {
 	require.Equal(t, next.RevisionID, head.RevisionID)
 }
 
+func TestWorkspaceTurnConcurrentRenewSaveAndAbort(t *testing.T) {
+	for _, finish := range []string{"save", "abort"} {
+		t.Run(finish, func(t *testing.T) {
+			db, ctx, _, admit := workspaceAccessFixture(t)
+			files := filesvc.NewResourceCatalogFileService(
+				filesvc.NewLocalFileService(t.TempDir(), ""), NewResourceCatalog(repository.NewResourceRepository(db)),
+			)
+			store, scope, err := OpenWorkspaceProject(ctx, db, files, "concurrent", nil, admit)
+			require.NoError(t, err)
+			turn, err := store.BeginTurn(ctx, scope, workspaceRequest("", 100), workingFence, nil)
+			require.NoError(t, err)
+			first, done := make(chan error, 1), make(chan error, 1)
+			go func() {
+				first <- turn.Renew(ctx, time.Hour)
+				for range 8 {
+					if err := turn.Renew(ctx, time.Hour); err != nil {
+						done <- err
+						return
+					}
+				}
+				done <- nil
+			}()
+			require.NoError(t, <-first)
+			if finish == "save" {
+				_, err = turn.Save(ctx, []WorkspaceDelta{workspaceEdit("A", "report")})
+			} else {
+				err = turn.Abort(ctx)
+			}
+			renewErr := <-done
+			require.NoError(t, err)
+			if finish == "save" || renewErr == nil {
+				require.NoError(t, renewErr)
+			} else {
+				require.ErrorIs(t, renewErr, ErrWorkspaceConflict)
+			}
+		})
+	}
+}
+
 func TestWorkspaceTurnRenewExtendsCleanupLeaseAndFences(t *testing.T) {
 	db, ctx, _, admit := workspaceAccessFixture(t)
 	files := filesvc.NewResourceCatalogFileService(
@@ -419,19 +458,20 @@ func TestWorkspaceTurnRenewExtendsCleanupLeaseAndFences(t *testing.T) {
 	req.ExpiresAt = time.Now().UTC().Add(time.Minute)
 	turn, err := store.BeginTurn(ctx, scope, req, workingFence, nil)
 	require.NoError(t, err)
-	original := turn.write.ExpiresAt
+	original := turn.ExpiresAt()
 
 	// Renewal extends only the internal abandoned-reservation lease. It lets
 	// an active task run indefinitely without turning that lease into a task
 	// deadline.
 	require.NoError(t, turn.Renew(ctx, 2*time.Hour))
-	extended := turn.write.ExpiresAt
+	extended := turn.ExpiresAt()
+	require.True(t, turn.write.ExpiresAt.Equal(original))
 	require.True(t, extended.After(original.Add(time.Hour)))
 
 	// A lost live fence cannot extend the abandoned reservation.
 	turn.fence = func(context.Context) error { return errors.New("lease lost") }
 	require.ErrorIs(t, turn.Renew(ctx, 2*time.Hour), ErrWorkspaceConflict)
-	require.True(t, turn.write.ExpiresAt.Equal(extended))
+	require.True(t, turn.ExpiresAt().Equal(extended))
 
 	// An uncommitted turn releases its reservation explicitly on abort; an
 	// abandoned process is reclaimed by the existing expired-write reconciler.

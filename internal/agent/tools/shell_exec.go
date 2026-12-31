@@ -36,6 +36,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -473,6 +474,23 @@ func (t *ShellExecTool) OutputLimitChars(args json.RawMessage) int {
 	return maxShellExecVisibleBytes
 }
 
+func imWorkspaceUnhealthyResult(err error) *types.ToolResult {
+	var code string
+	switch {
+	case errors.Is(err, types.ErrIMWorkspaceLeaseLost):
+		code = "workspace_lease_lost"
+	case errors.Is(err, types.ErrIMWorkspaceContainerLost):
+		code = "sandbox_container_lost"
+	default:
+		return nil
+	}
+	return &types.ToolResult{
+		Success: false,
+		Error:   "This turn's isolated workspace terminated and cannot be reused. Do not retry with any sandbox tool. Report only confirmed work.",
+		Data:    map[string]any{"workspace_unhealthy": true, "workspace_failure_code": code},
+	}
+}
+
 // Execute runs the requested command inside the current session's sandbox.
 func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	logger.Infof(ctx, "[Tool][ShellExec] Execute started")
@@ -493,6 +511,9 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 	}
 	if input.SkillName != "" && t.skillAuthorizer != nil {
 		if err := t.skillAuthorizer(ctx, input.SkillName); err != nil {
+			if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+				return lost, nil
+			}
 			return &types.ToolResult{Success: false, Error: err.Error()}, nil
 		}
 	}
@@ -693,6 +714,9 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 	finishOutput()
 	noteSandboxMutation()
 	if err != nil {
+		if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+			return lost, nil
+		}
 		logger.Warnf(ctx, "[Tool][ShellExec] execution error: session=%s err=%v", sessionID, err)
 		errorText, _ := truncateShellStream(fmt.Sprintf("shell_exec failed: %v", err), maxShellExecErrorBytes)
 		return &types.ToolResult{

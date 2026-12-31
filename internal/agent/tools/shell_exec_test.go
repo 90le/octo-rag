@@ -80,11 +80,14 @@ func TestIMOutputSnapshotDoesNotConsumeParentDeadline(t *testing.T) {
 	})
 }
 
-type timeoutSkillExecutor struct{ timeout time.Duration }
+type timeoutSkillExecutor struct {
+	timeout time.Duration
+	err     error
+}
 
 func (e *timeoutSkillExecutor) ExecApprovedSkill(_ context.Context, _, _, _ string, timeout time.Duration, _ map[string]string) (*sandbox.ExecuteResult, error) {
 	e.timeout = timeout
-	return &sandbox.ExecuteResult{}, nil
+	return &sandbox.ExecuteResult{}, e.err
 }
 
 func TestIMApprovedSkillCommandTimeout(t *testing.T) {
@@ -117,6 +120,59 @@ func TestIMApprovedSkillCommandTimeout(t *testing.T) {
 		require.True(t, result.Success, result.Error)
 		require.Equal(t, time.Duration(want)*time.Second, executor.timeout)
 	}
+	executor.err = errors.Join(types.ErrIMSandboxDenied, types.ErrIMWorkspaceContainerLost)
+	result, err := tool.Execute(ctx, json.RawMessage(`{"skill_name":"report","script":"build.py"}`))
+	require.NoError(t, err)
+	require.Equal(t, true, result.Data["workspace_unhealthy"])
+	require.Equal(t, "sandbox_container_lost", result.Data["workspace_failure_code"])
+}
+
+type lostWorkspaceFiles struct{ err error }
+
+// ListSessionFiles simulates loss during a directory lookup.
+func (f lostWorkspaceFiles) ListSessionFiles(context.Context, string, string) ([]sandbox.RemoteDirEntry, error) {
+	return nil, f.err
+}
+
+// StatSessionFile simulates loss before a read or an edit.
+func (f lostWorkspaceFiles) StatSessionFile(context.Context, string, string) (*sandbox.RemoteStatEntry, error) {
+	return nil, f.err
+}
+
+// ReadSessionFile simulates loss while transferring a file.
+func (f lostWorkspaceFiles) ReadSessionFile(context.Context, string, string) ([]byte, error) {
+	return nil, f.err
+}
+
+// WriteSessionWorkspaceFile simulates loss during a write.
+func (f lostWorkspaceFiles) WriteSessionWorkspaceFile(context.Context, string, string, []byte) error {
+	return f.err
+}
+
+func TestIMWorkspaceUnhealthyTools(t *testing.T) {
+	for code, cause := range map[string]error{"sandbox_container_lost": types.ErrIMWorkspaceContainerLost, "workspace_lease_lost": types.ErrIMWorkspaceLeaseLost} {
+		f := lostWorkspaceFiles{errors.Join(types.ErrIMSandboxDenied, fmt.Errorf("private-marker: %w", cause))}
+		for _, tc := range []struct {
+			run  func(context.Context, json.RawMessage) (*types.ToolResult, error)
+			args string
+		}{
+			{NewShellExecTool(&fakeShellExecutor{err: f.err}, nil).Execute, `{"command":"build"}`},
+			{NewListSandboxFilesTool(f).Execute, `{}`},
+			{NewReadFileTool(f).Execute, `{"path":"/workspace/output/report.txt"}`},
+			{NewWriteSandboxFileTool(f, 0).Execute, `{"path":"/workspace/output/report.txt","content":"ok"}`},
+			{NewWriteSandboxFileTool(f, 0).Execute, `{"path":"/workspace/output/report.txt","mode":"append","content":"ok"}`},
+			{NewEditSandboxFileTool(f).Execute, `{"path":"/workspace/output/report.txt","edits":[{"old_string":"ok","new_string":"done"}]}`},
+		} {
+			result, err := tc.run(shellExecTestContext(), json.RawMessage(tc.args))
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.Equal(t, true, result.Data["workspace_unhealthy"], "%s: %s", tc.args, result.Error)
+			require.Equal(t, code, result.Data["workspace_failure_code"])
+			require.NotContains(t, result.Error, "private-marker")
+			require.Contains(t, result.Error, "Do not retry")
+		}
+	}
+	require.Nil(t, imWorkspaceUnhealthyResult(types.ErrIMSandboxDenied))
 }
 
 func TestIMShellExecCommandStatus(t *testing.T) {
@@ -135,6 +191,7 @@ func TestIMShellExecCommandStatus(t *testing.T) {
 	require.Equal(t, 300, result.Data["effective_timeout_sec"])
 	require.Equal(t, true, result.Data["workspace_intact"])
 	require.Equal(t, true, result.Data["truncated"])
+	require.NotContains(t, result.Data, "workspace_unhealthy")
 }
 
 func TestShellExecAllowsWorkDirOutsideWorkspace(t *testing.T) {

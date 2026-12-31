@@ -145,8 +145,12 @@ var errAgentExecutionFailed = errors.New("agent execution failed")
 
 // Stable IM failure codes are safe to store in the inbox and logs.
 const (
-	FailureCodeScopeRevoked          = "scope_revoked"
-	FailureCodeSandboxUnavailable    = "sandbox_unavailable"
+	FailureCodeScopeRevoked       = "scope_revoked"
+	FailureCodeSandboxUnavailable = "sandbox_unavailable"
+	// FailureCodeSandboxContainerLost identifies loss of an already bound IM container.
+	FailureCodeSandboxContainerLost = "sandbox_container_lost"
+	// FailureCodeWorkspaceLeaseLost identifies a lost IM workspace reservation.
+	FailureCodeWorkspaceLeaseLost    = "workspace_lease_lost"
 	FailureCodeLLMTimeout            = "llm_timeout"
 	FailureCodeProviderError         = "provider_error"
 	FailureCodeAttachmentLimit       = "attachment_limit"
@@ -233,6 +237,10 @@ func ClassifyIMFailure(err error) (code, userReply string) {
 		return FailureCodeTaskCancelled, imCancelledFallback
 	case errors.Is(err, context.DeadlineExceeded):
 		return FailureCodeLLMTimeout, imTimeoutFallback
+	case errors.Is(err, types.ErrIMWorkspaceLeaseLost):
+		return FailureCodeWorkspaceLeaseLost, "当前任务的工作区租约已失效，未能保存本次更改，请重新发起任务。"
+	case errors.Is(err, types.ErrIMWorkspaceContainerLost):
+		return FailureCodeSandboxContainerLost, "隔离工作区在执行途中意外中止，未保存的更改可能已丢失，请重新发起任务。"
 	}
 	text := strings.ToLower(err.Error())
 	has := func(words ...string) bool {

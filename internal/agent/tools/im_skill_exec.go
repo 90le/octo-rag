@@ -51,6 +51,9 @@ func (*imSkillExecTool) Parameters() json.RawMessage {
 
 func (t *imSkillExecTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	fail := func(err error) (*types.ToolResult, error) {
+		if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+			return lost, nil
+		}
 		return &types.ToolResult{Success: false, Error: err.Error()}, nil
 	}
 	var input struct {

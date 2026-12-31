@@ -439,6 +439,14 @@ func (m *SessionBoundManager) execIMRequest(
 	}
 	_, handle, err := m.checkedIMSession(ctx, sessionID, false, expected)
 	if err != nil {
+		// Preserve definitive binding loss between admission and dispatch
+		// without exposing transport or inspection details.
+		if errors.Is(err, ErrIMSandboxNotFound) {
+			return nil, ErrIMSandboxNotFound
+		}
+		if errors.Is(err, ErrBoundSandboxChanged) {
+			return nil, ErrBoundSandboxChanged
+		}
 		return nil, errors.New("octo sandbox: inspected binding unavailable")
 	}
 	request.WorkDir, err = cleanSessionWorkDir(request.WorkDir, false)
@@ -480,7 +488,10 @@ func (m *SessionBoundManager) execIMRequest(
 			return nil, cause
 		}
 		if stopErr := m.StopIMSession(ctx, sessionID, sandboxID); stopErr != nil {
-			return nil, errors.Join(cause, fmt.Errorf("%w: %v", ErrIMStopUnconfirmed, stopErr))
+			cause = errors.Join(cause, fmt.Errorf("%w: %v", ErrIMStopUnconfirmed, stopErr))
+		}
+		if ctx.Err() == nil {
+			cause = errors.Join(cause, types.ErrIMWorkspaceContainerLost)
 		}
 		return nil, cause
 	}

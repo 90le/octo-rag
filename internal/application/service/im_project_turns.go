@@ -120,6 +120,7 @@ type IMProjectTurn struct {
 	renewParentDone <-chan struct{}
 	renewStop       chan struct{}
 	renewOnce       sync.Once
+	leaseLost       atomic.Bool
 	finishMu        sync.Mutex
 	aborted         atomic.Bool
 	abortOnce       sync.Once
@@ -874,6 +875,9 @@ func (m *IMProjectTurnManager) openTurn(ctx context.Context, start IMProjectTurn
 		return handle, nil
 	}
 	handle.source = func(checkCtx context.Context) error {
+		if handle.leaseLost.Load() {
+			return errIMLeaseLost
+		}
 		_, err := store.permit(checkCtx, store.db.WithContext(checkCtx), scope, "read", head)
 		return err
 	}
@@ -1181,6 +1185,24 @@ func (t *IMProjectTurn) Apply(ctx context.Context) context.Context {
 	return WithIMProjectSourceCheck(ctx, t.source)
 }
 
+var errIMLeaseLost = errors.Join(types.ErrIMWorkspaceLeaseLost, ErrWorkspaceConflict)
+
+// A storage failure is retryable while the last committed lease is valid.
+// Only the renewal goroutine owns the consecutive failure counter.
+func (t *IMProjectTurn) recordRenewFailure(err error, failures int) bool {
+	lost := errors.Is(err, ErrWorkspaceConflict) || !time.Now().UTC().Before(t.turn.ExpiresAt())
+	logger.Warnf(context.Background(), "[IMWorkspace] renewal failed consecutive=%d lease_lost=%t", failures, lost)
+	if !lost {
+		return false
+	}
+	if t.direct != nil {
+		t.direct.markFailedWith(errIMLeaseLost)
+	} else {
+		t.leaseLost.Store(true)
+	}
+	return true
+}
+
 func (t *IMProjectTurn) startRenew() {
 	if t == nil || t.turn == nil || t.reservationTTL <= 0 || t.renewCtx == nil || t.renewStop == nil {
 		return
@@ -1191,6 +1213,7 @@ func (t *IMProjectTurn) startRenew() {
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		failures := 0
 		for {
 			select {
 			case <-t.renewStop:
@@ -1209,7 +1232,22 @@ func (t *IMProjectTurn) startRenew() {
 						continue
 					}
 				}
-				_ = t.turn.Renew(t.renewCtx, t.reservationTTL)
+				err := t.turn.Renew(t.renewCtx, t.reservationTTL)
+				if err == nil {
+					failures = 0
+					continue
+				}
+				select {
+				case <-t.renewStop:
+					return
+				case <-t.renewParentDone:
+					return
+				default:
+				}
+				failures++
+				if t.recordRenewFailure(err, failures) {
+					return
+				}
 			}
 		}
 	}()
@@ -1385,6 +1423,10 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 	// may still be starting the container and have no binding yet.
 	if t.direct == nil {
 		sealErr = barrier.SealProjectWrites(ctx)
+		if t.leaseLost.Load() {
+			abort()
+			return nil, false, errors.Join(ErrWorkspaceUnavailable, sealErr, errIMLeaseLost)
+		}
 	}
 	var (
 		result  *WorkspaceManifest
@@ -1403,12 +1445,15 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 			}
 			// A failed first startup can leave no binding after the drain.
 			if t.direct.failed.Load() {
-				return ErrWorkspaceUnavailable
+				return t.direct.failure(ErrWorkspaceUnavailable)
 			}
 			var commitErr error
 			result, changed, commitErr = t.finishDirect(call)
 			return commitErr
 		})
+		if err != nil && t.direct != nil && t.direct.failed.Load() {
+			err = t.direct.failure(err)
+		}
 		if !changed {
 			abort()
 		}
@@ -1416,7 +1461,7 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 	}
 	if t.direct != nil && t.direct.failed.Load() {
 		abort()
-		return nil, false, errors.Join(ErrWorkspaceUnavailable, sealErr)
+		return nil, false, errors.Join(t.direct.failure(ErrWorkspaceUnavailable), sealErr)
 	}
 	if sealErr != nil {
 		abort()

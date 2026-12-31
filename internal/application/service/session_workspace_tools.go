@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"path"
@@ -49,6 +50,7 @@ type SessionWorkspaceFileStore struct {
 	hydrated bool
 	legacy   bool
 	failed   atomic.Bool
+	cause    atomic.Pointer[error]
 	closed   atomic.Bool
 	// Admission and drain never wait on the tree lock or on backend I/O.
 	stateMu  sync.Mutex
@@ -222,7 +224,30 @@ func (d *SessionWorkspaceFileStore) read(ctx context.Context, rel string, limit 
 	return d.service.read(d.manifestContext(ctx), d.owner.scope, rel, d.owner.base.RevisionID, limit)
 }
 
-func (d *SessionWorkspaceFileStore) markFailed() { d.failed.Store(true) }
+func (d *SessionWorkspaceFileStore) markFailed() { d.markFailedWith(nil) }
+
+// Publish the first terminal cause before the failure flag. Never hold the
+// tree lock here: hydration can be waiting on an authorization watcher.
+func (d *SessionWorkspaceFileStore) markFailedWith(cause error) {
+	if cause != nil {
+		d.cause.CompareAndSwap(nil, &cause)
+	}
+	d.failed.Store(true)
+}
+
+func (d *SessionWorkspaceFileStore) failureCause() error {
+	if cause := d.cause.Load(); cause != nil {
+		return *cause
+	}
+	return nil
+}
+
+func (d *SessionWorkspaceFileStore) failure(err error) error {
+	if cause := d.failureCause(); cause != nil && !errors.Is(err, cause) {
+		return errors.Join(err, cause)
+	}
+	return err
+}
 
 // Renewal reads the immutable base, never the overlay. It must not wait
 // for the hydration lock or a slow container transfer.
@@ -237,7 +262,7 @@ func (d *SessionWorkspaceFileStore) checkSources(ctx context.Context) error {
 func (d *SessionWorkspaceFileStore) authorize(ctx context.Context) error {
 	t := d.owner
 	if d.failed.Load() || ctx.Err() != nil {
-		return ErrWorkspaceUnavailable
+		return d.failure(ErrWorkspaceUnavailable)
 	}
 	_, err := t.store.permit(ctx, t.store.db.WithContext(ctx), t.scope, "read", t.base)
 	return err
@@ -349,10 +374,13 @@ func (d *SessionWorkspaceFileStore) withDirect(ctx context.Context, sid string, 
 	t := d.owner
 	g, ok := types.IMSandboxGrantFromContext(ctx)
 	shared := types.SharedSandboxSessionIDFromContext(ctx)
-	if d.closed.Load() || d.failed.Load() || !ok || !g.AllowProject || g.SessionID != sid || sid != t.scope.SessionID || g.TenantID != t.scope.TenantID ||
+	if !ok || !g.AllowProject || g.SessionID != sid || sid != t.scope.SessionID || g.TenantID != t.scope.TenantID ||
 		g.TurnBarrier != t.grant.TurnBarrier || ctx.Value(activeIMProjectKey{}) != g.TurnBarrier ||
 		shared != "" && (shared != sid || g.AllowFileDelivery) || types.CheckSharedSandboxCaller(ctx) != nil {
 		return true, types.ErrIMSandboxDenied
+	}
+	if d.closed.Load() || d.failed.Load() {
+		return true, d.failure(types.ErrIMSandboxDenied)
 	}
 	if _, bound := g.TurnBarrier.ProjectSandboxID(); bound {
 		return false, nil
@@ -367,7 +395,7 @@ func (d *SessionWorkspaceFileStore) withDirect(ctx context.Context, sid string, 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed.Load() || d.failed.Load() || !g.TurnBarrier.ProjectWritesOpen() {
-		return true, types.ErrIMSandboxDenied
+		return true, d.failure(types.ErrIMSandboxDenied)
 	}
 	if _, bound := g.TurnBarrier.ProjectSandboxID(); bound {
 		return false, nil
@@ -379,14 +407,31 @@ func (d *SessionWorkspaceFileStore) withDirect(ctx context.Context, sid string, 
 		// The IM reservation is untouched before sealing. Check the exact
 		// empty hold and its head together. permit also rechecks the live
 		// mapping and pinned volume. Save still locks and verifies both rows.
-		w := &t.turn.write // only immutable keys; renewal updates ExpiresAt
+		w := &t.turn.write
 		var n int64
 		if tx.Table("octo_workspace_writes AS w").
 			Joins("JOIN octo_workspace_heads AS h ON h.scope_key=w.scope_key AND h.tenant_id=w.tenant_id").
 			Where("w.scope_key=? AND w.tenant_id=? AND w.operation_id=? AND h.current_id=?", w.ScopeKey, w.TenantID, w.OperationID, t.turn.request.ExpectedRevision).
 			Where("w.state='active' AND w.lease_id=? AND w.request_hash=? AND w.store_key=?", w.LeaseID, w.RequestHash, w.StoreKey).
 			Where("w.reserved_bytes=0 AND w.landed_bytes=0 AND w.staged_json=? AND w.expires_at>?", "{}", time.Now().UTC()).
-			Count(&n).Error != nil || n != 1 || t.turn.fence(ctx) != nil {
+			Count(&n).Error != nil {
+			return ErrWorkspaceConflict
+		}
+		if n != 1 {
+			// A changed head alone is a conflict, not proof of lease loss.
+			var active int64
+			if w.query(tx).Where("state='active' AND lease_id=? AND expires_at>?", w.LeaseID, time.Now().UTC()).
+				Count(&active).Error == nil && active == 0 && ctx.Err() == nil {
+				d.markFailedWith(errIMLeaseLost)
+				return d.failure(ErrWorkspaceConflict)
+			}
+			return ErrWorkspaceConflict
+		}
+		if fenceErr := t.turn.fence(ctx); fenceErr != nil {
+			if errors.Is(fenceErr, ErrWorkspaceConflict) && ctx.Err() == nil && !t.aborted.Load() {
+				d.markFailedWith(errIMLeaseLost)
+				return d.failure(ErrWorkspaceConflict)
+			}
 			return ErrWorkspaceConflict
 		}
 		var err error
@@ -400,7 +445,7 @@ func (d *SessionWorkspaceFileStore) withDirect(ctx context.Context, sid string, 
 		return true, err
 	}
 	if g.Revalidate(ctx) != nil || types.CheckSharedSandboxCaller(ctx) != nil || g.TurnBarrier.CheckLease(ctx) != nil || !g.TurnBarrier.ProjectWritesOpen() || d.closed.Load() || d.failed.Load() {
-		return true, ErrWorkspaceUnavailable
+		return true, d.failure(ErrWorkspaceUnavailable)
 	}
 	if f := op.proposal; f != nil {
 		d.staged[f.Path] = *f
@@ -514,11 +559,11 @@ func (r imProjectToolReader) ListWorkspaceVersions(ctx context.Context, sid, fil
 	}
 	rel, err := d.relative(file)
 	if err != nil || d.owner.base == nil || !valid() {
-		return nil, ErrWorkspaceUnavailable
+		return nil, d.failure(ErrWorkspaceUnavailable)
 	}
 	history, incomplete, err := d.service.listVersionHistory(ctx, d.owner.scope, rel, d.owner.base.Sequence)
 	if err != nil || !valid() {
-		return nil, ErrWorkspaceUnavailable
+		return nil, d.failure(ErrWorkspaceUnavailable)
 	}
 	// ListVersions is chronological and omits sibling-only commits.
 	// Number the visible history before taking the newest page.

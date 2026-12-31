@@ -92,6 +92,15 @@ func TestIMStability(t *testing.T) {
 			{errors.Join(appservice.ErrWorkspaceUnavailable, context.Canceled), "task_cancelled"},
 			{errors.Join(appservice.ErrWorkspaceUnavailable, context.DeadlineExceeded), "llm_timeout"},
 			{appservice.ErrWorkspaceConflict, "sandbox_unavailable"},
+			{types.ErrIMWorkspaceContainerLost, "sandbox_container_lost"},
+			{types.ErrIMWorkspaceLeaseLost, "workspace_lease_lost"},
+			{errors.Join(types.ErrIMSandboxDenied, appservice.ErrWorkspaceUnavailable, types.ErrIMWorkspaceContainerLost), "sandbox_container_lost"},
+			{errors.Join(appservice.ErrWorkspaceConflict, appservice.ErrWorkspaceUnavailable, types.ErrIMWorkspaceLeaseLost), "workspace_lease_lost"},
+			{errors.Join(ErrScopeDenied, types.ErrIMWorkspaceContainerLost), "scope_revoked"},
+			{errors.Join(event.ErrCompletionEvidence, types.ErrIMWorkspaceLeaseLost), "scope_revoked"},
+			{errors.Join(appservice.ErrWorkspaceSourceProvenance, types.ErrIMWorkspaceContainerLost), "scope_revoked"},
+			{errors.Join(context.Canceled, types.ErrIMWorkspaceLeaseLost), "task_cancelled"},
+			{errors.Join(context.DeadlineExceeded, types.ErrIMWorkspaceContainerLost), "llm_timeout"},
 			{appservice.ErrWorkspaceManifest, "sandbox_unavailable"},
 			{sandbox.ErrIMProjectInvalid, "sandbox_unavailable"},
 			{sandbox.ErrIMProjectCapacity, "workspace_quota"},
@@ -125,7 +134,7 @@ func TestIMStability(t *testing.T) {
 				require.Len(t, msg.AgentSteps, 1)
 			}
 		}
-		require.Len(t, replies, 8)
+		require.Len(t, replies, 10)
 		provenanceCtx := WithIMFailure(t.Context(), errors.New("im artifact listing failed"))
 		require.Equal(t, FailureCodeSandboxUnavailable, FailureCodeFromContext(provenanceCtx))
 		recordIMFailure(provenanceCtx, appservice.ErrWorkspaceSourceProvenance)

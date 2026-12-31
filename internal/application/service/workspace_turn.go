@@ -208,6 +208,11 @@ func (t *WorkspaceTurn) lookup(ctx context.Context, tx *gorm.DB, h workspaceHead
 	return t.store.load(ctx, tx, t.scope, h, prior.ID, "read")
 }
 
+// ExpiresAt returns the latest committed expiry of the cleanup reservation.
+func (t *WorkspaceTurn) ExpiresAt() time.Time {
+	return time.Unix(0, t.expiresAt.Load()).UTC()
+}
+
 // Renew extends only the cleanup lease bound to the live fenced reservation.
 // It is not a task deadline: an active turn renews this internal reservation
 // while it progresses, and a lost lease or abandoned process lets the expired
@@ -218,9 +223,13 @@ func (t *WorkspaceTurn) Renew(ctx context.Context, ttl time.Duration) error {
 	}
 	t.renewMu.Lock()
 	defer t.renewMu.Unlock()
-	return t.store.within(ctx, t.scope, "stage", func(tx *gorm.DB, _ workspaceHead) error {
+	var next time.Time
+	err := t.store.within(ctx, t.scope, "stage", func(tx *gorm.DB, _ workspaceHead) error {
 		var current workspaceWrite
 		if err := t.write.query(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrWorkspaceConflict
+			}
 			return ErrWorkspaceUnavailable
 		}
 		if current.State == "committed" {
@@ -233,17 +242,23 @@ func (t *WorkspaceTurn) Renew(ctx context.Context, ttl time.Duration) error {
 			!now.Before(current.ExpiresAt) || t.fence(ctx) != nil || ctx.Err() != nil {
 			return ErrWorkspaceConflict
 		}
-		next := now.Add(ttl)
+		next = now.Add(ttl)
 		update := t.write.query(tx).
 			Where("state='active' AND lease_id=? AND store_key=? AND expires_at>?", current.LeaseID, current.StoreKey, now).
 			UpdateColumn("expires_at", next)
-		if update.Error != nil || update.RowsAffected != 1 {
+		if update.Error != nil {
+			return ErrWorkspaceUnavailable
+		}
+		if update.RowsAffected != 1 {
 			return ErrWorkspaceConflict
 		}
-		t.write.ExpiresAt = next
-		t.expiresAt.Store(next.UnixNano())
 		return nil
 	})
+	// Save copies write by value. Publish only the committed timestamp.
+	if err == nil && !next.IsZero() {
+		t.expiresAt.Store(next.UnixNano())
+	}
+	return err
 }
 
 // Receipt reconciles a lost reply under fresh read authorization. It never

@@ -170,7 +170,7 @@ except SystemExit as result:
 }
 
 func TestIMCommandLifecycle(t *testing.T) {
-	for _, scenario := range []string{"timeout", "noisy", "survivor", "running", "overflow", "strict", "stalled"} {
+	for _, scenario := range []string{"timeout", "noisy", "survivor", "running", "overflow", "strict", "stalled", "bad_workdir"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, ctx, id := imCommandFixture(t)
 			e := f.engine
@@ -217,9 +217,29 @@ func TestIMCommandLifecycle(t *testing.T) {
 				return f.mgr.ExecIMShell(ctx, f.key.SessionID, id, cmd, SessionWorkspaceRoot, d, nil)
 			}
 			ctx, status := WithIMCommandStatus(ctx)
+			if scenario == "bad_workdir" {
+				result, err := f.mgr.ExecIMShell(ctx, f.key.SessionID, id, command, "relative", 0, nil)
+				require.ErrorContains(t, err, "must be absolute")
+				require.NotErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
+				require.Nil(t, result)
+				require.Empty(t, e.stopped)
+				again, err := run("true", time.Second)
+				require.NoError(t, err)
+				require.True(t, again.IsSuccess())
+				require.True(t, status.WorkspaceIntact)
+				require.Empty(t, e.stopped)
+				require.Len(t, e.started, 1)
+				return
+			}
 			result, err := run(command, 0)
 			if scenario != "timeout" && scenario != "noisy" {
 				require.Error(t, err)
+				if scenario == "stalled" {
+					require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+					require.NotErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
+				} else {
+					require.ErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
+				}
 				require.Nil(t, result)
 				require.Contains(t, e.stopped, id)
 				return
