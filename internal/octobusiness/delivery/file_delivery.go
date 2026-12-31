@@ -331,13 +331,6 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	} else if !p.AllowFileDelivery {
 		return shared.ToolResult(nil, shared.ErrDenied)
 	}
-	if !legacyMode && !p.IsDirect && !types.IsOpenEndedMultiFileRequest(p.MessageText) {
-		target := types.FileDeliveryTargetText(p.MessageText)
-		if (types.HasNamedDeliveryTarget(p.MessageText) && !types.MentionsArtifactName(target, name)) ||
-			!types.MatchesRequestedArtifactType(target, name) {
-			return shared.ToolResult(nil, shared.ArgumentError("Use the filename and format selected by the user."))
-		}
-	}
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {
 	case ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".ppt", ".rtf", ".pdf",

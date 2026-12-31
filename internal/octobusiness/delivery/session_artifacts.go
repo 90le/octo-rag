@@ -3,9 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"path"
 	"strings"
-	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
 	"github.com/Tencent/WeKnora/internal/sandbox"
@@ -247,42 +245,8 @@ func (t *originalTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)
 }
 
-func mentionsWorkspaceFile(text, rel string, legacy bool) bool {
-	name := path.Base(rel)
-	// A possessive suffix belongs to the version qualifier, not the extension.
-	text = strings.ReplaceAll(text, name+"的", name+" 的")
-	if types.MentionsArtifactName(text, "/workspace/project/"+rel) {
-		return true
-	}
-	if types.MentionsArtifactName(text, "/workspace/"+rel) {
-		return !legacy
-	}
-	return types.MentionsArtifactName(text, name) || types.MentionsArtifactName(text, rel)
-}
-
-func hasRelativeWorkspacePath(target string) bool {
-	for _, token := range strings.FieldsFunc(target, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsPunct(r) && !strings.ContainsRune("/._-:", r)
-	}) {
-		dir, name, ok := strings.Cut(token, "/")
-		if !ok || dir == "" || name == "" || strings.Contains(token, "://") {
-			continue
-		}
-		if strings.IndexFunc(token, func(r rune) bool {
-			return r > unicode.MaxASCII || (!unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-", r))
-		}) >= 0 {
-			continue
-		}
-		if strings.IndexFunc(dir, unicode.IsLetter) >= 0 && strings.IndexFunc(name, unicode.IsLetter) >= 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// checkWorkspaceSend leaves positive send intent to the LLM, like deliver_text_file.
-// Explicit filename and format constraints apply in both direct and group chats.
-func checkWorkspaceSend(p shared.Principal, file string, legacy bool) error {
+// The tool selects the deliverable. The user's restrictions still apply.
+func checkWorkspaceSend(p shared.Principal) error {
 	if types.ExplicitlyProhibitsPersistence(p.MessageText) {
 		return shared.ArgumentError("The user prohibited saving files for this message.")
 	}
@@ -292,18 +256,6 @@ func checkWorkspaceSend(p shared.Principal, file string, legacy bool) error {
 	}
 	if saveOnly {
 		return shared.ArgumentError("The user requested saving files without sending.")
-	}
-	if types.IsOpenEndedMultiFileRequest(p.MessageText) {
-		return nil
-	}
-	rel, alias := strings.CutPrefix(file, "/workspace/project/")
-	if !alias {
-		rel = strings.TrimPrefix(file, "/workspace/")
-	}
-	target := types.FileDeliveryTargetText(p.MessageText)
-	named := types.HasNamedDeliveryTarget(p.MessageText) || strings.Contains(target, "/workspace/") || hasRelativeWorkspacePath(target)
-	if (named && !mentionsWorkspaceFile(target, rel, legacy)) || !types.MatchesRequestedArtifactType(target, path.Base(rel)) {
-		return shared.ArgumentError("Use the filename and format selected by the user.")
 	}
 	return nil
 }
@@ -357,7 +309,7 @@ func (t *originalTool) Execute(ctx context.Context, args json.RawMessage) (*type
 			ValidateSessionArtifactsAccess(ctx) != nil || turn.sink.validate(ctx) != nil {
 			return shared.ToolResult(nil, shared.ErrDenied)
 		}
-		if err := checkWorkspaceSend(live, file, sandbox.LegacyIMProject(ctx)); err != nil {
+		if err := checkWorkspaceSend(live); err != nil {
 			return shared.ToolResult(nil, err)
 		}
 		// The resolver must see even an invalid revision or mixed argument

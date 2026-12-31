@@ -44,7 +44,10 @@ func (a *Adapter) authorizeBatch(ctx context.Context, b *batchTransfer) error {
 	for _, item := range b.list.Items {
 		refs = append(refs, b.sources[item.KnowledgeID])
 	}
-	return store.CheckOriginalBatch(ctx, a.tenantID, source.OpenOriginals, b.list.KB, refs)
+	if err := store.CheckOriginalBatch(ctx, a.tenantID, source.OpenOriginals, b.list.KB, refs); err != nil {
+		return errBatchUnavailable
+	}
+	return nil
 }
 
 func (b *batchTransfer) physical() []batchEntry {
@@ -62,7 +65,10 @@ func (b *batchTransfer) physical() []batchEntry {
 func (b *batchTransfer) write(ctx context.Context, item batchEntry, w io.Writer) error {
 	src := b.sources[item.KnowledgeID]
 	ref, err := types.ResolveKnowledgeOriginal(ctx, src.Handle, w)
-	if err != nil || ref != src.Ref || ref.SHA256 != item.SHA256 || ref.Size != item.Size {
+	if err != nil {
+		return err
+	}
+	if ref != src.Ref || ref.SHA256 != item.SHA256 || ref.Size != item.Size {
 		return errBatchUnavailable
 	}
 	return nil
@@ -119,7 +125,7 @@ func batchFailure(err error, summary string) im.OctoSessionArtifactResult {
 	if errors.Is(err, errBatchUncertain) || (errors.As(err, &failure) && failure.DeliveryOutcome() == "unknown") {
 		return im.OctoSessionArtifactResult{Uncertain: true, Message: summary + "存在待核对的投递回执，已停止。请先核对平台收件记录，未自动重发。"}
 	}
-	return im.OctoSessionArtifactResult{Message: summary + "本批未完整交付。请核对文件范围、版本和授权，检查附件限制。仅在确认允许部分交付时引用原始请求继续。"}
+	return im.OctoSessionArtifactResult{Message: summary + "本批未完整交付。请核对文件范围、版本和授权，检查附件限制。如需继续，请引用原始请求。"}
 }
 
 func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessage, text string, selection types.OriginalBatch) im.OctoSessionArtifactResult {
@@ -144,7 +150,7 @@ func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessa
 		if !b.sent[key] {
 			data, err := b.archive(live, objects)
 			if errors.Is(err, io.ErrShortBuffer) {
-				return im.OctoSessionArtifactResult{Message: summary + "完整归档超出附件容量，未发送。可缩小范围或明确要求按类别逐件发送并允许部分交付。"}
+				return im.OctoSessionArtifactResult{Message: summary + "完整归档超出附件容量，未发送。可缩小范围或改为逐件发送。"}
 			}
 			if err != nil {
 				return batchFailure(err, summary)
@@ -156,6 +162,17 @@ func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessa
 		return im.OctoSessionArtifactResult{Accepted: true, Message: summary + "平台已接受附清单的完整归档，尚未确认下载。"}
 	}
 	confirmed, oversized := 0, 0
+	var failedFiles []string
+	progress := func() string {
+		status := summary + fmt.Sprintf("平台已接受 %d 个文件，尚未确认下载。", confirmed)
+		if oversized > 0 {
+			status += fmt.Sprintf("%d 个超限未发送，请单独申请内部取件。", oversized)
+		}
+		if len(failedFiles) > 0 {
+			status += fmt.Sprintf("%d 个文件发送失败（%s）。", len(failedFiles), strings.Join(failedFiles, "、"))
+		}
+		return status
+	}
 	for _, item := range objects {
 		key := b.key(item.SHA256)
 		if b.sent[key] {
@@ -171,14 +188,26 @@ func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessa
 		if err == nil {
 			err = a.sendBatchObject(live, b, key, strings.ReplaceAll(item.Path, "/", "-"), stage.Bytes())
 		}
-		if err != nil {
-			return batchFailure(err, summary+fmt.Sprintf("已核对 %d 个成功回执，后续未确认。", confirmed))
+		if err == nil {
+			confirmed++
+			continue
 		}
-		confirmed++
+		stopped := batchFailure(err, progress())
+		var failure *fileFailure
+		if stopped.Uncertain || errors.Is(err, im.ErrScopeDenied) || errors.Is(err, errBatchUnavailable) ||
+			errors.Is(err, types.ErrOriginalVersionChanged) ||
+			errors.As(err, &failure) && (failure.code == "scope_denied" || failure.code == "file_authority_changed" || failure.code == "report_authority_changed") {
+			return stopped
+		}
+		// A read failure can hide a revoked binding. Only skip this object
+		// after verifying that the entire frozen batch is still authorized.
+		if types.OriginalCatalog(live).Check(live) != nil || octobusiness.ValidateFileDeliveryAuthority(live) != nil || a.authorizeBatch(live, b) != nil {
+			return stopped
+		}
+		failedFiles = append(failedFiles, item.Name)
 	}
-	summary += fmt.Sprintf("平台已接受 %d 个文件，尚未确认下载。", confirmed)
-	if oversized != 0 {
-		summary += fmt.Sprintf("%d 个超限未发送，请单独申请内部取件。", oversized)
+	return im.OctoSessionArtifactResult{
+		Accepted: b.list.Omitted == 0 && len(failedFiles) == 0 && confirmed == len(objects),
+		Message:  progress(),
 	}
-	return im.OctoSessionArtifactResult{Accepted: b.list.Omitted == 0 && confirmed == len(objects), Message: summary}
 }

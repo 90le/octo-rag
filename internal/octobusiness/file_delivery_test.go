@@ -23,6 +23,8 @@ func TestFileDeliverySaveOnly(t *testing.T) {
 		{"创建三个测试文件，先不要发我", true},
 		{"先创建几个文件先不要发给我", true},
 		{"生成文件，只保存", true},
+		{"只保存不发送", true},
+		{"先不要发送", false},
 		{"请暂存一份名为 draft.txt 的纯文本，内容只写 note。不要发送文件，只确认暂存结果。", true},
 		{"只暂存文件", true},
 		{"不要暂存文件，也不要发送", false},
@@ -523,6 +525,8 @@ func TestTextFileDeliveryUsesConversationSelection(t *testing.T) {
 	for _, chat := range []string{"dm", "group"} {
 		for _, tc := range []struct{ prompt, name string }{
 			{"随便写", "summary.md"},
+			{"按 report.pdf 写好摘要给我", "summary.md"},
+			{"就按刚才讨论的发过来", "result.csv"},
 			{"生成 report.md、表格等文件发给我", "summary.txt"},
 			{"把上述内容创建为 md 文件", "summary.md"},
 			{"把 app.go 的说明创建为 md 文件", "app-guide.md"},
@@ -552,41 +556,25 @@ func TestTextFileDeliveryUsesConversationSelection(t *testing.T) {
 	}
 }
 
-func TestGroupTextDeliveryNeedsAConcreteUserSelection(t *testing.T) {
-	for _, name := range []string{"分析报告.md", "总结报告.md"} {
-		prompt := "请发送 " + name + "，再生成一份 Markdown 文件"
-		require.True(t, types.HasNamedDeliveryTarget(prompt))
-		checkGroupTarget(t, prompt, "other.md", name, false)
+func TestGroupTextDeliveryExplicitDerivedFiles(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		p := testPrincipal()
+		p.IsDirect, p.MessageText = false, "请参考 report.pdf 给我摘要和明细"
+		p.AllowGeneratedFiles, p.AllowFileDelivery = legacy, true
+		var sent []string
+		ctx := WithFileDeliverySink(principalContext(p), func(_ context.Context, f *ReportArtifact) error {
+			sent = append(sent, f.Name)
+			return nil
+		}, allowMarkdownScope)
+		for _, name := range []string{"../private.txt", "fake.pdf", "summary.md", "details.csv"} {
+			args, err := json.Marshal(map[string]string{"name": name, "content": "report"})
+			require.NoError(t, err)
+			result, err := NewFileDeliveryTool().Execute(ctx, args)
+			require.NoError(t, err)
+			require.Equal(t, name == "summary.md" || name == "details.csv", result.Success, name)
+		}
+		require.Equal(t, []string{"summary.md", "details.csv"}, sent)
 	}
-	checkGroupTarget(t, "请发送 report.txt", "private.txt", "report.txt", false)
-	checkGroupTarget(t, "请发送 Markdown 文件", "report.txt", "report.md", false)
-	checkGroupTarget(t, "参考 app.go 创建为 md 文件", "app.go", "app-guide.md", false)
-	checkGroupTarget(t, "根据 source.txt 创建为 md 文件", "other.txt", "guide.md", false)
-	checkGroupTarget(t, "把 app.go 的说明创建为 report.md", "private.md", "report.md", false)
-}
-
-func TestGeneralGroupCallCannotUseLegacyFallbackToChangeTheSelectedName(t *testing.T) {
-	checkGroupTarget(t, "请发送 report.md", "private.md", "report.md", true)
-}
-
-func checkGroupTarget(t *testing.T, prompt, rejected, selected string, legacy bool) {
-	t.Helper()
-	p := testPrincipal()
-	p.IsDirect, p.MessageText = false, prompt
-	p.AllowGeneratedFiles, p.AllowFileDelivery = legacy, true
-	var sent []string
-	ctx := WithFileDeliverySink(principalContext(p), func(_ context.Context, f *ReportArtifact) error {
-		sent = append(sent, f.Name)
-		return nil
-	}, allowMarkdownScope)
-	for _, name := range []string{rejected, selected} {
-		args, err := json.Marshal(map[string]string{"name": name, "content": "report"})
-		require.NoError(t, err)
-		result, err := NewFileDeliveryTool().Execute(ctx, args)
-		require.NoError(t, err)
-		require.Equal(t, name == selected, result.Success, prompt)
-	}
-	require.Equal(t, []string{selected}, sent)
 }
 
 func TestFileCreationHints(t *testing.T) {
@@ -896,23 +884,10 @@ func TestGoldenGQ08ConciseFileDeliveryAndDeliverableRequests(t *testing.T) {
 }
 
 func TestExplicitSendTargetWithDocSuffixAndSaveOnlyCreationVerbs(t *testing.T) {
-	// "请只发送 report.md 文档，并解释生成过程" must keep report.md as explicit target.
 	p := testPrincipal()
 	p.AllowFileDelivery = true
 	p.IsDirect = false
-	p.MessageText = "请只发送 report.md 文档，并解释生成过程"
-	var sent []string
-	ctx := WithFileDeliverySink(principalContext(p), func(_ context.Context, file *ReportArtifact) error {
-		sent = append(sent, file.Name)
-		return nil
-	}, allowMarkdownScope)
-	wrong, err := NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"other.md","content":"nope"}`))
-	require.NoError(t, err)
-	require.False(t, wrong.Success)
-	okRes, err := NewFileDeliveryTool().Execute(ctx, json.RawMessage(`{"name":"report.md","content":"yes"}`))
-	require.NoError(t, err)
-	require.True(t, okRes.Success, okRes.Error)
-	require.Equal(t, []string{"report.md"}, sent)
+	require.True(t, types.HasNamedDeliveryTarget("请只发送 report.md 文档，并解释生成过程"))
 
 	// "存为 md 文件，先不要发我" must be recognized as save-only (not hard-blocked).
 	require.True(t, WantsFileSaveOnly("存为 md 文件，先不要发我"))
