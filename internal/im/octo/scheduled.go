@@ -208,27 +208,139 @@ func (a *Adapter) DeliverReport(
 	if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
 		return err
 	}
-	var result struct {
-		ID json.RawMessage `json:"message_id"`
+	_, err = a.deliverMarkdownReportText(
+		ctx, target, kind, s.RecipientUID, s.RunKey, "report:", markdown.Content,
+		func() error {
+			if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
+				return err
+			}
+			_, e := a.reportPrincipal(ctx, s)
+			return e
+		},
+	)
+	return err
+}
+
+func (a *Adapter) deliverMarkdownReportText(
+	ctx context.Context,
+	target string,
+	kind int,
+	recipientUID string,
+	runKey string,
+	clientKeyPrefix string,
+	content string,
+	authorize func() error,
+) (string, error) {
+	opts := octoSplitOptions{
+		TargetRunes:     octoSegmentTargetRunes,
+		MaxRunes:        octoHardMaxContentRunes,
+		MaxPayloadBytes: octoHardMaxPayloadBytes,
 	}
-	err = a.api.post(
-		ctx,
-		"/v1/bot/sendMessage",
-		map[string]any{
+	segments := splitOctoSegments(content, opts)
+	if len(segments) == 1 {
+		singleText := segments[0]
+		var result struct {
+			ID json.RawMessage `json:"message_id"`
+		}
+		err := a.api.post(
+			ctx,
+			"/v1/bot/sendMessage",
+			map[string]any{
+				"channel_id":    target,
+				"channel_type":  kind,
+				"client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(clientKeyPrefix+runKey)).String(),
+				"payload":       map[string]any{"type": 1, "content": singleText},
+			},
+			&result,
+		)
+		if err != nil {
+			return "", err
+		}
+		rcpt := wire.ReadID(result.ID)
+		if rcpt == "" {
+			return "", fmt.Errorf("scheduled report delivery not acknowledged")
+		}
+		return rcpt, nil
+	}
+
+	if len(segments) > octoMaxInlineSegments && a.channelAllowsFileDelivery(ctx) {
+		msg := &im.IncomingMessage{
+			UserID:    recipientUID,
+			MessageID: runKey,
+			Extra:     map[string]string{"octo_channel_id": target, "octo_channel_type": strconv.Itoa(kind)},
+		}
+		deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(ctx, msg, content, "report", authorize)
+		switch outcome {
+		case "sent":
+			if authorize != nil {
+				if err := authorize(); err != nil {
+					return "", err
+				}
+			}
+			if err := im.CheckPlatformWrite(ctx); err != nil {
+				return "", err
+			}
+			leadIn := buildOverflowLeadIn(content, deliveredName, opts)
+			var result struct {
+				ID json.RawMessage `json:"message_id"`
+			}
+			if err := a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
+				"channel_id":    target,
+				"channel_type":  kind,
+				"client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(clientKeyPrefix+runKey)).String(),
+				"payload":       map[string]any{"type": 1, "content": leadIn},
+			}, &result); err != nil {
+				return "", err
+			}
+			rcpt := wire.ReadID(result.ID)
+			if rcpt == "" {
+				return "", fmt.Errorf("scheduled report delivery not acknowledged")
+			}
+			return rcpt, nil
+		case "denied", "unknown":
+			return "", fErr
+		}
+	}
+
+	var firstReceipt string
+	for i, seg := range segments {
+		if i > 0 {
+			if err := a.sleepSegmentDelay(ctx); err != nil {
+				return firstReceipt, err
+			}
+			if authorize != nil {
+				if err := authorize(); err != nil {
+					return firstReceipt, err
+				}
+			}
+		}
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return firstReceipt, err
+		}
+		key := clientKeyPrefix + runKey
+		if i > 0 {
+			key = fmt.Sprintf("%s%s:p%d", clientKeyPrefix, runKey, i+1)
+		}
+		var result struct {
+			ID json.RawMessage `json:"message_id"`
+		}
+		if err := a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
 			"channel_id":    target,
 			"channel_type":  kind,
-			"client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte("report:"+s.RunKey)).String(),
-			"payload":       map[string]any{"type": 1, "content": markdown.Content},
-		},
-		&result,
-	)
-	if err != nil {
-		return err
+			"client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)).String(),
+			"payload":       map[string]any{"type": 1, "content": seg},
+		}, &result); err != nil {
+			return firstReceipt, err
+		}
+		rcpt := wire.ReadID(result.ID)
+		if rcpt == "" {
+			return firstReceipt, fmt.Errorf("scheduled report delivery not acknowledged")
+		}
+		if firstReceipt == "" {
+			firstReceipt = rcpt
+		}
 	}
-	if wire.ReadID(result.ID) == "" {
-		return fmt.Errorf("scheduled report delivery not acknowledged")
-	}
-	return nil
+	return firstReceipt, nil
 }
 
 // ResolveUserNames maps Octo user UIDs to display names for the adapter's own
@@ -535,36 +647,51 @@ func (a *Adapter) DeliverReportToTarget(
 	if a.db == nil || tenant != a.tenantID {
 		return "", im.ReportAccessError("channel")
 	}
+	verifyTarget := func() error {
+		switch target.Kind {
+		case "dm":
+			ver, err := a.VerifyBotFriend(ctx, tenant, target.UID)
+			if err != nil || ver == nil || !ver.OK {
+				return im.ReportAccessError("recipient_policy")
+			}
+			return nil
+		case "group":
+			endpoint := "/v1/bot/groups/" + url.PathEscape(target.GroupID)
+			if target.SubareaID != "" {
+				endpoint += "/threads/" + url.PathEscape(target.SubareaID)
+			}
+			var live struct {
+				Group  string `json:"group_no"`
+				Thread string `json:"short_id"`
+				Status int    `json:"status"`
+			}
+			if err := a.api.request(ctx, http.MethodGet, endpoint, nil, &live); err != nil ||
+				live.Group != target.GroupID ||
+				live.Thread != target.SubareaID ||
+				live.Status != 1 {
+				return im.ReportAccessError("scope_live")
+			}
+			return nil
+		default:
+			return im.ErrOctoInvalid
+		}
+	}
 	var dest string
 	var kind int
 	switch target.Kind {
 	case "dm":
-		ver, err := a.VerifyBotFriend(ctx, tenant, target.UID)
-		if err != nil || ver == nil || !ver.OK {
-			return "", im.ReportAccessError("recipient_policy")
-		}
 		dest, kind = target.UID, 1
 	case "group":
-		endpoint := "/v1/bot/groups/" + url.PathEscape(target.GroupID)
 		dest, kind = target.GroupID, 2
 		if target.SubareaID != "" {
-			endpoint += "/threads/" + url.PathEscape(target.SubareaID)
 			dest = target.GroupID + "____" + target.SubareaID
 			kind = 5
 		}
-		var live struct {
-			Group  string `json:"group_no"`
-			Thread string `json:"short_id"`
-			Status int    `json:"status"`
-		}
-		if err := a.api.request(ctx, http.MethodGet, endpoint, nil, &live); err != nil ||
-			live.Group != target.GroupID ||
-			live.Thread != target.SubareaID ||
-			live.Status != 1 {
-			return "", im.ReportAccessError("scope_live")
-		}
 	default:
 		return "", im.ErrOctoInvalid
+	}
+	if err := verifyTarget(); err != nil {
+		return "", err
 	}
 	if _, err := wire.ParseScope(dest, byte(kind)); err != nil {
 		return "", im.ErrOctoInvalid
@@ -580,7 +707,7 @@ func (a *Adapter) DeliverReportToTarget(
 			return "", err
 		}
 		if err := a.sendGeneratedFile(fctx, msg, file.Name, []byte(file.Content),
-			file.ContentType, func() error { return nil }); err != nil {
+			file.ContentType, verifyTarget); err != nil {
 			return "", err
 		}
 		return "file:" + runKey, nil
@@ -589,23 +716,9 @@ func (a *Adapter) DeliverReportToTarget(
 	if err != nil {
 		return "", err
 	}
-	var result struct {
-		ID json.RawMessage `json:"message_id"`
-	}
-	err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
-		"channel_id":    dest,
-		"channel_type":  kind,
-		"client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte("report-mt:"+runKey)).String(),
-		"payload":       map[string]any{"type": 1, "content": markdown.Content},
-	}, &result)
-	if err != nil {
-		return "", err
-	}
-	rcpt := wire.ReadID(result.ID)
-	if rcpt == "" {
-		return "", fmt.Errorf("scheduled report delivery not acknowledged")
-	}
-	return rcpt, nil
+	return a.deliverMarkdownReportText(
+		ctx, dest, kind, target.UID, runKey, "report-mt:", markdown.Content, verifyTarget,
+	)
 }
 
 func renderOctoReportMarkdown(report *im.OctoReport) (*octobusiness.ReportArtifact, error) {

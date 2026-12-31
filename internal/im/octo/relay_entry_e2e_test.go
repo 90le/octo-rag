@@ -288,17 +288,35 @@ func TestRelayLeadLongAnswerOriginal(t *testing.T) {
 	body := strings.Repeat("维度与口径。", 2600) + "\n|字段|单位|\n|---|---|\n|cost|元|\n" + strings.Repeat("请注意例外。", 2400) + "\n[链接](https://example.org/doc)"
 	m := &nativeLeadProbe{teamModel: &teamModel{}, original: body}
 	b := newTeamBot(t, teamScenario{mode: "auto", chatOverride: m, leadProbe: m})
+	b.adapter.setSegmentDelayForTest(0)
 	b.input("102", "user", "维度有哪些？能举例吗？请附原文。", true)
 	b.await("entry delivery", func() bool { _, done := b.finished.Load("octo:bot:102"); return done })
 	require.EqualValues(t, 1, m.dispatches.Load())
 	require.EqualValues(t, 3, m.steps.Load())
-	delivered := 0
+	var parts []string
 	for _, frame := range b.platform.snapshot() {
 		if frame.Payload.Type == 1 && frame.Payload.Reply.ID == "102" {
-			delivered++
-			require.True(t, strings.Contains(frame.Payload.Content, body), "incomplete original, bytes=%d", len(frame.Payload.Content))
-			require.Contains(t, frame.Payload.Content, "外部智能体来源：规范核验员（规范）")
+			require.LessOrEqual(t, len([]rune(frame.Payload.Content)), octoHardMaxContentRunes)
+			if len(parts) == 0 {
+				require.NotEmpty(t, frame.Payload.Mention.UIDs)
+			} else {
+				require.Empty(t, frame.Payload.Mention.UIDs)
+			}
+			parts = append(parts, frame.Payload.Content)
 		}
 	}
-	require.Equal(t, 1, delivered)
+	require.Greater(t, len(parts), 1)
+	// Reconstruct the full delivered stream and verify exact content conservation
+	// (no dropped, corrupted, or substituted clauses across segment boundaries).
+	reconstructed := strings.Join(parts, "")
+	require.Contains(t, reconstructed, "外部智能体来源：规范核验员（规范）")
+	require.Equal(t, 2600, strings.Count(reconstructed, "维度与口径。"))
+	require.Equal(t, 2400, strings.Count(reconstructed, "请注意例外。"))
+	idxFirst := strings.Index(reconstructed, "维度与口径。")
+	idxTable := strings.Index(reconstructed, "|字段|单位|\n|---|---|\n|cost|元|")
+	idxSecond := strings.Index(reconstructed, "请注意例外。")
+	idxLink := strings.Index(reconstructed, "[链接](https://example.org/doc)")
+	require.Greater(t, idxTable, idxFirst)
+	require.Greater(t, idxSecond, idxTable)
+	require.Greater(t, idxLink, idxSecond)
 }
