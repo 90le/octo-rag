@@ -77,14 +77,15 @@ func (b *batchTransfer) write(ctx context.Context, item batchEntry, w io.Writer)
 func (b *batchTransfer) archive(ctx context.Context, objects []batchEntry) ([]byte, error) {
 	// Store already-compressed originals directly, bounded by the native
 	// attachment capacity even if archive headers exceed the estimate.
-	budget := int64(maxGeneratedFileBytes - len(b.row.Manifest))
+	maxBytes := effectiveMaxGeneratedFileBytes(ctx)
+	budget := maxBytes - int64(len(b.row.Manifest))
 	for _, entry := range objects {
 		if entry.Size > budget {
 			return nil, io.ErrShortBuffer
 		}
 		budget -= entry.Size
 	}
-	var stage originalStage
+	stage := originalStage{limit: maxBytes}
 	z := zip.NewWriter(&stage)
 	add := func(name string) (io.Writer, error) {
 		return z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
@@ -173,17 +174,18 @@ func (a *Adapter) deliverOriginalBatch(ctx context.Context, in *im.IncomingMessa
 		}
 		return status
 	}
+	maxBytes := effectiveMaxGeneratedFileBytes(live)
 	for _, item := range objects {
 		key := b.key(item.SHA256)
 		if b.sent[key] {
 			confirmed++
 			continue
 		}
-		if item.Size > maxGeneratedFileBytes {
+		if item.Size > maxBytes {
 			oversized++
 			continue
 		}
-		var stage originalStage
+		stage := originalStage{limit: maxBytes}
 		err = b.write(live, item, &stage)
 		if err == nil {
 			err = a.sendBatchObject(live, b, key, strings.ReplaceAll(item.Path, "/", "-"), stage.Bytes())

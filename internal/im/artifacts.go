@@ -936,7 +936,7 @@ func (s *Service) buildIMArtifactBundleZip(
 	if err := zw.Close(); err != nil {
 		return nil, nil, err
 	}
-	if buf.Len() == 0 || buf.Len() > maxIMBundleZipBytes {
+	if buf.Len() == 0 || int64(buf.Len()) > effectiveIMAttachmentBytes(callCtx) {
 		return nil, nil, errors.New("bundle zip exceeds size limit")
 	}
 	return buf.Bytes(), memberNames, nil

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -227,8 +228,9 @@ func (a *Adapter) sendSessionBridgeFileWithOutcome(
 	if targetChannelID == "" || (channelType != 1 && channelType != 2 && channelType != 5) {
 		return "", "", "failed", errors.New("invalid octo return target")
 	}
-	if len(data) == 0 || len(data) > maxGeneratedFileBytes {
-		return "", "", "failed", errors.New("file empty or exceeds 20MB limit")
+	maxBytes := a.channelMaxAttachmentBytes(ctx)
+	if len(data) == 0 || int64(len(data)) > maxBytes {
+		return "", "", "failed", fmt.Errorf("file empty or exceeds %d MiB limit", maxBytes/(1<<20))
 	}
 	checkFileWrite := func() error {
 		if err := im.CheckPlatformWrite(ctx); err != nil {
@@ -269,7 +271,7 @@ func (a *Adapter) sendSessionBridgeFileWithOutcome(
 	signed, err := presign(sendName, len(sendBytes), sendCT)
 	if err != nil {
 		if errors.Is(err, errUnsupportedFileType) && ext != ".zip" {
-			zipName, zipBytes, zErr := zipGeneratedFile(cleanName, data)
+			zipName, zipBytes, zErr := zipGeneratedFileWithLimit(cleanName, data, maxBytes)
 			if zErr != nil {
 				return "", "", "failed", zErr
 			}

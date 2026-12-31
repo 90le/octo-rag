@@ -16,10 +16,17 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-type originalStage struct{ bytes.Buffer }
+type originalStage struct {
+	bytes.Buffer
+	limit int64
+}
 
 func (s *originalStage) Write(data []byte) (int, error) {
-	if len(data) > maxGeneratedFileBytes-s.Len() {
+	limit := s.limit
+	if limit <= 0 {
+		limit = maxGeneratedFileBytes
+	}
+	if int64(len(data)) > limit-int64(s.Len()) {
 		return 0, io.ErrShortBuffer
 	}
 	return s.Buffer.Write(data)
@@ -234,20 +241,21 @@ func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingM
 	if batch, ok := types.OriginalBatchForDelivery(ctx, selection); ok {
 		return a.deliverOriginalBatch(ctx, in, text, batch), nil
 	}
-	var stage originalStage
+	maxBytes := effectiveMaxGeneratedFileBytes(ctx)
+	stage := originalStage{limit: maxBytes}
 	selected, err := types.SelectedOriginal(ctx, selection)
 	if err != nil || selected.Size <= 0 {
 		return denied, nil
 	}
 	var dst io.Writer = &stage
-	if selected.Size > maxGeneratedFileBytes {
+	if selected.Size > maxBytes {
 		dst = io.Discard
 	}
 	ref, err := types.ResolveKnowledgeOriginal(ctx, selection, dst)
 	if errors.Is(err, types.ErrOriginalVersionChanged) {
 		return im.OctoSessionArtifactResult{Message: "原件版本刚刚发生了更新，请重新获取后再发送。"}, nil
 	}
-	if err != nil || ref != selected || (selected.Size <= maxGeneratedFileBytes && ref.Size != int64(stage.Len())) {
+	if err != nil || ref != selected || (selected.Size <= maxBytes && ref.Size != int64(stage.Len())) {
 		return denied, nil
 	}
 	order, ok := resolveOriginalOrder(text, in.ChatType == im.ChatTypeDirect)
@@ -263,7 +271,7 @@ func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingM
 		return denied, nil
 	}
 	frozen, _ := json.Marshal([]any{ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID, ref.SourceRevision, ref.SourceSHA256, in.UserID})
-	plan := &originalDeliveryPlan{source: in, ref: ref, attachmentOnly: order.attachmentOnly, pickup: ref.Size > maxGeneratedFileBytes}
+	plan := &originalDeliveryPlan{source: in, ref: ref, attachmentOnly: order.attachmentOnly, pickup: ref.Size > maxBytes}
 	ctx = withOctoTurnState(ctx, func(s *octoTurnState) {
 		s.frozenOriginal = string(frozen)
 		s.hasFrozenOriginal = true
