@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf16"
@@ -71,6 +72,12 @@ type Adapter struct {
 	groupProgressDelayCfg  *time.Duration
 	wafMu                  sync.Mutex
 	waf                    *WafFallbackState
+	recoveryGate           sync.RWMutex
+	asyncRecoveryActive    atomic.Bool
+	liveAccepted           sync.Map
+	retryMu                sync.Mutex
+	retrySchedule          map[string]time.Time
+	retryWake              chan struct{}
 	testTimings            *adapterTestTimings
 }
 
@@ -589,6 +596,7 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 	}
 	if a.db != nil {
 		if err := a.markPlatformAcknowledged(ctx, in.MessageID, reply.Content); err != nil {
+			a.wakeDeliveryRetry(in.MessageID, 1)
 			return err
 		}
 	}
@@ -608,6 +616,7 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		).Error; err != nil {
 			return err
 		}
+		a.clearDeliveryRetry(in.MessageID)
 		if a.business != nil && !private {
 			copyMsg := *in
 			copyMsg.Extra = make(map[string]string, len(in.Extra))

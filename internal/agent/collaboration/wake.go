@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // A notification never conveys an event or grants ownership. Each waiter
@@ -72,6 +74,10 @@ func (r *Runtime) wait(
 	ctx context.Context, s Scope, after int64, d time.Duration,
 	hasInput func(context.Context) (bool, error),
 ) (bool, error) {
+	// Release the QA worker compute slot while waiting on multi-agent or
+	// external collaboration events so long waits never starve fast QA.
+	resumeSlot := types.ParkWorkerSlot(ctx)
+	defer resumeSlot()
 	// Subscribe before the first read to cover commits between reading and
 	// sleeping. The ticker also checks user input and other replicas.
 	wake, stop := r.Store.wakeups.listen(s, "")
@@ -124,13 +130,16 @@ func (r *Runtime) wait(
 }
 
 var (
-	remoteWakeMu   sync.Mutex
-	remoteWakeSubs = make(map[string]map[chan struct{}]struct{})
+	remoteWakeMu           sync.Mutex
+	remoteWakeSubs         = make(map[string]map[chan struct{}]struct{})
+	remoteWakeBroadcasters = make(map[uint64]func(key string))
+	remoteWakeNextID       uint64
 )
 
-// NotifyRemoteWakeup wakes any local Runtime waiting on an external/remote key
-// (e.g., subareaID) without trusting payload.
-func NotifyRemoteWakeup(key string) {
+// NotifyRemoteWakeupLocal wakes only in-process Runtime waiters for key
+// without invoking cross-instance broadcasters (used by Redis Pub/Sub bridges
+// to avoid echo loops). Wakeups are strictly untrusted hints.
+func NotifyRemoteWakeupLocal(key string) {
 	if key == "" {
 		return
 	}
@@ -141,6 +150,50 @@ func NotifyRemoteWakeup(key string) {
 		case ch <- struct{}{}:
 		default:
 		}
+	}
+}
+
+// NotifyRemoteWakeup wakes any local Runtime waiting on an external/remote key
+// (e.g., subareaID) without trusting payload, and broadcasts the untrusted hint
+// to any registered cross-instance publishers (e.g., Redis Pub/Sub).
+func NotifyRemoteWakeup(key string) {
+	if key == "" {
+		return
+	}
+	NotifyRemoteWakeupLocal(key)
+	remoteWakeMu.Lock()
+	var fns []func(string)
+	if len(remoteWakeBroadcasters) > 0 {
+		fns = make([]func(string), 0, len(remoteWakeBroadcasters))
+		for _, fn := range remoteWakeBroadcasters {
+			fns = append(fns, fn)
+		}
+	}
+	remoteWakeMu.Unlock()
+	for _, fn := range fns {
+		fn(key)
+	}
+}
+
+// RegisterRemoteWakeupBroadcaster installs a cross-instance hint publisher
+// invoked by NotifyRemoteWakeup. Passing nil is a no-op. Returns an idempotent
+// unregister function.
+func RegisterRemoteWakeupBroadcaster(fn func(key string)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	remoteWakeMu.Lock()
+	remoteWakeNextID++
+	id := remoteWakeNextID
+	remoteWakeBroadcasters[id] = fn
+	remoteWakeMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			remoteWakeMu.Lock()
+			delete(remoteWakeBroadcasters, id)
+			remoteWakeMu.Unlock()
+		})
 	}
 }
 

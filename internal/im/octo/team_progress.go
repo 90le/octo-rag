@@ -182,7 +182,27 @@ func (p *progressCard) frame(id, state string, history []string, waiting bool) m
 	p.appendEvidence(data)
 	appendProductWait(data, p.product, waiting)
 	appendOutput(data, p.output, waiting || data["statusLabel"] == "有子任务等待审批或答复")
+	appendSessionPending(data, p.sessionPending)
 	return data
+}
+
+// appendSessionPending adds only a bounded pending-queue count to active
+// progress frames. It never includes queued message text or appears on
+// terminal (completed/stopped/error) frames.
+func appendSessionPending(data map[string]any, pending int) {
+	if pending <= 0 || data == nil {
+		return
+	}
+	state, _ := data["state"].(string)
+	if state != "reasoning" && state != "answering" {
+		return
+	}
+	badge := fmt.Sprintf(" · 后续 %d 条消息排队中", pending)
+	for _, key := range []string{"collapsedSummary", "progressText"} {
+		if existing, ok := data[key].(string); ok && existing != "" {
+			data[key] = existing + badge
+		}
+	}
 }
 
 func (t *teamProgress) frame(id, state string, waiting, group bool) map[string]any {

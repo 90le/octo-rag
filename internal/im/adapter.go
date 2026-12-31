@@ -246,6 +246,13 @@ type ProcessingProgressNotifier interface {
 	StartProcessingProgress(ctx context.Context, incoming *IncomingMessage) ProcessingProgress
 }
 
+// SessionQueueProgress is an optional extension on ProcessingProgress that
+// exposes only a bounded count of follow-up turns waiting in the same
+// session's FIFO lane. Queued message text must never be passed here.
+type SessionQueueProgress interface {
+	ReportSessionPending(count int)
+}
+
 // safeProgressToolStage maps only known tool identities to public, fixed
 // descriptions. Tool arguments, model thoughts and outputs never enter cards.
 func safeProgressToolStage(name string) string {

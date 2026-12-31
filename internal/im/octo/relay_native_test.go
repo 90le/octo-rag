@@ -318,9 +318,9 @@ func TestRelayFinalAfterProgress(t *testing.T) {
 func TestRelayNativeDefaultSettleWait(t *testing.T) {
 	t.Parallel()
 	var nilNative *RelayNative
-	require.Equal(t, 2*time.Second, nilNative.settleWait())
+	require.Equal(t, 400*time.Millisecond, nilNative.settleWait())
 	n := &RelayNative{Adapter: &Adapter{}}
-	require.Equal(t, 2*time.Second, n.settleWait())
+	require.Equal(t, 400*time.Millisecond, n.settleWait())
 	custom := 5 * time.Millisecond
 	n.settleWaitOverride = &custom
 	require.Equal(t, custom, n.settleWait())

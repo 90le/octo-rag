@@ -195,18 +195,19 @@ type octoTaskCandidate struct {
 }
 
 type octoTaskControlInput struct {
-	RequestMessageID string
-	TaskID           string
-	SourceKind       string
-	Action           string
-	Content          string
-	ExpectedVersion  int64
-	RuntimeVersion   int64
-	RuntimePayload   string
-	MemberTaskID     string
-	MemberRunID      string
-	NativeRevision   bool
-	ReceivedAt       time.Time
+	RequestMessageID     string
+	TaskID               string
+	SourceKind           string
+	Action               string
+	Content              string
+	ExpectedVersion      int64
+	RuntimeVersion       int64
+	RuntimePayload       string
+	MemberTaskID         string
+	MemberRunID          string
+	NativeRevision       bool
+	DeferLocalStopNotify bool
+	ReceivedAt           time.Time
 }
 
 type octoTaskControlDecision struct {
@@ -883,6 +884,13 @@ func (s *Service) acceptOctoTaskControl(
 			return decision, nil
 		}
 		return decision, err
+	}
+	if decision.Accepted && input.Action == octoActionStop && taskID != "" {
+		if input.DeferLocalStopNotify {
+			s.publishOctoTaskStopRemote(ctx, taskID)
+		} else {
+			s.notifyOctoTaskStop(ctx, taskID)
+		}
 	}
 	return decision, nil
 }

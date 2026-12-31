@@ -139,7 +139,8 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 	if ctx == nil {
 		return ErrScopeDenied
 	}
-	if err := ctx.Err(); err != nil {
+	kind := octoTaskTerminalWriteFromContext(ctx)
+	if err := ctx.Err(); err != nil && kind != octoTaskTerminalWriteProgressStopped {
 		return err
 	}
 	if b == nil || !b.teamOrigin() {
@@ -178,7 +179,13 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 		LeaseExpiresAt  *time.Time
 		OwnerDigest     string
 	}
-	err := s.db.WithContext(ctx).Model(&OctoTaskRef{}).
+	queryCtx := ctx
+	if kind == octoTaskTerminalWriteProgressStopped {
+		var cancel context.CancelFunc
+		queryCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+	}
+	err := s.db.WithContext(queryCtx).Model(&OctoTaskRef{}).
 		Select("state", "stop_requested_at", "lease_owner", "lease_token", "lease_expires_at", "owner_digest").
 		Where("tenant_id = ? AND channel_id = ? AND bot_id = ? AND task_id = ?",
 			b.tenantID, b.channelID, b.octoBotID(), b.teamID()).Take(&ref).Error
@@ -192,7 +199,6 @@ func (s *Service) octoTaskGate(ctx context.Context, b *octoExecutionBinding) err
 		return controlUnavailable(err)
 	}
 	now := s.octoTaskNow()
-	kind := octoTaskTerminalWriteFromContext(ctx)
 	if ref.StopRequestedAt != nil || ref.State == octoTaskStateStopping ||
 		ref.State == octoTaskStateStopped || ref.State == octoTaskStateCancelled {
 		if kind == octoTaskTerminalWriteProgressStopped && ref.StopRequestedAt != nil &&
@@ -236,7 +242,15 @@ func authorizeOctoTaskSideEffect(ctx context.Context) error {
 	if ctx == nil {
 		return ErrScopeDenied
 	}
+	if octoTaskTerminalWriteFromContext(ctx) == octoTaskTerminalWriteProgressStopped {
+		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		return agenttools.CheckSideEffectGuard(checkCtx)
+	}
 	if err := ctx.Err(); err != nil {
+		if state := octoTaskExecutionStateFromContext(ctx); state != nil && state.stopped() {
+			return errors.Join(ErrScopeDenied, errOctoTaskStopped, err)
+		}
 		return err
 	}
 	return agenttools.CheckSideEffectGuard(ctx)
