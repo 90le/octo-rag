@@ -1059,4 +1059,138 @@ func TestSessionBridgeReplyQuotesAllAndOverflowsToMarkdown(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("bridge private-original group quote never uploads .md or leaks body", func(t *testing.T) {
+		// NEW-B01 regression: private-original protection must block .md upload and full text.
+		h := newOverflowHarness(t, true)
+		msg := h.seedInbox(t, "904", "alice", "group1", 2, "发原件给我")
+		msg.Extra["octo_private_original"] = "1"
+		quoteInput, err := json.Marshal(msg)
+		require.NoError(t, err)
+		hugeBody := makeMultiParagraphReply(7, 1700)
+
+		rcpt, err := h.adapter.SendSessionBridgeReply(
+			t.Context(), 1, "group1", 2, hugeBody, string(quoteInput), "alice", "Alice",
+		)
+		require.NoError(t, err)
+		require.NotEmpty(t, rcpt)
+		require.Empty(t, h.uploads)
+		sends := h.snapshotSends()
+		require.Len(t, sends, 1)
+		require.Equal(t, 1, sends[0].RawPayload.Type)
+		require.Equal(t, im.PrivateOriginalNotice, sends[0].RawPayload.Content)
+	})
+}
+
+func TestRound2BlockerRegressions(t *testing.T) {
+	t.Run("B01 real card event with huge whitespace never sends raw oversized payload", func(t *testing.T) {
+		h := newOverflowHarness(t, false)
+		msg := h.seedInbox(t, "951", "alice", "group1", 2, "卡片操作")
+		msg.Extra["octo_card_event_key"] = "synthetic"
+		raw, err := json.Marshal(msg)
+		require.NoError(t, err)
+		require.NoError(t, h.adapter.inboxQuery(t.Context(), msg.MessageID).UpdateColumn("input", string(raw)).Error)
+
+		first := "A" + strings.Repeat("\n", 5400) + "B"
+		second := "C"
+		require.NoError(t, h.adapter.SendReplyParts(t.Context(), msg, first, second))
+
+		sends := h.snapshotSends()
+		require.Len(t, sends, 1)
+		require.LessOrEqual(t, len(sends[0].Payload), octoHardMaxPayloadBytes)
+		require.LessOrEqual(t, utf8.RuneCountInString(sends[0].RawPayload.Content), octoHardMaxContentRunes)
+		require.Contains(t, sends[0].RawPayload.Content, "A")
+		require.Contains(t, sends[0].RawPayload.Content, "B")
+		require.Contains(t, sends[0].RawPayload.Content, "C")
+	})
+
+	t.Run("B03 3rd attempt unknown receipt preserves delivery_uncertain and UnknownAt", func(t *testing.T) {
+		h := newOverflowHarness(t, false)
+		msg := h.seedInbox(t, "952", "alice", "group1", 2, "第三次未知回执")
+		require.NoError(t, h.adapter.inboxQuery(t.Context(), msg.MessageID).UpdateColumn("attempts", 2).Error)
+		reply := makeMultiParagraphReply(3, 1650)
+
+		h.mu.Lock()
+		h.failSendAt = 2
+		h.failSendStatus = http.StatusBadGateway
+		h.mu.Unlock()
+
+		require.Error(t, h.adapter.SendReply(t.Context(), msg, &im.ReplyMessage{Content: reply, IsFinal: true}))
+		row := inboxRow(t, h.adapter, msg.MessageID)
+		require.Equal(t, "failed", row.State)
+		require.Equal(t, "delivery_uncertain", row.ErrorCode)
+		var stored im.IncomingMessage
+		require.NoError(t, json.Unmarshal([]byte(row.Input), &stored))
+		var plan persistedReplyPlan
+		require.NoError(t, json.Unmarshal([]byte(stored.Extra[replyPlanKey]), &plan))
+		require.Equal(t, 1, plan.Ack)
+		require.Equal(t, 1, plan.UnknownAt)
+	})
+
+	t.Run("B04 zip recovery verifies content hash and recovers lead-in even after file switch disabled", func(t *testing.T) {
+		h := newOverflowHarness(t, true)
+		msg := h.seedInbox(t, "953", "alice", "group1", 2, "压缩包崩溃恢复")
+		hugeReply := makeMultiParagraphReply(7, 1700)
+
+		// Compute exact deterministic zip hash matching zipGeneratedFile.
+		baseName := overflowMarkdownFilename("reply", hugeReply)
+		zipName, zipBytes, err := zipGeneratedFile(baseName, []byte(hugeReply))
+		require.NoError(t, err)
+		zSum := sha256.Sum256(zipBytes)
+
+		// Simulate crash after reply_pending(mode=file) was saved and .md.zip reached "sent".
+		opts := h.adapter.replySplitOptions(msg, 2, nil)
+		segs := splitOctoSegments(hugeReply, opts)
+		planBytes, err := json.Marshal(persistedReplyPlan{Mode: "file", Segments: segs, Ack: 0, UnknownAt: -1})
+		require.NoError(t, err)
+		msg.Extra[replyPlanKey] = string(planBytes)
+		inputBytes, err := json.Marshal(msg)
+		require.NoError(t, err)
+		require.NoError(t, h.adapter.inboxQuery(t.Context(), msg.MessageID).Updates(map[string]any{
+			"state": "reply_pending", "reply": hugeReply, "attempts": 1,
+			"error_code": replySendRejected, "input": string(inputBytes),
+		}).Error)
+		require.NoError(t, h.adapter.db.Create(&fileDeliveryEntry{
+			TenantID: 1, ChannelID: "channel", SourceMessageID: msg.MessageID,
+			FileKey: fileDeliveryTurnKey, OwnerID: "old-owner", State: "turn",
+		}).Error)
+		require.NoError(t, h.adapter.db.Create(&fileDeliveryEntry{
+			TenantID: 1, ChannelID: "channel", SourceMessageID: msg.MessageID,
+			FileKey: "fk-zip", OwnerID: "old-owner", State: "sent",
+			FileName: zipName, ContentHash: hex.EncodeToString(zSum[:]),
+			ClientMsgNo: "cmn-zip", PlatformMessageID: "88881",
+		}).Error)
+
+		// Toggle allow_file_delivery OFF before recovery: must still recognize the
+		// already-sent zip and send ONLY the lead-in without re-uploading or sending full text.
+		h.allowFileToggle.Store(false)
+		h.adapter.retryStoredReply(t.Context(), msg, hugeReply)
+
+		require.Empty(t, h.uploads)
+		sends := h.snapshotSends()
+		require.Len(t, sends, 1)
+		require.Equal(t, 1, sends[0].RawPayload.Type)
+		require.Contains(t, sends[0].RawPayload.Content, zipName)
+		require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
+	})
+
+	t.Run("NEW-B03 oversized SendReplyParts rejects tampered sender or message ID with zero sends", func(t *testing.T) {
+		h := newOverflowHarness(t, false)
+		msg := h.seedInbox(t, "954", "alice", "group1", 2, "防篡改对比")
+		part1 := makeMultiParagraphReply(2, 1600)
+		part2 := makeMultiParagraphReply(2, 1600)
+
+		alteredUser := *msg
+		alteredUser.UserID = "mallory"
+		require.ErrorIs(t, h.adapter.SendReplyParts(t.Context(), &alteredUser, part1, part2), im.ErrScopeDenied)
+
+		alteredMsg := *msg
+		alteredMsg.Extra = map[string]string{}
+		for k, v := range msg.Extra {
+			alteredMsg.Extra[k] = v
+		}
+		alteredMsg.Extra["octo_message_id"] = "999999"
+		require.ErrorIs(t, h.adapter.SendReplyParts(t.Context(), &alteredMsg, part1, part2), im.ErrScopeDenied)
+		require.Empty(t, h.snapshotSends())
+	})
 }

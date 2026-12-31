@@ -125,8 +125,8 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 			}
 			opts := a.replySplitOptions(&source, kind, nil)
 			segments := splitOctoSegments(reply.Content, opts)
-			if len(segments) <= 1 {
-				return a.sendTextReceipt(sendCtx, &source, reply.Content, ":reply", false)
+			if len(segments) == 1 {
+				return a.sendTextReceipt(sendCtx, &source, segments[0], ":reply", false)
 			}
 			if len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&source, scope, false) {
 				authorize := func() error {

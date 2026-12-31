@@ -16,6 +16,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
 
@@ -64,6 +65,11 @@ func (a *Adapter) SendSessionBridgeReply(
 		}
 	}
 
+	// Preserve private-original protection before any splitting or .md upload (NEW-B01).
+	if quoteIn != nil && quoteIn.PrivateOriginalReply() {
+		body = im.PrivateOriginalNotice
+	}
+
 	var quotePayload map[string]json.RawMessage
 	if quoteIn != nil && quoteIn.Extra["octo_card_event_key"] == "" {
 		quotePayload = compactOriginalQuotePayload(quoteIn.Extra["octo_original_payload"])
@@ -92,11 +98,21 @@ func (a *Adapter) SendSessionBridgeReply(
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	if len(segments) > octoMaxInlineSegments && a.channelAllowsFileDelivery(ctx) {
+	allowBridgeOverflow := len(segments) > octoMaxInlineSegments && a.channelAllowsFileDelivery(ctx)
+	if allowBridgeOverflow && quoteIn != nil {
+		if quoteIn.PrivateOriginalReply() ||
+			types.ExplicitlyProhibitsFileDelivery(quoteIn.Content) ||
+			types.ExplicitlyProhibitsFileDelivery(quoteIn.Extra[im.OctoQuestionTextKey]) ||
+			types.WantsFileSaveOnly(quoteIn.Content) ||
+			types.WantsFileSaveOnly(quoteIn.Extra[im.OctoQuestionTextKey]) {
+			allowBridgeOverflow = false
+		}
+	}
+	if allowBridgeOverflow {
 		fileName := overflowMarkdownFilename("reply", body)
 		fileRcpt, sentName, outcome, fErr := a.sendSessionBridgeFileWithOutcome(
 			ctx, tenant, targetChannelID, channelType,
-			fileName, []byte(body), "text/markdown; charset=utf-8", quoteInboxInput,
+			fileName, []byte(body), "text/markdown; charset=utf-8", quoteInboxInput, true,
 		)
 		switch outcome {
 		case "sent":
@@ -104,7 +120,7 @@ func (a *Adapter) SendSessionBridgeReply(
 				sentName = fileName
 			}
 			segments = []string{buildOverflowLeadIn(body, sentName, opts)}
-		case "unknown":
+		case "unknown", "denied":
 			return fileRcpt, fErr
 		default:
 			// Definite pre-send failure (e.g. presign unavailable): fall back to full segments.
@@ -185,14 +201,15 @@ func (a *Adapter) SendSessionBridgeFile(
 	quoteInboxInput string,
 ) (string, string, error) {
 	rcpt, sentName, _, err := a.sendSessionBridgeFileWithOutcome(
-		ctx, tenant, targetChannelID, channelType, fileName, data, contentType, quoteInboxInput,
+		ctx, tenant, targetChannelID, channelType, fileName, data, contentType, quoteInboxInput, false,
 	)
 	return rcpt, sentName, err
 }
 
 // sendSessionBridgeFileWithOutcome separates definite pre-send failures
-// ("failed") from post-upload / post-sendMessage ambiguity ("unknown") so
-// callers never duplicate an uncertain file delivery as full text segments.
+// ("failed") from authorization revocations ("denied") and post-upload /
+// post-sendMessage ambiguity ("unknown") so callers never duplicate an
+// uncertain file delivery as full text segments.
 func (a *Adapter) sendSessionBridgeFileWithOutcome(
 	ctx context.Context,
 	tenant uint64,
@@ -202,6 +219,7 @@ func (a *Adapter) sendSessionBridgeFileWithOutcome(
 	data []byte,
 	contentType string,
 	quoteInboxInput string,
+	requireFileSwitch bool,
 ) (string, string, string, error) {
 	if a.db == nil || a.tenantID != tenant {
 		return "", "", "failed", errors.New("octo channel mismatch")
@@ -212,8 +230,17 @@ func (a *Adapter) sendSessionBridgeFileWithOutcome(
 	if len(data) == 0 || len(data) > maxGeneratedFileBytes {
 		return "", "", "failed", errors.New("file empty or exceeds 20MB limit")
 	}
-	if err := im.CheckPlatformWrite(ctx); err != nil {
-		return "", "", "failed", err
+	checkFileWrite := func() error {
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return err
+		}
+		if requireFileSwitch && !a.channelAllowsFileDelivery(ctx) {
+			return im.ErrScopeDenied
+		}
+		return nil
+	}
+	if err := checkFileWrite(); err != nil {
+		return "", "", "denied", err
 	}
 	cleanName := sanitizeBridgeFilename(fileName)
 	ext := strings.ToLower(path.Ext(cleanName))
@@ -260,6 +287,9 @@ func (a *Adapter) sendSessionBridgeFileWithOutcome(
 		!validFileURL(signed.DownloadURL, false) {
 		return "", "", "failed", errors.New("invalid Octo presigned upload URL")
 	}
+	if err := checkFileWrite(); err != nil {
+		return "", "", "denied", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, signed.UploadURL, bytes.NewReader(sendBytes))
 	if err != nil {
 		return "", "", "failed", err
@@ -304,6 +334,9 @@ func (a *Adapter) sendSessionBridgeFileWithOutcome(
 		}
 	}
 
+	if err := checkFileWrite(); err != nil {
+		return "", sendName, "denied", err
+	}
 	var result struct {
 		ID json.RawMessage `json:"message_id"`
 	}

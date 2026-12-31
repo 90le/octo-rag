@@ -292,25 +292,43 @@ func (a *Adapter) channelAllowsFileDelivery(ctx context.Context) bool {
 //   - "failed": definite pre-send failure; safe to fall back to text segments
 //   - "denied": authorization revoked; caller must fail closed
 //   - "unknown": transport/journal uncertain; caller must NOT duplicate as text
+func (a *Adapter) confirmedOverflowMarkdownFile(
+	ctx context.Context,
+	in *im.IncomingMessage,
+	fullContent, prefix string,
+) (string, bool, error) {
+	journal := a.fileDeliveryStore()
+	if journal == nil || in == nil {
+		return "", false, nil
+	}
+	name := overflowMarkdownFilename(prefix, fullContent)
+	data := []byte(fullContent)
+	sum := sha256.Sum256(data)
+	contentHash := hex.EncodeToString(sum[:])
+	zipHash := ""
+	if _, zipBytes, zErr := zipGeneratedFile(name, data); zErr == nil {
+		zSum := sha256.Sum256(zipBytes)
+		zipHash = hex.EncodeToString(zSum[:])
+	}
+	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
+	foundName, _, ok, err := journal.confirmedFile(ctx, turn, name, contentHash, zipHash)
+	return foundName, ok, err
+}
+
 func (a *Adapter) deliverOverflowMarkdownFile(
 	ctx context.Context,
 	in *im.IncomingMessage,
 	fullContent, prefix string,
 	authorize func() error,
 ) (deliveredName, outcome string, err error) {
+	if foundName, ok, cErr := a.confirmedOverflowMarkdownFile(ctx, in, fullContent, prefix); cErr != nil {
+		return "", "unknown", cErr
+	} else if ok {
+		return foundName, "sent", nil
+	}
+
 	name := overflowMarkdownFilename(prefix, fullContent)
 	data := []byte(fullContent)
-	sum := sha256.Sum256(data)
-	contentHash := hex.EncodeToString(sum[:])
-
-	if journal := a.fileDeliveryStore(); journal != nil && in != nil {
-		turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
-		if foundName, _, ok, cErr := journal.confirmedFile(ctx, turn, name, contentHash); cErr != nil {
-			return "", "unknown", cErr
-		} else if ok {
-			return foundName, "sent", nil
-		}
-	}
 
 	fileCtx := ctx
 	if st := octoTurnStateFromContext(fileCtx); st == nil || st.fileDeliveryOwner == "" {
@@ -370,6 +388,15 @@ func (a *Adapter) buildSegmentPlan(
 	if json.Unmarshal([]byte(row.Input), &src) != nil {
 		return none, false, im.ErrScopeDenied
 	}
+	// Enforce identical source-conversation and original-message binding before
+	// selecting legacy or multi-segment delivery whenever SendReplyParts or a
+	// persisted plan is involved (NEW-B03).
+	if cut > 0 || src.Extra[replyPlanKey] != "" {
+		if src.MessageID != in.MessageID || !a.sameTeamConversation(&src, in) ||
+			src.Extra["octo_message_id"] != in.Extra["octo_message_id"] {
+			return none, false, im.ErrScopeDenied
+		}
+	}
 	// Never hijack a persisted legacy 2-part SendReplyParts retry into a new
 	// multi-segment plan; let replyPlan/deliverParts resume part 2 cleanly.
 	if src.Extra[replyCutKey] != "" {
@@ -387,9 +414,7 @@ func (a *Adapter) buildSegmentPlan(
 
 	// Resume an already-persisted multi-segment plan on retry/recovery.
 	if rawPlan := src.Extra[replyPlanKey]; rawPlan != "" {
-		if src.MessageID != in.MessageID || !a.sameTeamConversation(&src, in) ||
-			src.Extra["octo_message_id"] != in.Extra["octo_message_id"] ||
-			row.State != "reply_pending" || row.Reply != answer {
+		if row.State != "reply_pending" || row.Reply != answer {
 			return none, false, im.ErrScopeDenied
 		}
 		var persisted persistedReplyPlan
@@ -399,10 +424,10 @@ func (a *Adapter) buildSegmentPlan(
 		if persisted.UnknownAt >= 0 {
 			return none, false, errReplyDeliveryUncertain
 		}
-		// Preserve the frozen delivery mode across retries: a "parts" plan never
-		// switches to file mode, and "file" only retries if FileSent is not yet set.
-		tryOverflow := persisted.Mode == "file" && persisted.FileSent == "" && persisted.Ack == 0 &&
-			a.canOverflowToMarkdownFile(&src, scope, private)
+		// Keep tryOverflow true whenever Mode=="file" & FileSent=="" so
+		// deliverSegmentPlan checks confirmedOverflowMarkdownFile FIRST even if
+		// allow_file_delivery was disabled after the file already landed (B04).
+		tryOverflow := persisted.Mode == "file" && persisted.FileSent == "" && persisted.Ack == 0 && !private
 		return segmentPlan{
 			source:      src,
 			attempt:     row.Attempts + 1,
@@ -456,7 +481,11 @@ func (a *Adapter) buildSegmentPlan(
 	}
 
 	segments := splitOctoSegments(answer, opts)
-	if len(segments) <= 1 {
+	// Return false ONLY when the raw answer itself already fits unchanged in 1
+	// segment; if normalization shrunk an oversized whitespace-heavy input to 1
+	// segment, deliver that normalized safe segment via the plan instead of the
+	// raw oversized answer (B01).
+	if len(segments) == 1 && segments[0] == answer {
 		return none, false, nil
 	}
 	wantOverflow := cut == 0 && len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&src, scope, private)
@@ -546,20 +575,38 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 		return errReplyDeliveryUncertain
 	}
 
-	// Extreme overflow (> 5 segments): upload and send .md attachment first when
-	// allow_file_delivery is enabled; fall back to full text segments on pre-send failure.
+	// Extreme overflow (> 5 segments): first check whether the file already
+	// reached "sent" in the durable journal (even if allow_file_delivery was
+	// later toggled off), then upload only when live authorization still allows.
 	if p.tryOverflow && p.persisted.FileSent == "" && p.persisted.Ack == 0 {
-		authorize := func() error {
-			if event.CheckCompletionEvidence(ctx) != nil {
-				return im.ErrScopeDenied
+		deliveredName, alreadySent, cErr := a.confirmedOverflowMarkdownFile(ctx, in, answer, "reply")
+		outcome := ""
+		var err error
+		if cErr != nil {
+			outcome, err = "unknown", cErr
+		} else if alreadySent {
+			outcome = "sent"
+		} else {
+			liveScope, aErr := a.AuthorizeExecution(ctx, nil, in)
+			if aErr != nil || !permitsReply(p.authority, liveScope) {
+				outcome, err = "denied", im.ErrScopeDenied
+			} else if !a.canOverflowToMarkdownFile(in, liveScope, false) {
+				// Switch disabled before any upload started: fall back to text chunks.
+				outcome = "failed"
+			} else {
+				authorize := func() error {
+					if event.CheckCompletionEvidence(ctx) != nil {
+						return im.ErrScopeDenied
+					}
+					scope, err := a.AuthorizeExecution(ctx, nil, in)
+					if err != nil || !permitsReply(p.authority, scope) || !a.canOverflowToMarkdownFile(in, scope, false) {
+						return im.ErrScopeDenied
+					}
+					return nil
+				}
+				deliveredName, outcome, err = a.deliverOverflowMarkdownFile(ctx, in, answer, "reply", authorize)
 			}
-			scope, err := a.AuthorizeExecution(ctx, nil, in)
-			if err != nil || !permitsReply(p.authority, scope) || !a.canOverflowToMarkdownFile(in, scope, false) {
-				return im.ErrScopeDenied
-			}
-			return nil
 		}
-		deliveredName, outcome, err := a.deliverOverflowMarkdownFile(ctx, in, answer, "reply", authorize)
 		switch outcome {
 		case "sent":
 			leadIn := buildOverflowLeadIn(answer, deliveredName, p.opts)
@@ -626,21 +673,29 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 		seg := p.persisted.Segments[i]
 		suffix := p.persisted.suffixFor(i)
 		includeMention := p.persisted.mentionFor(i)
-		if _, err = a.sendTextReceiptWithMention(ctx, in, seg, suffix, p.contacts, includeMention); err != nil {
+		// Pass recordFailure=false so deliverSegmentPlan writes the authoritative
+		// failure state ONCE (preventing recordReplyFailure from racing ahead of
+		// markSegmentUnknown on attempt 3 — B03).
+		if _, err = a.sendTextReceiptWithOptions(ctx, in, seg, suffix, p.contacts, includeMention, false); err != nil {
 			if errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil {
 				withholdErr := a.failRevokedInbox(ctx, in.MessageID)
 				return errors.Join(err, withholdErr)
 			}
-			// Only a definite server rejection (e.g. 429/400) may later resume
-			// from Ack; unknown transport outcomes stop fail-closed without retry.
-			if ctx.Err() == nil && replyFailureCode(err) != replySendRejected {
-				a.markSegmentUnknown(ctx, p, i)
+			if ctx.Err() == nil {
+				if replyFailureCode(err) == replySendRejected {
+					a.recordReplyFailure(ctx, in.MessageID, replySendRejected)
+				} else {
+					a.markSegmentUnknown(ctx, p, i)
+				}
 			}
 			return err
 		}
 		next := p.persisted
 		next.Ack = i + 1
 		if err = a.updatePersistedReplyPlan(ctx, p, next); err != nil {
+			// Platform confirmed segment i, but checkpoint persistence failed:
+			// stop fail-closed so recovery cannot resend the confirmed segment.
+			a.markSegmentUnknown(ctx, p, i)
 			return err
 		}
 	}

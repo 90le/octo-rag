@@ -765,12 +765,20 @@ func splitOversizedLine(line string, startIdx int, opts octoSplitOptions) []stri
 	rest := line
 	segIdx := startIdx
 
+	maxTokBytes := 0
+	for _, tok := range opts.ProtectedTokens {
+		if len(tok) > maxTokBytes {
+			maxTokBytes = len(tok)
+		}
+	}
+
 	for len(rest) > 0 {
-		if opts.fits(segIdx, rest) {
+		// O(1) length guard avoids scanning a huge remaining tail on every iteration.
+		if len(rest) <= opts.MaxPayloadBytes && opts.fits(segIdx, rest) {
 			parts = append(parts, rest)
 			break
 		}
-		// Only scan at most TargetRunes+1 runes per iteration (O(N) total).
+		// Only scan at most TargetRunes+1 runes per iteration (strict O(N) total).
 		maxWindowRunes := opts.TargetRunes
 		if maxWindowRunes <= 0 {
 			maxWindowRunes = octoSegmentTargetRunes
@@ -803,7 +811,8 @@ func splitOversizedLine(line string, startIdx int, opts octoSplitOptions) []stri
 		var cut int
 		if best > 0 {
 			maxCut := offsets[best]
-			protected := findProtectedRanges(rest[:windowEnd], opts.ProtectedTokens)
+			scanEnd := min(len(rest), windowEnd+maxTokBytes)
+			protected := findProtectedRanges(rest[:scanEnd], opts.ProtectedTokens)
 			cut = chooseNaturalCut(rest, maxCut, protected)
 			if cut <= 0 || cut > maxCut {
 				cut = maxCut
@@ -876,7 +885,7 @@ func overflowMarkdownFilename(prefix, content string) string {
 // buildOverflowLeadIn creates a concise single-segment summary message that
 // accompanies an overflow .md attachment so the user immediately sees the
 // opening context plus the exact delivered attachment name. Only the leading
-// window is inspected so multi-dozen-KiB replies stay O(1).
+// window is passed into Markdown splitting to avoid splitting the full body.
 func buildOverflowLeadIn(fullText, deliveredName string, opts octoSplitOptions) string {
 	opts = opts.normalized()
 	totalRunes := utf8.RuneCountInString(strings.TrimSpace(fullText))

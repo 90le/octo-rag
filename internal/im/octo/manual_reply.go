@@ -28,8 +28,8 @@ func (a *Adapter) DeliverManualReply(
 	}
 	opts := a.replySplitOptions(in, kind, nil)
 	segments := splitOctoSegments(body, opts)
-	if len(segments) <= 1 {
-		payload, _ := nativeReplyPayload(in, kind, body)
+	if len(segments) == 1 {
+		payload, _ := nativeReplyPayload(in, kind, segments[0])
 		var response struct {
 			ID json.RawMessage `json:"message_id"`
 		}
@@ -54,6 +54,12 @@ func (a *Adapter) DeliverManualReply(
 		deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(ctx, &manualFileIn, body, "reply", authorize)
 		switch outcome {
 		case "sent":
+			if _, _, _, _, err := a.checkManualReplyTarget(ctx, target); err != nil {
+				return "", err
+			}
+			if err := im.CheckPlatformWrite(ctx); err != nil {
+				return "", err
+			}
 			leadIn := buildOverflowLeadIn(body, deliveredName, opts)
 			payload, _ := nativeReplyPayload(in, kind, leadIn)
 			var response struct {

@@ -474,6 +474,10 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			planCut = 0
 			planJSON = segPlan.planJSON
 		}
+		// Register in-flight delivery BEFORE incrementing attempts in the DB so
+		// markExhaustedReplies() can never race with and fail an active 3rd attempt.
+		endActive := a.beginActiveDelivery(in.MessageID)
+		defer endActive()
 		send, err := a.preparePlannedReply(ctx, in, saved, reply.Content, quality, planCut, planJSON)
 		if err != nil || !send {
 			if err != nil && saved.State == "processing" &&
@@ -484,10 +488,6 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			}
 			return err
 		}
-	}
-	if a.db != nil {
-		endActive := a.beginActiveDelivery(in.MessageID)
-		defer endActive()
 	}
 	if useSegPlan {
 		if err := a.deliverSegmentPlan(ctx, &segPlan, reply.Content); err != nil {
@@ -553,8 +553,11 @@ func (a *Adapter) sendStatelessSegments(ctx context.Context, in *im.IncomingMess
 	}
 	opts := a.replySplitOptions(in, kind, nil)
 	segments := splitOctoSegments(text, opts)
-	if len(segments) <= 1 {
+	if len(segments) == 1 && segments[0] == text {
 		return a.sendText(ctx, in, text, ":reply", contacts)
+	}
+	if len(segments) == 1 {
+		return a.sendText(ctx, in, segments[0], ":reply", contacts)
 	}
 	for i, seg := range segments {
 		if i > 0 {
@@ -563,7 +566,7 @@ func (a *Adapter) sendStatelessSegments(ctx context.Context, in *im.IncomingMess
 			}
 		}
 		suffix := fmt.Sprintf(":reply:p%d", i+1)
-		if _, err := a.sendTextReceiptWithMention(ctx, in, seg, suffix, contacts, i == 0); err != nil {
+		if _, err := a.sendTextReceiptWithOptions(ctx, in, seg, suffix, contacts, i == 0, true); err != nil {
 			return err
 		}
 	}
@@ -571,15 +574,19 @@ func (a *Adapter) sendStatelessSegments(ctx context.Context, in *im.IncomingMess
 }
 
 func (a *Adapter) sendText(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts bool) error {
-	_, err := a.sendTextReceiptWithMention(ctx, in, text, suffix, contacts, true)
+	_, err := a.sendTextReceiptWithOptions(ctx, in, text, suffix, contacts, true, true)
 	return err
 }
 
 func (a *Adapter) sendTextReceipt(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts bool) (string, error) {
-	return a.sendTextReceiptWithMention(ctx, in, text, suffix, contacts, true)
+	return a.sendTextReceiptWithOptions(ctx, in, text, suffix, contacts, true, true)
 }
 
 func (a *Adapter) sendTextReceiptWithMention(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts, includeMention bool) (string, error) {
+	return a.sendTextReceiptWithOptions(ctx, in, text, suffix, contacts, includeMention, true)
+}
+
+func (a *Adapter) sendTextReceiptWithOptions(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts, includeMention, recordFailure bool) (string, error) {
 	if err := im.CheckPlatformWrite(ctx); err != nil {
 		return "", err
 	}
@@ -617,14 +624,14 @@ func (a *Adapter) sendTextReceiptWithMention(ctx context.Context, in *im.Incomin
 		ID json.RawMessage `json:"message_id"`
 	}
 	if err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{"channel_id": target, "channel_type": kind, "client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.MessageID+suffix)).String(), "payload": payload}, &result); err != nil {
-		if a.db != nil {
+		if a.db != nil && recordFailure {
 			a.recordReplyFailure(ctx, in.MessageID, replyFailureCode(err))
 		}
 		return "", err
 	}
 	receipt := wire.ReadID(result.ID)
 	if receipt == "" {
-		if a.db != nil {
+		if a.db != nil && recordFailure {
 			a.recordReplyFailure(ctx, in.MessageID, "delivery_not_acknowledged")
 		}
 		return "", errors.New("missing Octo delivery acknowledgement")

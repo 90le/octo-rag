@@ -57,7 +57,7 @@ func (t fileTurn) query(db *gorm.DB) *gorm.DB {
 type fileDeliveryJournal interface {
 	start(context.Context, fileTurn, string) error
 	recovery(context.Context, fileTurn) (tracked, unsafe bool, err error)
-	confirmedFile(context.Context, fileTurn, string, string) (fileName, platformID string, ok bool, err error)
+	confirmedFile(context.Context, fileTurn, string, string, string) (fileName, platformID string, ok bool, err error)
 	reserve(context.Context, fileTurn, string, fileDeliveryEntry) (alreadySent bool, err error)
 	markUploading(context.Context, fileTurn, string, string) error
 	markSending(context.Context, fileTurn, string, string) error
@@ -190,7 +190,7 @@ func (j *dbFileDeliveryJournal) recovery(ctx context.Context, t fileTurn) (bool,
 func (j *dbFileDeliveryJournal) confirmedFile(
 	ctx context.Context,
 	t fileTurn,
-	baseName, contentHash string,
+	baseName, contentHash, zipContentHash string,
 ) (string, string, bool, error) {
 	if !t.valid() || baseName == "" || contentHash == "" {
 		return "", "", false, nil
@@ -207,7 +207,7 @@ func (j *dbFileDeliveryJournal) confirmedFile(
 		if row.FileName == baseName && row.ContentHash == contentHash {
 			return row.FileName, row.PlatformMessageID, true, nil
 		}
-		if row.FileName == baseName+".zip" {
+		if row.FileName == baseName+".zip" && zipContentHash != "" && row.ContentHash == zipContentHash {
 			return row.FileName, row.PlatformMessageID, true, nil
 		}
 	}

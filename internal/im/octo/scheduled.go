@@ -237,7 +237,8 @@ func (a *Adapter) deliverMarkdownReportText(
 		MaxPayloadBytes: octoHardMaxPayloadBytes,
 	}
 	segments := splitOctoSegments(content, opts)
-	if len(segments) <= 1 {
+	if len(segments) == 1 {
+		singleText := segments[0]
 		var result struct {
 			ID json.RawMessage `json:"message_id"`
 		}
@@ -248,7 +249,7 @@ func (a *Adapter) deliverMarkdownReportText(
 				"channel_id":    target,
 				"channel_type":  kind,
 				"client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(clientKeyPrefix+runKey)).String(),
-				"payload":       map[string]any{"type": 1, "content": content},
+				"payload":       map[string]any{"type": 1, "content": singleText},
 			},
 			&result,
 		)
@@ -271,6 +272,14 @@ func (a *Adapter) deliverMarkdownReportText(
 		deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(ctx, msg, content, "report", authorize)
 		switch outcome {
 		case "sent":
+			if authorize != nil {
+				if err := authorize(); err != nil {
+					return "", err
+				}
+			}
+			if err := im.CheckPlatformWrite(ctx); err != nil {
+				return "", err
+			}
 			leadIn := buildOverflowLeadIn(content, deliveredName, opts)
 			var result struct {
 				ID json.RawMessage `json:"message_id"`
@@ -638,36 +647,51 @@ func (a *Adapter) DeliverReportToTarget(
 	if a.db == nil || tenant != a.tenantID {
 		return "", im.ReportAccessError("channel")
 	}
+	verifyTarget := func() error {
+		switch target.Kind {
+		case "dm":
+			ver, err := a.VerifyBotFriend(ctx, tenant, target.UID)
+			if err != nil || ver == nil || !ver.OK {
+				return im.ReportAccessError("recipient_policy")
+			}
+			return nil
+		case "group":
+			endpoint := "/v1/bot/groups/" + url.PathEscape(target.GroupID)
+			if target.SubareaID != "" {
+				endpoint += "/threads/" + url.PathEscape(target.SubareaID)
+			}
+			var live struct {
+				Group  string `json:"group_no"`
+				Thread string `json:"short_id"`
+				Status int    `json:"status"`
+			}
+			if err := a.api.request(ctx, http.MethodGet, endpoint, nil, &live); err != nil ||
+				live.Group != target.GroupID ||
+				live.Thread != target.SubareaID ||
+				live.Status != 1 {
+				return im.ReportAccessError("scope_live")
+			}
+			return nil
+		default:
+			return im.ErrOctoInvalid
+		}
+	}
 	var dest string
 	var kind int
 	switch target.Kind {
 	case "dm":
-		ver, err := a.VerifyBotFriend(ctx, tenant, target.UID)
-		if err != nil || ver == nil || !ver.OK {
-			return "", im.ReportAccessError("recipient_policy")
-		}
 		dest, kind = target.UID, 1
 	case "group":
-		endpoint := "/v1/bot/groups/" + url.PathEscape(target.GroupID)
 		dest, kind = target.GroupID, 2
 		if target.SubareaID != "" {
-			endpoint += "/threads/" + url.PathEscape(target.SubareaID)
 			dest = target.GroupID + "____" + target.SubareaID
 			kind = 5
 		}
-		var live struct {
-			Group  string `json:"group_no"`
-			Thread string `json:"short_id"`
-			Status int    `json:"status"`
-		}
-		if err := a.api.request(ctx, http.MethodGet, endpoint, nil, &live); err != nil ||
-			live.Group != target.GroupID ||
-			live.Thread != target.SubareaID ||
-			live.Status != 1 {
-			return "", im.ReportAccessError("scope_live")
-		}
 	default:
 		return "", im.ErrOctoInvalid
+	}
+	if err := verifyTarget(); err != nil {
+		return "", err
 	}
 	if _, err := wire.ParseScope(dest, byte(kind)); err != nil {
 		return "", im.ErrOctoInvalid
@@ -683,7 +707,7 @@ func (a *Adapter) DeliverReportToTarget(
 			return "", err
 		}
 		if err := a.sendGeneratedFile(fctx, msg, file.Name, []byte(file.Content),
-			file.ContentType, func() error { return nil }); err != nil {
+			file.ContentType, verifyTarget); err != nil {
 			return "", err
 		}
 		return "file:" + runKey, nil
@@ -693,8 +717,7 @@ func (a *Adapter) DeliverReportToTarget(
 		return "", err
 	}
 	return a.deliverMarkdownReportText(
-		ctx, dest, kind, target.UID, runKey, "report-mt:", markdown.Content,
-		func() error { return nil },
+		ctx, dest, kind, target.UID, runKey, "report-mt:", markdown.Content, verifyTarget,
 	)
 }
 
