@@ -12,7 +12,7 @@ Octo 原生 IM 渠道、知识业务工具与 IM 沙箱核心边界指引。改�
 | `internal/im/service.go`、`internal/im/octo_recovery.go` | IM 调度、附件总量 32 MiB / 视觉 8 MiB 校验、被踢自愈与运行事件记录 |
 | `internal/octobusiness/` | 7 个专用知识业务工具（`focused_tools.go`：`octo_configuration`、`octo_contacts`、`octo_knowledge_documents`、`octo_issues`、`octo_knowledge_preview`、`octo_knowledge_confirm`、`octo_report`）与统一投递（`file_delivery.go`） |
 | `internal/octointegration/` | 群/子区范围绑定、维护授权、Bot 白名单与好友实时校验、隔离测试 |
-| `internal/sandbox/im_*.go`、`internal/application/service/im_sandbox_*.go` | IM 无网 Docker 沙箱（CPU 2 核 / 内存 3 GiB / PIDs 384 / 120s / 256 MiB tmpfs）与会话锁屏障 |
+| `internal/sandbox/im_*.go`、`internal/application/service/im_sandbox_*.go` | IM 无网 Docker 沙箱（CPU 2 核 / 内存 3 GiB / PIDs 384 / 命令默认 120s、最长 600s / 256 MiB tmpfs）与会话锁屏障 |
 
 ## 2. 不可削弱的安全不变量
 

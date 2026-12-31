@@ -29,10 +29,10 @@ func sandboxOutputSnapshot(
 	if !ok {
 		return nil, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := sandbox.WithIMOutputSnapshotTimeout(ctx, 5*time.Second)
 	defer cancel()
 	entries, err := source.ListSessionFiles(ctx, sessionID, outputDir)
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return nil, false
 	}
 	return outputEntriesSnapshot(entries), true

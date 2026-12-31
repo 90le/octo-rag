@@ -74,11 +74,11 @@ const (
 	// defaultShellExecTimeout is applied when the caller omits timeout_sec.
 	// 120s is enough for most pip installs; heavier installs can opt in via
 	// timeout_sec up to shellExecMaxTimeout.
-	defaultShellExecTimeout = 120 * time.Second
+	defaultShellExecTimeout = sandbox.IMDefaultCommandTime
 	// shellExecMaxTimeout hard-caps timeout_sec. Ten minutes covers even the
 	// slow "install libreoffice" case without letting a runaway command
 	// pin the session's sandbox for hours.
-	shellExecMaxTimeout = 10 * time.Minute
+	shellExecMaxTimeout = sandbox.IMMaxCommandTime
 	// shellExecMaxCommandBytes rejects excessively long command strings.
 	// Generated scripts belong in write_sandbox_file, not inlined in the command.
 	shellExecMaxCommandBytes = 16 * 1024
@@ -199,7 +199,7 @@ type ShellExecInput struct {
 	WorkDir string `json:"work_dir,omitempty" jsonschema:"Absolute or relative work dir. Commands already start in /workspace; omit unless the command must run elsewhere."` //nolint:lll // one-line struct tag
 	// TimeoutSec caps execution time. Zero uses the default (120s); the
 	// value is hard-capped at 600s regardless of what the LLM requests.
-	TimeoutSec int `json:"timeout_sec,omitempty" jsonschema:"Per-call timeout in seconds. Defaults to 120, hard-capped at 600."` //nolint:lll // JSON schema tags must remain on one line.
+	TimeoutSec int `json:"timeout_sec,omitempty" jsonschema:"Per-call timeout in seconds. Uses the configured default (normally 120), hard-capped at 600."` //nolint:lll // JSON schema tags must remain on one line.
 	// MaxOutputBytes caps returned stdout. Stderr has an independent smaller
 	// fixed budget, and the complete model-visible output is capped at 64 KiB.
 	MaxOutputBytes int `json:"max_output_bytes,omitempty" jsonschema:"Maximum bytes returned from stdout. Defaults to 16384, hard-capped at 65536. Stderr defaults to 8192 and is hard-capped at 16384; total visible output is hard-capped at 65536."` //nolint:lll // JSON schema tags must remain on one line.
@@ -576,12 +576,16 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 	if input.TimeoutSec > 0 {
 		timeout = time.Duration(min(input.TimeoutSec, int(shellExecMaxTimeout/time.Second))) * time.Second
 	}
+	if input.TimeoutSec <= 0 && types.HasIMKnowledgeScope(ctx) {
+		// Let the bound IM manager apply the tenant default.
+		timeout = 0
+	}
 	if timeout > shellExecMaxTimeout {
 		timeout = shellExecMaxTimeout
 	}
 
-	logger.Infof(ctx, "[Tool][ShellExec] session=%s work_dir=%s timeout=%s command=%q",
-		sessionID, workDir, timeout, maskCommandAssignments(command))
+	logger.Infof(ctx, "[Tool][ShellExec] session=%s work_dir=%s requested_timeout_sec=%d dispatch_timeout=%s command=%q",
+		sessionID, workDir, input.TimeoutSec, timeout, maskCommandAssignments(command))
 
 	// The caller's config-wide variables apply to every command; a skill's
 	// declared credentials are added only when the model names the skill.
@@ -650,6 +654,7 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 	}
 	// Observe only the requested command, not skill staging or artifact probes.
 	execCtx := sandbox.WithCommandOutput(execBase, output)
+	execCtx, status := sandbox.WithIMCommandStatus(execCtx)
 	var res *sandbox.ExecuteResult
 	var err error
 	var outputFiles []string
@@ -674,10 +679,14 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 		// install mode); production session managers use one handle above.
 		before, inspected := sandboxOutputSnapshot(ctx, t.executor, sessionID, layoutOutputDir(layout))
 		res, err = t.executor.ExecShellCommand(execCtx, sessionID, execCommand, workDir, timeout, env)
-		if err == nil && res != nil && inspected {
+		// A first IM command can bind the workspace itself. An inventory
+		// is useful even without a baseline, but never infer new links.
+		if err == nil && res != nil && (inspected || status.WorkspaceIntact) {
 			if after, ok := sandboxOutputSnapshot(ctx, t.executor, sessionID, layoutOutputDir(layout)); ok {
 				afterEntries = after
-				outputFiles = changedOutputLinks(layoutOutputDir(layout), before, after)
+				if inspected {
+					outputFiles = changedOutputLinks(layoutOutputDir(layout), before, after)
+				}
 			}
 		}
 	}
@@ -705,7 +714,7 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 	stdout, stdoutTruncated, stdoutBinary := prepareShellStream(res.Stdout, outputLimit)
 	stderr, stderrTruncated, stderrBinary := prepareShellStream(res.Stderr, stderrLimit)
 	errorText, errorTruncated := truncateShellStream(res.Error, maxShellExecErrorBytes)
-	truncated := stdoutTruncated || stderrTruncated || errorTruncated
+	truncated := status.Truncated || stdoutTruncated || stderrTruncated || errorTruncated
 
 	// Human-readable summary for the LLM.
 	var b strings.Builder
@@ -713,7 +722,7 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 	_, _ = fmt.Fprintf(&b, "**Command**: `%s`\n", command)
 	_, _ = fmt.Fprintf(&b, "**Work Dir**: %s\n", workDir)
 	_, _ = fmt.Fprintf(&b, "**Exit Code**: %d\n", res.ExitCode)
-	if res.ExitCode != 0 {
+	if res.ExitCode != 0 && !res.Killed {
 		b.WriteString("**Command Status**: failed. Do not claim this command succeeded; inspect the error and retry.\n")
 	}
 	_, _ = fmt.Fprintf(&b, "**Duration**: %v\n", res.Duration)
@@ -723,6 +732,9 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 	if truncated {
 		b.WriteString("**Truncated**: yes (head+tail kept; full output was not saved. " +
 			"For future commands, redirect verbose output to a workspace log and read that file.)\n")
+	}
+	if status.WorkspaceIntact && (res.Killed || truncated) {
+		_, _ = fmt.Fprintf(&b, "The container and /workspace remain intact (effective limit %s). Inspect or deliver existing files before retrying.\n", status.EffectiveTimeout)
 	}
 	if stdoutBinary || stderrBinary {
 		b.WriteString("**Binary Output Suppressed**: yes " +
@@ -797,6 +809,10 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 		"visible_returned_bytes": len(visibleOutput),
 		"max_output_bytes":       outputLimit,
 		"max_stderr_bytes":       stderrLimit,
+	}
+	if types.HasIMKnowledgeScope(ctx) || status.WorkspaceIntact {
+		addIMCommandStatus(resultData, status, res, timeout)
+		resultData["requested_timeout_sec"] = input.TimeoutSec
 	}
 
 	logger.Infof(ctx, "[Tool][ShellExec] session=%s exit=%d duration=%v killed=%v truncated=%v",
@@ -1688,4 +1704,20 @@ func programStdin(command, stdin string) string {
 		return stdin
 	}
 	return ""
+}
+
+func addIMCommandStatus(data map[string]interface{}, status *sandbox.IMCommandStatus, result *sandbox.ExecuteResult, timeout time.Duration) {
+	data["timed_out"] = result.Killed
+	if status.Truncated {
+		data["truncated"] = true
+	}
+	if status.EffectiveTimeout > 0 {
+		timeout = status.EffectiveTimeout
+	}
+	if timeout > 0 {
+		data["effective_timeout_sec"] = int(timeout / time.Second)
+	}
+	if status.WorkspaceIntact {
+		data["workspace_intact"] = true
+	}
 }

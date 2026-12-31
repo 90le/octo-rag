@@ -21,12 +21,13 @@ const IMTrustedImageEnv = "OCTO_IM_SANDBOX_CLEAN_IMAGE_ID"
 
 // Resource and execution limits for IM sandboxes.
 const (
-	IMMaxCPU               = 2.0
-	IMMaxMemoryBytes int64 = 3 * 1024 * 1024 * 1024
-	IMMaxPIDs        int64 = 384
-	IMMaxCommandTime       = 120 * time.Second
-	IMMaxListingTime       = 10 * time.Second
-	IMMaxOutputBytes       = 256 * 1024
+	IMMaxCPU                   = 2.0
+	IMMaxMemoryBytes     int64 = 3 * 1024 * 1024 * 1024
+	IMMaxPIDs            int64 = 384
+	IMDefaultCommandTime       = 120 * time.Second
+	IMMaxCommandTime           = 600 * time.Second
+	IMMaxListingTime           = 10 * time.Second
+	IMMaxOutputBytes           = 256 * 1024
 )
 
 // ErrIMDiskLimitUnavailable rejects a backend that cannot enforce the IM
@@ -86,7 +87,11 @@ func restrictIMSandboxConfig(
 	if effective.DockerPidsLimit <= 0 || effective.DockerPidsLimit > IMMaxPIDs {
 		effective.DockerPidsLimit = IMMaxPIDs
 	}
-	if effective.DefaultTimeout <= 0 || effective.DefaultTimeout > IMMaxCommandTime {
+	// ResolveEffectiveConfig inherits the generic 60s default when a
+	// tenant omits timeout_sec. Preserve an explicitly configured 60s.
+	if effective.DefaultTimeout <= 0 || (tenant.DefaultTimeoutSec <= 0 && effective.DefaultTimeout == DefaultTimeout) {
+		effective.DefaultTimeout = IMDefaultCommandTime
+	} else if effective.DefaultTimeout > IMMaxCommandTime {
 		effective.DefaultTimeout = IMMaxCommandTime
 	}
 	return nil

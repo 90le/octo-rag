@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"reflect"
@@ -12,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
@@ -344,8 +347,75 @@ func verifyIMDockerContainer(
 	return nil
 }
 
-// ExecIMShell runs only on the already-inspected container. A hard per-stream
-// output limit is set before Docker's buffer and before the live callback.
+const imExecClientGrace = dockerExecGrace + 10*time.Second
+
+// IMCommandStatus carries IM-only execution metadata alongside ExecuteResult.
+// Use a fresh status for each synchronous call and discard it on any error.
+type IMCommandStatus struct {
+	EffectiveTimeout time.Duration
+	Truncated        bool
+	WorkspaceIntact  bool
+}
+
+type imCommandStatusKey struct{}
+
+// WithIMCommandStatus attaches a per-call IMCommandStatus carrier to ctx for
+// synchronous IM shell or approved-skill executions.
+func WithIMCommandStatus(ctx context.Context) (context.Context, *IMCommandStatus) {
+	status := &IMCommandStatus{}
+	return context.WithValue(ctx, imCommandStatusKey{}, status), status
+}
+
+type imSnapshotParentKey struct{}
+
+var errIMSnapshotDeadline = errors.New("optional output snapshot expired")
+
+// WithIMOutputSnapshotTimeout identifies only the tool's optional output probe.
+// Parent cancellation and ordinary listing deadlines retain strict semantics.
+func WithIMOutputSnapshotTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(context.WithValue(parent, imSnapshotParentKey{}, parent), timeout, errIMSnapshotDeadline)
+}
+
+// IsIMOutputSnapshot reports whether ctx was created for an optional IM output
+// directory snapshot probe.
+func IsIMOutputSnapshot(ctx context.Context) bool {
+	return ctx.Value(imSnapshotParentKey{}) != nil
+}
+
+// IMOutputSnapshotExpired reports whether an optional IM output snapshot probe
+// hit its own deadline while its parent context is still active.
+func IMOutputSnapshotExpired(ctx context.Context) bool {
+	parent, ok := ctx.Value(imSnapshotParentKey{}).(context.Context)
+	return ok && parent.Err() == nil && context.Cause(ctx) == errIMSnapshotDeadline
+}
+
+// A detached helper can outlive timeout's process group. Kill only processes
+// carrying this job's exact marker, then require a clean scan. The marker is
+// passed as argv and is never an authorization token.
+const imCheckJob = `import os,signal,sys,time
+marker=os.fsencode(sys.argv[1])
+protected={1,os.getpid()}
+try:
+ for attempt in range(21):
+  found=False
+  for name in os.listdir('/proc'):
+   if not name.isdecimal(): continue
+   pid=int(name)
+   if pid in protected: continue
+   try:
+    with open('/proc/'+name+'/environ','rb') as f:
+     if marker not in f.read().split(b'\0'): continue
+    found=True
+    if attempt<20: os.kill(pid,signal.SIGKILL)
+   except (FileNotFoundError,ProcessLookupError):
+    continue
+  if not found: sys.exit(0)
+  if attempt<20: time.sleep(0.05)
+except Exception:
+ sys.exit(1)
+sys.exit(1)`
+
+// ExecIMShell runs only on the already-inspected container.
 func (m *SessionBoundManager) ExecIMShell(
 	ctx context.Context,
 	sessionID, sandboxID, command, workDir string,
@@ -354,6 +424,7 @@ func (m *SessionBoundManager) ExecIMShell(
 ) (*ExecuteResult, error) {
 	return m.execIMRequest(ctx, sessionID, sandboxID, RemoteExecRequest{
 		Command: command, Shell: true, WorkDir: workDir, Timeout: timeout, Env: env,
+		SoftTimeout: true, TruncateOutput: true,
 	})
 }
 
@@ -374,7 +445,15 @@ func (m *SessionBoundManager) execIMRequest(
 	if err != nil {
 		return nil, err
 	}
-	if request.Timeout <= 0 || request.Timeout > IMMaxCommandTime {
+	requested := request.Timeout
+	if request.Timeout <= 0 {
+		request.Timeout = m.config.DefaultTimeout
+		if request.Timeout <= 0 {
+			request.Timeout = IMDefaultCommandTime
+		}
+	}
+	if request.Timeout > IMMaxCommandTime {
+		logger.Infof(ctx, "[IMSandbox] requested timeout=%s effective timeout=%s", request.Timeout, IMMaxCommandTime)
 		request.Timeout = IMMaxCommandTime
 	}
 	request.User = DefaultSandboxExecUser
@@ -392,9 +471,14 @@ func (m *SessionBoundManager) execIMRequest(
 	// from outside the container and stop this exact container on abnormal
 	// completion, including a modified in-container timeout binary or stream
 	// overflow. Retain the pin and report any failed stop explicitly.
-	runCtx, cancel := context.WithTimeout(ctx, request.Timeout)
+	runCtx, cancel := context.WithTimeout(ctx, request.Timeout+imExecClientGrace)
 	defer cancel()
 	fail := func(cause error) (*ExecuteResult, error) {
+		// Only this fixed, read-only listing can outlive the optional
+		// probe. Its own in-container timeout still bounds the process.
+		if request.outputSnapshot && IMOutputSnapshotExpired(ctx) {
+			return nil, cause
+		}
 		if stopErr := m.StopIMSession(ctx, sessionID, sandboxID); stopErr != nil {
 			return nil, errors.Join(cause, fmt.Errorf("%w: %v", ErrIMStopUnconfirmed, stopErr))
 		}
@@ -417,6 +501,14 @@ func (m *SessionBoundManager) execIMRequest(
 	if err := types.CheckSharedSandboxCaller(runCtx); err != nil {
 		return nil, err
 	}
+	var job string
+	if request.SoftTimeout {
+		job = uuid.NewString()
+		env := map[string]string{}
+		maps.Copy(env, request.Env)
+		env["OCTO_EXEC_JOB_ID"] = job
+		request.Env = env
+	}
 	started := time.Now()
 	result, err := m.client.Exec(runCtx, handle, request)
 	if err != nil {
@@ -425,19 +517,48 @@ func (m *SessionBoundManager) execIMRequest(
 	if err := runCtx.Err(); err != nil {
 		return fail(err)
 	}
-	if result != nil && result.Killed {
+	if result != nil && result.Killed && !request.SoftTimeout {
 		return fail(errors.New("octo sandbox: command timed out or was killed"))
 	}
 	maxTotal := int64(IMMaxOutputBytes)
 	if outputLimit > maxTotal {
 		maxTotal = outputLimit
 	}
-	if result == nil || int64(len(result.Stdout))+int64(len(result.Stderr)) > maxTotal {
+	if result == nil || (result.Truncated && !request.TruncateOutput) || int64(len(result.Stdout))+int64(len(result.Stderr)) > maxTotal {
 		return fail(errors.New("octo sandbox: output exceeded limit or missing result"))
 	}
 	// Keep the container alive for later commands and artifact collection.
 	// The turn barrier stops it before the session lock is released.
-	return remoteExecuteResult(result, nil, time.Since(started)), nil
+	out := remoteExecuteResult(result, nil, time.Since(started))
+	if !request.SoftTimeout {
+		return out, nil
+	}
+	if result.Killed || result.Truncated {
+		strict := WithIMRequireRunning(runCtx)
+		if result.Killed {
+			check, checkErr := m.client.Exec(strict, handle, RemoteExecRequest{
+				Command: "/usr/local/bin/python3", Args: []string{"-I", "-B", "-c", imCheckJob, "OCTO_EXEC_JOB_ID=" + job},
+				User: request.User, WorkDir: SessionWorkspaceRoot, Timeout: 3 * time.Second, MaxOutputBytes: 1024,
+			})
+			if checkErr != nil || check == nil || check.ExitCode != 0 || check.Killed || check.Truncated {
+				return fail(errors.Join(errors.New("octo sandbox: command termination unconfirmed"), checkErr))
+			}
+			out.ExitCode = result.ExitCode
+			logger.Infof(ctx, "[IMSandbox] command terminated requested=%s effective=%s exit=%d", requested, request.Timeout, result.ExitCode)
+			out.Error = fmt.Sprintf("Command timed out or was terminated (limit %s). "+
+				"Container and /workspace remain intact. Check existing outputs before retrying.", request.Timeout)
+		}
+		if _, err := m.EnsureIMSession(strict, sessionID, false); err != nil {
+			return fail(err)
+		}
+	}
+	if err := runCtx.Err(); err != nil {
+		return fail(err)
+	}
+	if status, ok := ctx.Value(imCommandStatusKey{}).(*IMCommandStatus); ok {
+		*status = IMCommandStatus{EffectiveTimeout: request.Timeout, Truncated: result.Truncated, WorkspaceIntact: true}
+	}
+	return out, nil
 }
 
 // QuiesceIMSession stops a previously bound Octo container before a new turn.
@@ -649,17 +770,12 @@ func (m *SessionBoundManager) listIMSessionFiles(ctx context.Context, sessionID,
 		return nil, errors.New("octo sandbox: directory outside workspace")
 	}
 
-	command := "python3 -c " + ShellQuote(
-		imBoundedListProgram,
-	) + " " + ShellQuote(
-		SessionWorkspaceRoot,
-	) + " " + ShellQuote(
-		clean,
-	)
-	for _, name := range imListingExclusions(clean, projectOnly, LegacyIMProject(ctx)) {
-		command += " " + ShellQuote(name)
-	}
-	result, err := m.ExecIMShell(ctx, sessionID, expected, command, SessionWorkspaceRoot, IMMaxListingTime, nil)
+	args := []string{"-I", "-B", "-c", imBoundedListProgram, SessionWorkspaceRoot, clean}
+	args = append(args, imListingExclusions(clean, projectOnly, LegacyIMProject(ctx))...)
+	result, err := m.execIMRequest(ctx, sessionID, expected, RemoteExecRequest{
+		Command: "/usr/local/bin/python3", Args: args, WorkDir: SessionWorkspaceRoot, Timeout: IMMaxListingTime,
+		outputSnapshot: !projectOnly && clean == SessionOutputRoot && IsIMOutputSnapshot(ctx),
+	})
 	if err != nil {
 		return nil, err
 	}

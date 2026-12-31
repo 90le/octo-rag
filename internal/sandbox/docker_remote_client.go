@@ -849,7 +849,7 @@ func (c *DockerRemoteClient) Exec(
 		AttachStderr: true,
 	}
 	created, err := c.api.ExecCreate(execCtx, id, execOpts)
-	if err != nil && dockerContainerNotRunning(err) {
+	if err != nil && dockerContainerNotRunning(err) && !requiresIMRunning(ctx) {
 		if readyErr := c.ensureRunning(execCtx, id, "Exec"); readyErr != nil {
 			return nil, readyErr
 		}
@@ -867,7 +867,14 @@ func (c *DockerRemoteClient) Exec(
 	if input == nil && req.Stdin != "" {
 		input = strings.NewReader(req.Stdin)
 	}
-	stdout, stderr, err := c.streamExecInput(execCtx, created.ID, input, req.MaxOutputBytes, req.OnOutput)
+	var capture *imCommandCapture
+	if req.TruncateOutput {
+		capture = &imCommandCapture{}
+		// Raise only the raw stream budget of this command. Bootstrap,
+		// file helpers and the termination check keep their strict limits.
+		execCtx = context.WithValue(execCtx, imDockerOutputLimitKey{}, int64(imCommandDrainLimit))
+	}
+	stdout, stderr, err := c.streamExecInput(execCtx, created.ID, input, req.MaxOutputBytes, capture, req.OnOutput)
 	if err != nil {
 		return nil, err
 	}
@@ -876,11 +883,36 @@ func (c *DockerRemoteClient) Exec(
 		return nil, dockerError("Exec", err)
 	}
 
+	// Docker may close the pipes just before publishing the final exit
+	// status. Never treat an in-flight inspection as exit code zero.
+	if _, im := c.api.(*imLimitedDockerEngine); im && inspected.Running {
+		for range 10 {
+			select {
+			case <-execCtx.Done():
+				return nil, dockerError("Exec", execCtx.Err())
+			case <-time.After(25 * time.Millisecond):
+			}
+			inspected, err = c.api.ExecInspect(execCtx, created.ID, client.ExecInspectOptions{})
+			if err != nil {
+				return nil, dockerError("Exec", err)
+			}
+			if !inspected.Running {
+				break
+			}
+		}
+		if inspected.Running {
+			return nil, dockerError("Exec", errors.New("exec termination unconfirmed"))
+		}
+	}
+	if err := execCtx.Err(); err != nil {
+		return nil, dockerError("Exec", err)
+	}
 	result := &RemoteExecResult{
-		Stdout:   stdout,
-		Stderr:   stderr,
-		ExitCode: inspected.ExitCode,
-		Duration: time.Since(start),
+		Truncated: capture != nil && (capture.stdout.truncated || capture.stderr.truncated),
+		Stdout:    stdout,
+		Stderr:    stderr,
+		ExitCode:  inspected.ExitCode,
+		Duration:  time.Since(start),
 	}
 	if dockerExecWasKilled(inspected.ExitCode) {
 		result.Killed = true
@@ -915,11 +947,13 @@ func (c *DockerRemoteClient) streamExec(
 	maxOutputBytes int64,
 	output ...func(string, []byte),
 ) (string, string, error) {
-	return c.streamExecInput(ctx, execID, strings.NewReader(stdin), maxOutputBytes, output...)
+	return c.streamExecInput(ctx, execID, strings.NewReader(stdin), maxOutputBytes, nil, output...)
 }
 
+type imCommandCapture struct{ stdout, stderr imCommandWriter }
+
 func (c *DockerRemoteClient) streamExecInput(
-	ctx context.Context, execID string, stdin io.Reader, maxOutputBytes int64, output ...func(string, []byte),
+	ctx context.Context, execID string, stdin io.Reader, maxOutputBytes int64, capture *imCommandCapture, output ...func(string, []byte),
 ) (string, string, error) {
 	attached, err := c.api.ExecAttach(ctx, execID, client.ExecAttachOptions{})
 	if err != nil {
@@ -958,11 +992,13 @@ func (c *DockerRemoteClient) streamExecInput(
 	done := make(chan error, 1)
 	go func() {
 		var out, errOut io.Writer = &stdout, &stderr
-		if maxOutputBytes > 0 {
+		if capture != nil {
+			out, errOut = &capture.stdout, &capture.stderr
+		} else if maxOutputBytes > 0 {
 			out = &dockerBoundedWriter{writer: &stdout, limit: maxOutputBytes}
 			errOut = &dockerBoundedWriter{writer: &stderr, limit: maxOutputBytes}
 		}
-		if len(output) > 0 && output[0] != nil {
+		if capture == nil && len(output) > 0 && output[0] != nil {
 			out = io.MultiWriter(out, remoteOutputWriter{stream: "stdout", callback: output[0]})
 			errOut = io.MultiWriter(errOut, remoteOutputWriter{stream: "stderr", callback: output[0]})
 		}
@@ -974,6 +1010,9 @@ func (c *DockerRemoteClient) streamExecInput(
 	case copyErr := <-done:
 		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
 			return stdout.String(), stderr.String(), dockerError("Exec", copyErr)
+		}
+		if capture != nil {
+			return capture.stdout.String(), capture.stderr.String(), nil
 		}
 		return stdout.String(), stderr.String(), nil
 	case <-ctx.Done():
@@ -1020,11 +1059,19 @@ func dockerExecCommand(req RemoteExecRequest, timeout time.Duration) []string {
 	if seconds == "0" {
 		seconds = "1"
 	}
+	// The audited Debian runtime uses GNU timeout. Without --foreground
+	// -s KILL terminates the entire new process group, including children
+	// ignoring TERM even if their parent would exit immediately on TERM.
 	touch := "touch " + dockerActivityMarker + " 2>/dev/null || true; "
 	if req.Shell {
+		wrapper := "timeout"
+		if req.SoftTimeout {
+			// The command environment can override PATH.
+			wrapper = "/usr/bin/timeout"
+		}
 		return []string{
 			"/bin/sh", "-c",
-			touch + `exec timeout -s KILL ` + seconds + ` /bin/bash --noprofile --norc -c "$1"`,
+			touch + "exec " + wrapper + ` -s KILL ` + seconds + ` /bin/bash --noprofile --norc -c "$1"`,
 			"weknora-exec", req.Command,
 		}
 	}

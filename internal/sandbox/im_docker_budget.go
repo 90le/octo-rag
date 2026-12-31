@@ -5,13 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"unicode/utf8"
 
 	"github.com/moby/moby/client"
 )
 
 // WithIMDockerOutputLimit raises the IM-only raw Docker stream ceiling for an
 // explicitly bounded file read. The provider must still enforce its own
-// decoded output limit. Ordinary tool and helper execs use IMMaxOutputBytes.
+// decoded output limit. Strict helpers default to IMMaxOutputBytes.
 func WithIMDockerOutputLimit(ctx context.Context, limit int64) (context.Context, error) {
 	if limit <= 0 || limit > 50<<20 {
 		return nil, errors.New("octo sandbox: invalid Docker stream limit")
@@ -20,6 +21,64 @@ func WithIMDockerOutputLimit(ctx context.Context, limit int64) (context.Context,
 }
 
 type imDockerOutputLimitKey struct{}
+
+const (
+	imCommandDrainLimit = 16 << 20
+	imTruncationMarker  = "\n[output truncated]\n"
+)
+
+// Keep the first half and a circular tail. Even one-byte writes after
+// overflow cost constant time. Include the marker within the capture limit.
+type imCommandWriter struct {
+	head, tail []byte
+	next       int
+	truncated  bool
+}
+
+func (w *imCommandWriter) Write(data []byte) (int, error) {
+	const half = IMMaxOutputBytes / 4
+	n := len(data)
+	if len(w.head) < half {
+		take := min(half-len(w.head), len(data))
+		w.head = append(w.head, data[:take]...)
+		data = data[take:]
+	}
+	if len(w.tail) < half {
+		take := min(half-len(w.tail), len(data))
+		w.tail = append(w.tail, data[:take]...)
+		data = data[take:]
+	}
+	if len(data) > 0 {
+		w.truncated = true
+		if len(data) >= half {
+			data = data[len(data)-half:]
+		}
+		k := copy(w.tail[w.next:], data)
+		copy(w.tail, data[k:])
+		w.next = (w.next + len(data)) % half
+	}
+	return n, nil
+}
+
+func (w *imCommandWriter) String() string {
+	if !w.truncated {
+		return string(w.head) + string(w.tail)
+	}
+	// A partial rune at the cut would make the shell tool classify
+	// the entire stream as binary. Only trim bytes adjacent to the cut.
+	head := w.head[:len(w.head)-len(imTruncationMarker)]
+	tail := string(w.tail[w.next:]) + string(w.tail[:w.next])
+	for i := 1; i < utf8.UTFMax; i++ {
+		if !utf8.FullRune(head[len(head)-i:]) {
+			head = head[:len(head)-i]
+			break
+		}
+	}
+	for i := 1; i < utf8.UTFMax && !utf8.RuneStart(tail[0]); i++ {
+		tail = tail[1:]
+	}
+	return string(head) + imTruncationMarker + tail
+}
 
 type imLimitedDockerEngine struct{ dockerEngineAPI }
 

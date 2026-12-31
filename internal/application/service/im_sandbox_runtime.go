@@ -572,6 +572,7 @@ func (m *imGuardedSandbox) guardKind(
 	var done func()
 	// Probes require the same authorization as general tools.
 	probe := kind == imGuardProbe
+	snapshot := probe && sandbox.IsIMOutputSnapshot(ctx)
 	if probe {
 		kind = imGuardGeneral
 	}
@@ -582,7 +583,7 @@ func (m *imGuardedSandbox) guardKind(
 		}
 		// Admission errors affect only this call. Publish a failed container
 		// attempt before releasing the barrier so Finish cannot commit it as text.
-		if containerAttempt {
+		if containerAttempt && (!snapshot || !sandbox.IMOutputSnapshotExpired(ctx)) {
 			if d := sessionFiles(ctx); d != nil {
 				d.markFailed()
 			}
@@ -663,6 +664,11 @@ func (m *imGuardedSandbox) guardKind(
 			boundProjectID, projectBound = grant.TurnBarrier.ProjectSandboxID()
 		}
 	}
+	// Optional metadata reads must never consume the project's one-shot
+	// start, perform hydration, or create a fresh workspace.
+	if snapshot && projectActive && !projectBound {
+		return nil, "", nil, sandbox.ErrIMSandboxNotFound
+	}
 	if err = m.revalidate(ctx, sessionID); err != nil {
 		return nil, "", nil, err
 	}
@@ -670,7 +676,10 @@ func (m *imGuardedSandbox) guardKind(
 		return nil, "", nil, err
 	}
 	lookupCtx := ctx
-	create := true
+	create := !snapshot
+	if snapshot {
+		lookupCtx = sandbox.WithIMRequireRunning(ctx)
+	}
 	switch {
 	case kind == imGuardProjectRead:
 		create = false
@@ -712,7 +721,7 @@ func (m *imGuardedSandbox) guardKind(
 		return nil, "", nil, types.ErrIMSandboxProjectBinding
 	}
 	safeBase := ctx
-	if kind != imGuardGeneral || projectActive {
+	if kind != imGuardGeneral || projectActive || snapshot {
 		safeBase = sandbox.WithIMRequireRunning(ctx)
 	}
 	if overlay != nil && overlay.legacy {
@@ -776,6 +785,9 @@ func (m *imGuardedSandbox) guardKind(
 		}
 	}
 	if err = m.revalidate(ctx, sessionID); err != nil {
+		if snapshot && sandbox.IMOutputSnapshotExpired(ctx) && errors.Is(err, context.DeadlineExceeded) {
+			return nil, "", nil, err
+		}
 		return nil, "", nil, m.stopAfterRevocation(safe, sessionID, sandboxID, err)
 	}
 	success = true
@@ -829,6 +841,9 @@ func (m *imGuardedSandbox) withAuthorizationWatch(
 			imRevalidationMaxTimeouts, cancel, func(checkCtx context.Context) error {
 				return m.revalidate(checkCtx, sid)
 			})
+		if errors.Is(err, context.DeadlineExceeded) && sandbox.IMOutputSnapshotExpired(ctx) {
+			err = nil
+		}
 		if err != nil {
 			err = m.stopAfterRevocation(ctx, sid, id, err)
 			err = fmt.Errorf("octo sandbox: authorization changed or could not be checked: %w", err)
@@ -850,7 +865,8 @@ func (m *imGuardedSandbox) withAuthorizationWatch(
 		}
 		return checkErr
 	}
-	if err != nil && stopOnCancel && ctx.Err() != nil {
+	if stopOnCancel && ctx.Err() != nil {
+		err = errors.Join(err, ctx.Err())
 		if stopErr := m.backend.StopIMSession(ctx, sid, id); stopErr != nil {
 			err = errors.Join(err, sandbox.ErrIMStopUnconfirmed)
 		}

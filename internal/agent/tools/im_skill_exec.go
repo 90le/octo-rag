@@ -45,6 +45,7 @@ func (*imSkillExecTool) Description() string {
 func (*imSkillExecTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"skill_name":{"type":"string"},` +
 		`"script":{"type":"string","description":"Relative path to a listed .py, .sh, .js, .mjs or .cjs script"},` +
+		`"timeout_sec":{"type":"integer","description":"Configured default if omitted, maximum 600 seconds."},` +
 		`"args":{"type":"array","items":{"type":"string"}}},"required":["skill_name","script"]}`)
 }
 
@@ -53,9 +54,10 @@ func (t *imSkillExecTool) Execute(ctx context.Context, args json.RawMessage) (*t
 		return &types.ToolResult{Success: false, Error: err.Error()}, nil
 	}
 	var input struct {
-		SkillName string   `json:"skill_name"`
-		Script    string   `json:"script"`
-		Args      []string `json:"args"`
+		SkillName  string   `json:"skill_name"`
+		Script     string   `json:"script"`
+		Args       []string `json:"args"`
+		TimeoutSec int      `json:"timeout_sec"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return fail(err)
@@ -114,8 +116,10 @@ func (t *imSkillExecTool) Execute(ctx context.Context, args json.RawMessage) (*t
 	if err != nil {
 		return fail(err)
 	}
+	timeout := time.Duration(min(max(input.TimeoutSec, 0), int(sandbox.IMMaxCommandTime/time.Second))) * time.Second
+	ctx, status := sandbox.WithIMCommandStatus(ctx)
 	result, err := t.executor.ExecApprovedSkill(
-		ctx, sid, command, sandbox.SessionWorkspaceRoot, sandbox.IMMaxCommandTime, env,
+		ctx, sid, command, sandbox.SessionWorkspaceRoot, timeout, env,
 	)
 	if err != nil {
 		return fail(err)
@@ -127,8 +131,14 @@ func (t *imSkillExecTool) Execute(ctx context.Context, args json.RawMessage) (*t
 	if result.Stderr != "" {
 		output += "\n" + result.Stderr
 	}
+	data := map[string]interface{}{"exit_code": result.ExitCode, "skill_name": input.SkillName, "truncated": status.Truncated}
+	addIMCommandStatus(data, status, result, timeout)
+	data["requested_timeout_sec"] = input.TimeoutSec
+	if status.WorkspaceIntact && (result.Killed || status.Truncated) {
+		output = "Container and /workspace remain intact. Check existing files before retrying.\n" + output
+	}
 	return &types.ToolResult{
 		Success: result.IsSuccess(), Output: output, Error: result.Error,
-		Data: map[string]interface{}{"exit_code": result.ExitCode, "skill_name": input.SkillName},
+		Data: data,
 	}, nil
 }
