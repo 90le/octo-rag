@@ -123,38 +123,17 @@ func VerifyWorkspaceSource(ctx context.Context, tx *gorm.DB, scope WorkspaceScop
 		}
 	}
 	switch ref.Kind {
-	case types.WorkspaceSourceDocument:
-		document, ok := currentWorkspaceKnowledge(tx, scope, ref)
-		if ctx.Err() != nil {
-			return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
-		}
-		if !ok || types.KnowledgeDistributionFingerprint(document) != ref.Version ||
-			types.KnowledgeFingerprint(document) != ref.Digest {
-			logger.Warnf(ctx, "[IMProjectSource] source ref rejected stage=document kb=%s doc=%s current=%t",
-				ref.KnowledgeBaseID, ref.KnowledgeID, ok)
-			return errWorkspaceProvenance()
-		}
-	case types.WorkspaceSourceChunk:
-		document, ok := currentWorkspaceKnowledge(tx, scope, ref)
+	case types.WorkspaceSourceDocument, types.WorkspaceSourceChunk:
+		document, ok := currentWorkspaceKnowledge(tx.WithContext(ctx), scope, ref)
 		if ctx.Err() != nil {
 			return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
 		}
 		if !ok {
-			logger.Warnf(ctx, "[IMProjectSource] source ref rejected stage=chunk_doc kb=%s doc=%s",
-				ref.KnowledgeBaseID, ref.KnowledgeID)
 			return errWorkspaceProvenance()
 		}
-		var chunk types.Chunk
-		if err := tx.Where("id = ? AND tenant_id = ? AND knowledge_id = ? AND knowledge_base_id = ?",
-			ref.ChunkID, scope.TenantID, document.ID, ref.KnowledgeBaseID).Take(&chunk).Error; err != nil ||
-			chunk.DeletedAt.Valid || !chunk.IsEnabled || (chunk.IndexStatus != "" && chunk.IndexStatus != "ready") ||
-			chunk.Content == "" {
-			if ctx.Err() != nil {
-				return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
-			}
-			logger.Warnf(ctx, "[IMProjectSource] source ref rejected stage=chunk kb=%s doc=%s chunk=%s",
-				ref.KnowledgeBaseID, document.ID, ref.ChunkID)
-			return errWorkspaceProvenance()
+		if ref.Kind == types.WorkspaceSourceChunk {
+			_, err := workspaceCitationChunk(ctx, tx, document, ref.ChunkID)
+			return err
 		}
 	case types.WorkspaceSourceWiki:
 		_, err := currentWorkspaceWiki(ctx, tx, scope, ref)
@@ -192,7 +171,23 @@ func currentWorkspaceWiki(ctx context.Context, tx *gorm.DB, scope WorkspaceScope
 			kb, slug, ref.SourceDocs != "")
 		return nil, errWorkspaceProvenance()
 	}
-	if !types.WikiEvidenceCurrent(ctx, tx, scope.TenantID, &page, ref.SourceDocs, ref.WikiVersion, ref.Digest) {
+	// Legacy manifests did not record contributors. Only an exact, fresh
+	// page can establish their original identities after a file replacement.
+	if ref.SourceDocs == "" {
+		if !types.WikiEvidenceCurrent(ctx, tx, scope.TenantID, &page, "", ref.WikiVersion, ref.Digest) {
+			if ctx.Err() != nil {
+				return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+			}
+			return nil, errWorkspaceProvenance()
+		}
+		return &page, nil
+	}
+	// Reuse the channel verifier for both the original and current
+	// contributors, without applying the retrieval freshness cutoff.
+	raw, err := json.Marshal(imProjectQualityTurn{Sources: []imProjectQualitySource{{
+		Library: kb, WikiSlug: slug, SourceDocs: ref.SourceDocs, Version: ref.WikiVersion, Digest: ref.Digest,
+	}}})
+	if err != nil || verifyIMProjectSourceEvidence(ctx, tx, scope.TenantID, "", nil, string(raw)) != nil {
 		if ctx.Err() != nil {
 			return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
 		}
@@ -201,4 +196,57 @@ func currentWorkspaceWiki(ctx context.Context, tx *gorm.DB, scope WorkspaceScope
 		return nil, errWorkspaceProvenance()
 	}
 	return &page, nil
+}
+
+// A reparse disables and soft-deletes the previous generation. If cleanup
+// already removed the row, a foreign chunk ID must still fail closed.
+func retiredWorkspaceChunk(db *gorm.DB, doc *types.Knowledge, id string, chunk *types.Chunk) bool {
+	if doc.ActiveParseGeneration <= 0 || doc.Type == types.KnowledgeTypeFAQ {
+		return false
+	}
+	if chunk != nil {
+		return chunk.DeletedAt.Valid && !chunk.IsEnabled && chunk.ParseGeneration < doc.ActiveParseGeneration
+	}
+	var existing int64
+	return db.Unscoped().Model(&types.Chunk{}).Where("id = ?", id).Count(&existing).Error == nil && existing == 0
+}
+
+// workspaceCitationChunk resolves a citation against its verified parent.
+// A nil chunk with no error denotes a purged row from a reparsed document.
+func workspaceCitationChunk(ctx context.Context, tx *gorm.DB, doc *types.Knowledge, id string) (*types.Chunk, error) {
+	var chunk types.Chunk
+	db := tx.WithContext(ctx)
+	err := db.Unscoped().Where("tenant_id = ? AND id = ?", doc.TenantID, id).Take(&chunk).Error
+	if ctx.Err() != nil {
+		return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) && retiredWorkspaceChunk(db, doc, id, nil) {
+		return nil, nil
+	}
+	if err != nil || chunk.TenantID != doc.TenantID || chunk.KnowledgeBaseID != doc.KnowledgeBaseID || chunk.KnowledgeID != doc.ID {
+		return nil, errWorkspaceProvenance()
+	}
+	if chunk.DeletedAt.Valid {
+		if !retiredWorkspaceChunk(db, doc, id, &chunk) {
+			return nil, errWorkspaceProvenance()
+		}
+	} else if chunk.ParseGeneration != doc.ActiveParseGeneration || !chunk.IsEnabled ||
+		chunk.Content == "" || chunk.IndexStatus != "" && chunk.IndexStatus != "ready" {
+		return nil, errWorkspaceProvenance()
+	}
+	return &chunk, nil
+}
+
+func workspaceDocumentRef(doc *types.Knowledge) types.WorkspaceSourceRef {
+	return types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceDocument, TenantID: doc.TenantID, KnowledgeBaseID: doc.KnowledgeBaseID, KnowledgeID: doc.ID,
+		Version: types.KnowledgeDistributionFingerprint(doc), Digest: types.KnowledgeFingerprint(doc),
+	}
+}
+
+func workspaceChunkRef(chunk *types.Chunk) types.WorkspaceSourceRef {
+	return types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceChunk, TenantID: chunk.TenantID, KnowledgeBaseID: chunk.KnowledgeBaseID, KnowledgeID: chunk.KnowledgeID,
+		ChunkID: chunk.ID, ContentRevision: chunk.ContentRevision, Digest: workspaceDigest([]byte(chunk.Content)),
+	}
 }

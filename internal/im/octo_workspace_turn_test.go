@@ -14,6 +14,7 @@ import (
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -900,8 +901,10 @@ func TestIMProjectFailureAbortsAndPreservesOldRevision(t *testing.T) {
 	ctx := WithIMProjectTurnRequest(projectMainContext())
 	turn, err := runtime.Begin(ctx, appservice.IMProjectTurnStart{})
 	require.NoError(t, err)
-	_, _, err = service.finishIMProjectTurn(ctx, turn, nil, "answer")
-	require.ErrorContains(t, err, "frozen project missing")
+	_, answer, err := service.finishIMProjectTurn(ctx, turn, nil, "answer")
+	require.NoError(t, err)
+	require.Contains(t, answer, "answer")
+	require.Contains(t, answer, "项目保存未确认")
 	require.True(t, session.aborted)
 	require.False(t, session.finished)
 	require.Contains(t, log.snapshot(), "project-abort")
@@ -1008,8 +1011,12 @@ func TestIMProjectCommitFailureHasNoVisibleArtifacts(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	session := &fakeProjectTurnSession{log: log, finishErr: errors.New("project commit failed")}
-	_, _, err = f.service.finishIMProjectTurn(ctx, session, msg, "done")
-	require.ErrorContains(t, err, "project commit failed")
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	require.NoError(t, err)
+	answer = f.service.finalizeIMArtifacts(ctx, msg, answer, true)
+	require.Contains(t, answer, "done")
+	require.Contains(t, answer, "项目保存未确认")
+	require.NotContains(t, answer, "project commit failed")
 	require.Zero(t, collector.persistText)
 	require.Zero(t, collector.persistBinary)
 	var rows []types.MessageArtifactRecord
@@ -1065,6 +1072,8 @@ func TestIMProjectCommittedOutputFailureDoesNotFailSavedProject(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, result.Success, result.Error)
 			collector.persistErr = errors.New("artifact registry unavailable")
+			runtime := &fakeProjectTurnRuntime{log: log}
+			f.service.projectTurns = runtime
 			session := &fakeProjectTurnSession{
 				log: log, finishReceipt: &appservice.WorkspaceManifest{RevisionID: "revision-saved"},
 				finishChanged: true,
@@ -1076,6 +1085,8 @@ func TestIMProjectCommittedOutputFailureDoesNotFailSavedProject(t *testing.T) {
 			ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
 			require.NoError(t, err, "a saved project must not be reported as a failed turn")
 			require.False(t, session.aborted, "a saved revision must never be aborted")
+			require.Equal(t, "revision-saved", runtime.verifyRevision)
+			require.Contains(t, answer, "done")
 			require.Contains(t, answer, "项目已保存")
 			require.Contains(t, answer, "成品登记未确认")
 			require.Contains(t, answer, "未发送附件")
@@ -1102,6 +1113,7 @@ func TestIMProjectSandboxPersistenceFailureLeavesNoPointerOrRows(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Success, result.Error)
 	collector.persistSandboxErr = errors.New("sandbox artifact registry failed")
+	f.service.projectTurns = &fakeProjectTurnRuntime{log: log}
 	ctx, answer, err := f.service.finishIMProjectTurn(
 		ctx, &fakeProjectTurnSession{log: log}, msg, "done",
 	)
@@ -1326,8 +1338,11 @@ func TestIMProjectBindFailureBlocksAllAutoDelivery(t *testing.T) {
 		bindErr: errors.New("delivery association unavailable"),
 	}
 
-	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "结论保留。文件已发送。[下载](sandbox:report.pdf)")
 	require.NoError(t, err)
+	require.Contains(t, answer, "结论保留")
+	require.NotContains(t, answer, "sandbox:")
+	require.NotContains(t, answer, "已发送")
 	require.Contains(t, answer, "项目已保存")
 	require.Contains(t, answer, "未发送附件")
 	require.Equal(t, 1, session.bindCalls)
@@ -1385,8 +1400,11 @@ func TestIMProjectUnknownReceiptStopsAndNeverReplays(t *testing.T) {
 		log: log, finishReceipt: projectReportManifest(t, msg.ID), finishChanged: true,
 	}
 
-	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "done")
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "分析结果。[下载](sandbox:draft.txt) [下载](sandbox:report.pdf) sandbox:report.pdf")
 	require.NoError(t, err)
+	require.NotContains(t, answer, "sandbox:")
+	require.Contains(t, answer, "分析结果")
+	require.Contains(t, answer, "其余 1 份附件")
 	require.Contains(t, answer, "发送状态未知")
 	require.Equal(t, 1, f.transport.attempts, "an unknown receipt must stop the remaining batch")
 	require.Empty(t, f.transport.sent)
@@ -1668,4 +1686,261 @@ func TestFinishIMProjectTurnIncompleteResumeProof(t *testing.T) {
 		require.False(t, session.finished)
 		require.Empty(t, f.transport.sent)
 	})
+}
+
+func TestOctoWorkspaceTurnSaveAndRevocation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+		notice  string
+	}{
+		{"capacity", sandbox.ErrIMProjectCapacity, "容量"},
+		{"conflict", appservice.ErrWorkspaceConflict, "冲突"},
+		{"scope", ErrScopeDenied, ""},
+		{"sandbox", types.ErrIMSandboxDenied, ""},
+		{"source", errors.Join(appservice.ErrWorkspaceUnavailable, appservice.ErrWorkspaceSourceProvenance), ""},
+		{"completion", event.ErrCompletionEvidence, ""},
+		{"stop", context.Canceled, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResendFixture(t)
+			ctx, _, msg, collector, log := projectDeliveryContext(t, f)
+			session := &fakeProjectTurnSession{log: log, finishErr: tc.failure}
+			ctx, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "已完成分析。")
+			if tc.notice != "" {
+				require.NoError(t, err)
+				require.Contains(t, answer, "已完成分析。")
+				require.Contains(t, answer, tc.notice)
+				require.Contains(t, answer, "未发送附件")
+				require.True(t, imTurnStateFromContext(ctx).projectDeliveryBlocked)
+			} else {
+				require.ErrorIs(t, err, tc.failure)
+			}
+			require.True(t, session.aborted)
+			require.Zero(t, collector.persistBinary)
+			require.Zero(t, f.transport.attempts)
+		})
+	}
+}
+
+func TestOctoWorkspaceTurnMirrorConflictAndPartialDelivery(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, req, msg, collector, log := projectDeliveryContext(t, f)
+	second := makeTestArtifact("other.pdf", []byte("second"))
+	collector.stage = append(collector.stage, appservice.StagedIMArtifact{FileName: second.FileName, FileSize: second.FileSize, SourcePath: "/workspace/output/other.pdf", ContentHash: second.ContentHash, Data: []byte("second")})
+	f.files.files["other.pdf"] = []byte("second")
+	delete(f.files.files, "report.pdf")
+	turn := newContinuityTurn(log, msg.ID, "rev")
+	turn.fail = true
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "分析结论保留")
+	require.NoError(t, err)
+	require.Contains(t, answer, "分析结论保留")
+	require.Contains(t, answer, "项目副本")
+	require.Contains(t, answer, "发送失败：report.pdf")
+	require.Contains(t, answer, "已发送文件：other.pdf")
+	require.Equal(t, 1, f.transport.attempts)
+	item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, "rev", item.ProjectRevision)
+	require.Equal(t, []string{"failed", "sent"}, item.States)
+}
+
+func TestOctoWorkspaceTurnDeniedAtRegistrationOrSend(t *testing.T) {
+	for _, stage := range []string{"evidence", "registration", "verification", "send"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newResendFixture(t)
+			ctx, _, msg, collector, log := projectDeliveryContext(t, f)
+			session := &fakeProjectTurnSession{log: log}
+			switch stage {
+			case "evidence":
+				ctx = event.WithCompletionEvidence(ctx)
+				event.DenyCompletionEvidence(ctx)
+			case "registration":
+				collector.persistSandboxErr = types.ErrIMSandboxDenied
+			case "verification":
+				session.verifyErr = appservice.ErrWorkspaceSourceProvenance
+			case "send":
+				f.transport.sendErr = ErrScopeDenied
+			}
+			_, _, err := f.service.finishIMProjectTurn(ctx, session, msg, "private")
+			require.Error(t, err)
+			require.Empty(t, f.transport.sent)
+			if stage != "send" {
+				require.Zero(t, f.transport.attempts)
+			}
+			if stage == "evidence" {
+				require.False(t, session.finished)
+			}
+		})
+	}
+}
+
+// TestOctoWorkspaceTurnCopyDenialClosesRun covers both an explicit denial
+// and an opaque authorization failure inside the registration transaction.
+func TestOctoWorkspaceTurnCopyDenialClosesRun(t *testing.T) {
+	for _, denial := range []error{ErrScopeDenied, appservice.ErrWorkspaceUnavailable} {
+		t.Run(denial.Error(), func(t *testing.T) {
+			ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
+			ctx = event.WithCompletionEvidence(ctx)
+			result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"revision-1"}`))
+			require.NoError(t, err)
+			require.True(t, result.Success)
+			turn.bindErr = denial
+			msg.Content = "private"
+			out, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, msg.Content)
+			require.NoError(t, err)
+			require.Contains(t, answer, "成品登记未确认")
+			require.NotContains(t, answer, "private")
+			require.NotContains(t, msg.Content, "private")
+			require.ErrorIs(t, event.CheckCompletionEvidence(ctx), event.ErrCompletionEvidence)
+			require.ErrorIs(t, event.CheckCompletionEvidence(out), event.ErrCompletionEvidence)
+			require.Equal(t, 1, turn.bindCalls)
+			require.Empty(t, msg.Artifacts)
+			require.Zero(t, f.transport.attempts)
+			b := imTurnStateFromContext(out).outputBinding
+			_, err = b.findOutput(out, b.msg.MessageID)
+			require.Error(t, err, "failed registration cannot expose a saved batch")
+		})
+	}
+}
+
+func TestOctoWorkspaceTurnSaveFailureRechecksInheritedSources(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, _, msg, _, log := projectDeliveryContext(t, f)
+	session := &fakeProjectTurnSession{log: log, headRevision: "prior", finishErr: appservice.ErrWorkspaceUnavailable}
+	runtime := &fakeProjectTurnRuntime{log: log, verifyErr: appservice.ErrWorkspaceUnavailable}
+	f.service.projectTurns = runtime
+	_, answer, err := f.service.finishIMProjectTurn(ctx, session, msg, "private")
+	require.ErrorIs(t, err, ErrScopeDenied)
+	require.Empty(t, answer)
+	require.Equal(t, "prior", runtime.verifyRevision)
+	require.Empty(t, f.transport.sent)
+}
+
+// TestOctoWorkspaceTurnUnavailableBind checks direct and mirrored revision
+// members. Both start with an unresolved receipt and must never become saved.
+func TestOctoWorkspaceTurnUnavailableBind(t *testing.T) {
+	for _, kind := range []string{"direct", "mirror"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newResendFixture(t)
+			ctx, req, msg, _, log := projectDeliveryContext(t, f)
+			session := &fakeProjectTurnSession{log: log, finishReceipt: projectReportManifest(t, msg.ID), finishChanged: true}
+			var turn appservice.IMProjectTurnSession = session
+			if kind == "mirror" {
+				mirror := newContinuityTurn(log, msg.ID, "revision-1")
+				session = mirror.fakeProjectTurnSession
+				turn = mirror
+			}
+			session.bindErr = errors.Join(errors.New("bind failed"), appservice.ErrWorkspaceUnavailable)
+			ctx, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "private")
+			require.ErrorIs(t, err, appservice.ErrWorkspaceUnavailable)
+			require.Empty(t, answer)
+			require.Equal(t, 1, session.bindCalls)
+			require.Zero(t, f.transport.attempts)
+			item, err := req.octoBinding.findOutput(ctx, req.msg.MessageID)
+			require.NoError(t, err)
+			require.Equal(t, []string{"unknown"}, item.States)
+			require.True(t, item.Staged)
+			require.False(t, item.savedBatch())
+		})
+	}
+}
+
+// TestOctoWorkspaceTurnRegistrationRechecksText rejects an opaque permit
+// failure and detects revocations masked by an otherwise ordinary write error.
+func TestOctoWorkspaceTurnRegistrationRechecksText(t *testing.T) {
+	for _, reason := range []string{"unavailable", "revision", "source", "grant"} {
+		t.Run(reason, func(t *testing.T) {
+			f := newResendFixture(t)
+			ctx, req, msg, collector, log := projectDeliveryContext(t, f)
+			runtime := &fakeProjectTurnRuntime{log: log}
+			f.service.projectTurns = runtime
+			collector.persistSandboxErr = errors.New("storage temporarily unavailable")
+			switch reason {
+			case "unavailable":
+				collector.persistSandboxErr = appservice.ErrWorkspaceUnavailable
+			case "revision":
+				runtime.verifyErr = appservice.ErrWorkspaceUnavailable
+			case "source":
+				ctx, _ = withIMSourceProof(ctx, func(context.Context, types.References, string) error {
+					if collector.persistBinary > 0 {
+						return ErrScopeDenied
+					}
+					return nil
+				})
+			case "grant":
+				grant, ok := types.IMSandboxGrantFromContext(ctx)
+				require.True(t, ok)
+				grant.Revalidate = func(context.Context) error {
+					if collector.persistBinary > 0 {
+						return types.ErrIMSandboxDenied
+					}
+					return nil
+				}
+				ctx = types.WithIMSandboxGrant(ctx, grant)
+			}
+			ctx, answer, err := f.service.finishIMProjectTurn(ctx, &fakeProjectTurnSession{log: log}, msg, "private")
+			require.Equal(t, 1, collector.persistBinary)
+			require.ErrorIs(t, err, ErrScopeDenied)
+			require.Empty(t, answer)
+			require.Zero(t, f.transport.attempts)
+			_, err = req.octoBinding.findOutput(ctx, req.msg.MessageID)
+			require.Error(t, err)
+		})
+	}
+}
+
+// TestOctoWorkspaceTurnRegistrationRechecksSelection revokes an explicit
+// workspace selection while its registration is failing.
+func TestOctoWorkspaceTurnRegistrationRechecksSelection(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, _, msg, collector, log := projectDeliveryContext(t, f)
+	collector.stage = nil
+	f.service.projectTurns = &fakeProjectTurnRuntime{log: log}
+	turn := &batchDeliveryFixture{newContinuityTurn(log, msg.ID, "revision"), map[string]int{}, "selected.md"}
+	turn.bindErr = errors.New("registration interrupted")
+	st := imTurnStateFromContext(ctx)
+	require.NoError(t, st.projectOutputStage.addWorkspace(false, st.artifactTurn.snapshot, "selected.md", "", []byte("file")))
+	ctx, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "private")
+	require.NoError(t, err)
+	require.Equal(t, 1, turn.bindCalls)
+	require.Equal(t, 2, turn.checks["selected.md"])
+	require.NotContains(t, answer, "private")
+	require.ErrorIs(t, event.CheckCompletionEvidence(ctx), event.ErrCompletionEvidence)
+	require.Zero(t, f.transport.attempts)
+}
+
+type matchingBaseMirror struct {
+	*continuityTurn
+	hash string
+}
+
+// HasBaseFile compares against a file that already existed before the turn.
+func (m matchingBaseMirror) HasBaseFile(name, hash string) bool {
+	return name == "report.pdf" && hash == m.hash
+}
+
+// TestOctoWorkspaceTurnUnchangedMirror trusts only an exact base match.
+func TestOctoWorkspaceTurnUnchangedMirror(t *testing.T) {
+	for _, matches := range []bool{true, false} {
+		f := newResendFixture(t)
+		ctx, _, msg, collector, log := projectDeliveryContext(t, f)
+		turn := matchingBaseMirror{newContinuityTurn(log, msg.ID, "revision"), "different"}
+		if matches {
+			turn.hash = collector.stage[0].ContentHash
+		}
+		turn.noChange = true
+		turn.headRevision = "base"
+		turn.proof = appservice.IMProjectOutputProof{ProjectSourceDigest: goalDigest([]byte("proof"))}
+		f.service.projectTurns = &fakeProjectTurnRuntime{log: log}
+		_, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+		require.NoError(t, err)
+		require.Equal(t, "report", turn.saved["report.pdf"])
+		require.Len(t, f.transport.sent, 1)
+		if matches {
+			require.NotContains(t, answer, "项目副本未确认保存")
+		} else {
+			require.Contains(t, answer, "1 份成品的项目副本未确认保存")
+		}
+	}
 }

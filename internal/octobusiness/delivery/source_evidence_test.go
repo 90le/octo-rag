@@ -112,7 +112,6 @@ func TestVerifyIMSourceEvidenceLiveCitations(t *testing.T) {
 		verify         func(bool)
 	}{
 		{&chunk, "is_enabled", false, true, chunks},
-		{&chunk, "deleted_at", gorm.Expr("CURRENT_TIMESTAMP"), nil, chunks},
 		{&chunk, "index_status", "pending", "ready", chunks},
 		{&chunk, "content", "", "updated", chunks},
 		{&page, "status", types.WikiPageStatusDraft, types.WikiPageStatusPublished, wiki},
@@ -123,6 +122,12 @@ func TestVerifyIMSourceEvidenceLiveCitations(t *testing.T) {
 		require.NoError(t, db.Unscoped().Model(tc.model).UpdateColumn(tc.column, tc.restore).Error)
 		tc.verify(true)
 	}
+	require.NoError(t, db.Model(&chunk).UpdateColumns(map[string]any{"is_enabled": false, "deleted_at": gorm.Expr("CURRENT_TIMESTAMP")}).Error)
+	require.NoError(t, db.Exec("UPDATE knowledges SET active_parse_generation=1").Error)
+	chunks(true)
+	check.AllowedKnowledgeBases["kb"] = false
+	chunks(false)
+	check.AllowedKnowledgeBases["kb"] = true
 	draft, err := types.NewManualKnowledgeMetadata("guide", types.ManualKnowledgeStatusDraft, 2).ToJSON()
 	require.NoError(t, err)
 	for _, change := range []map[string]any{{"enable_status": "disabled"}, {"deleted_at": gorm.Expr("CURRENT_TIMESTAMP")}, {"metadata": draft}} {
@@ -156,6 +161,10 @@ func TestVerifyIMSourceEvidenceLiveOriginal(t *testing.T) {
 	}
 	require.NoError(t, check(digest))
 	require.ErrorIs(t, check(strings.Repeat("0", 64)), shared.ErrSourceEvidenceDenied)
+	updated, err := types.NewManualKnowledgeMetadata("new guide", types.ManualKnowledgeStatusPublish, 2).ToJSON()
+	require.NoError(t, err)
+	require.NoError(t, db.Exec("UPDATE knowledges SET octo_content_revision=2,metadata=?", updated).Error)
+	require.NoError(t, check(digest))
 	require.NoError(t, db.Exec(`UPDATE knowledges SET metadata='{"status":"draft","content":"guide","version":1}'`).Error)
 	require.ErrorIs(t, check(digest), shared.ErrSourceEvidenceDenied)
 	require.NoError(t, db.Exec("UPDATE knowledges SET metadata=?,deleted_at=CURRENT_TIMESTAMP", doc.Metadata).Error)
@@ -217,4 +226,85 @@ func TestVerifyIMSourceEvidenceAllowsSummaryChunksWithoutOpenOriginals(t *testin
 	// Under open-originals text projection, non-text/FAQ chunks stay rejected.
 	check.OpenOriginals = "policy"
 	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, db, check), shared.ErrSourceEvidenceDenied)
+}
+
+// TestVerifyIMSourceEvidenceIncompleteAudit covers the default optional-source call.
+func TestVerifyIMSourceEvidenceIncompleteAudit(t *testing.T) {
+	db := evidenceDB(t)
+	check := shared.SourceEvidenceCheck{TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}}
+	for _, raw := range []string{
+		`{"truncated":true}`, `{"status":"failed"}`, "{", "null",
+		strings.Repeat(" ", shared.QualityTurnMaxBytes) + "{}",
+		evidenceJSON(t, make([]shared.QualitySource, shared.QualityTurnMaxSources+1)...),
+	} {
+		check.QualityJSON = raw
+		require.ErrorIs(t, VerifyIMSourceEvidence(t.Context(), db, check), shared.ErrSourceEvidenceDenied)
+	}
+	check.QualityJSON = `{"status":"answered"}`
+	require.NoError(t, VerifyIMSourceEvidence(t.Context(), db, check))
+	check.RequireSources = true
+	require.ErrorIs(t, VerifyIMSourceEvidence(t.Context(), db, check), shared.ErrSourceEvidenceDenied)
+}
+
+// TestVerifyIMSourceEvidenceGeneration distinguishes manual removals from a
+// generation switch in both answer references and independent audit witnesses.
+func TestVerifyIMSourceEvidenceGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		name                                   string
+		active, generation                     int64
+		enabled, deleted, purged, faq, allowed bool
+	}{
+		{name: "current", active: 1, generation: 1, enabled: true, allowed: true},
+		{name: "live old generation", active: 1, enabled: true},
+		{name: "manual deletion", active: 1, generation: 1, enabled: true, deleted: true},
+		{name: "disabled then deleted", active: 1, generation: 1, deleted: true},
+		{name: "before first reparse", deleted: true},
+		{name: "still enabled", active: 1, enabled: true, deleted: true},
+		{name: "FAQ deletion", deleted: true, faq: true},
+		{name: "FAQ never retires", active: 1, deleted: true, faq: true},
+		{name: "missing without reparse", purged: true},
+		{name: "missing FAQ", active: 1, purged: true, faq: true},
+		{name: "retired", active: 2, generation: 1, deleted: true, allowed: true},
+		{name: "purged", active: 2, purged: true, allowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := evidenceDB(t)
+			kind, chunkType := "file", types.ChunkTypeText
+			if tc.faq {
+				kind, chunkType = types.KnowledgeTypeFAQ, types.ChunkTypeFAQ
+			}
+			require.NoError(t, db.Exec("UPDATE knowledges SET type=?, active_parse_generation=?", kind, tc.active).Error)
+			ref := &types.SearchResult{ID: "block", KnowledgeID: "doc", KnowledgeBaseID: "kb", Content: "text", ChunkType: string(chunkType)}
+			if !tc.purged {
+				c := types.Chunk{ID: ref.ID, TenantID: 1, KnowledgeID: "doc", KnowledgeBaseID: "kb", ChunkType: chunkType, Content: ref.Content, IsEnabled: true, ParseGeneration: tc.generation}
+				require.NoError(t, db.Create(&c).Error)
+				if !tc.enabled {
+					require.NoError(t, db.Model(&c).UpdateColumn("is_enabled", false).Error)
+				}
+				if tc.deleted {
+					require.NoError(t, db.Delete(&c).Error)
+				}
+			}
+			verify := func(refs types.References, raw string, want bool) {
+				t.Helper()
+				err := VerifyIMSourceEvidence(t.Context(), db, shared.SourceEvidenceCheck{
+					TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, OpenOriginals: types.IMOriginalsLiveMode,
+					References: refs, QualityJSON: raw,
+				})
+				if want {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, shared.ErrSourceEvidenceDenied)
+				}
+			}
+			raw := evidenceJSON(t, shared.ChunkQualitySource(ref))
+			verify(types.References{ref}, "", tc.allowed)
+			verify(nil, raw, tc.allowed && !tc.purged)
+			verify(types.References{ref}, raw, tc.allowed)
+			if tc.purged && tc.allowed {
+				ref.ChunkType = string(types.ChunkTypeSummary)
+				verify(types.References{ref}, "", false)
+			}
+		})
+	}
 }

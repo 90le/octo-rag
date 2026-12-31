@@ -1005,7 +1005,7 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumns(map[string]any{
 		"updated_at": storedDocument.UpdatedAt.Add(time.Hour), "octo_content_revision": storedDocument.OctoContentRevision + 1,
 	}).Error)
-	assertDenied("document version changed")
+	assertAllowed("document version changed")
 	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumns(map[string]any{
 		"updated_at": storedDocument.UpdatedAt, "octo_content_revision": storedDocument.OctoContentRevision,
 	}).Error)
@@ -1020,7 +1020,7 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 	rawReview, err := json.Marshal(review)
 	require.NoError(t, err)
 	require.NoError(t, f.db.Exec("UPDATE knowledges SET octo_lifecycle = ? WHERE id = 'doc' AND tenant_id = 7", string(rawReview)).Error)
-	assertDenied("source reviewed after wiki page")
+	assertAllowed("source approved after wiki page")
 	require.NoError(t, f.db.Exec("UPDATE knowledges SET octo_lifecycle = NULL WHERE id = 'doc' AND tenant_id = 7").Error)
 	assertAllowed("restored source review")
 
