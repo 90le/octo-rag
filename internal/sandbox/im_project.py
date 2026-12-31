@@ -19,7 +19,7 @@ directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 block_size = 64 << 10
 unified = False
-reserved = {b"input", b".skills", b"output", b"project", b".git"}
+reserved = {b"input", b".skills", b"output", b"project", b".git", b"tmp"}
 
 
 def prepare_workspace(root):

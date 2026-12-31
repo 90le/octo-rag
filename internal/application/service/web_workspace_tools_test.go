@@ -1420,7 +1420,7 @@ func TestWebWorkspaceCapacityScanOrder(t *testing.T) {
 	grow := WorkspaceFile{Path: "b", Size: maxFile}
 	for _, order := range [][]WorkspaceFile{{grow, shrink}, {shrink, grow}} {
 		tree := &WorkspaceManifest{}
-		tree.Files = []WorkspaceFile{{Path: "a", Size: maxFile}, {Path: "b", Size: maxFile - 100}, {Path: "c", Size: maxFile}, {Path: "d", Size: maxFile}, {Path: "other", Size: 100}}
+		tree.Files = []WorkspaceFile{{Path: "a", Size: maxFile}, {Path: "b", Size: maxFile - 100}, {Path: "c", Size: maxFile}, {Path: "d", Size: sandbox.IMMaxProjectBytes - 3*maxFile}, {Path: "other", Size: 100}}
 		require.NoError(t, validateProjectCapacity(tree.Files))
 		for _, edit := range order {
 			require.NoError(t, stageWebFile(tree, edit))

@@ -10,11 +10,14 @@ import (
 	"github.com/moby/moby/client"
 )
 
+// IMMaxDockerOutputBytes bounds explicit Docker reads including project file verification data.
+const IMMaxDockerOutputBytes = 110 << 20
+
 // WithIMDockerOutputLimit raises the IM-only raw Docker stream ceiling for an
 // explicitly bounded file read. The provider must still enforce its own
 // decoded output limit. Strict helpers default to IMMaxOutputBytes.
 func WithIMDockerOutputLimit(ctx context.Context, limit int64) (context.Context, error) {
-	if limit <= 0 || limit > 50<<20 {
+	if limit <= 0 || limit > IMMaxDockerOutputBytes {
 		return nil, errors.New("octo sandbox: invalid Docker stream limit")
 	}
 	return context.WithValue(ctx, imDockerOutputLimitKey{}, limit), nil
@@ -90,7 +93,7 @@ func (c *DockerRemoteClient) restrictToIM() {
 }
 
 const (
-	imWorkspaceTmpfs = "rw,nosuid,nodev,size=268435456,mode=1777"
+	imWorkspaceTmpfs = "rw,nosuid,nodev,size=536870912,mode=1777"
 	imTmpTmpfs       = "rw,nosuid,nodev,size=268435456,mode=1777"
 )
 
@@ -134,7 +137,7 @@ func (e *imLimitedDockerEngine) ExecAttach(
 		return result, err
 	}
 	limit := int64(IMMaxOutputBytes)
-	if explicit, ok := ctx.Value(imDockerOutputLimitKey{}).(int64); ok && explicit > 0 && explicit <= 50<<20 {
+	if explicit, ok := ctx.Value(imDockerOutputLimitKey{}).(int64); ok && explicit > 0 && explicit <= IMMaxDockerOutputBytes {
 		limit = explicit
 	}
 	// Account for Docker's multiplex framing; exhausting this limit is an

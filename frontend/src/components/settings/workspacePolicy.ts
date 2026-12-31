@@ -4,9 +4,8 @@ export const retentionLimits = ['idle_days', 'versions', 'reminder_days', 'trash
 export const limits = [...byteLimits, ...retentionLimits] as const
 export type ByteUnit = 'B' | 'MiB' | 'GiB'
 export const IM_WORKSPACE_HARD_CAPS = {
-  activeBytes: 128 * 1024 * 1024,
-  fileBytes: 32 * 1024 * 1024,
-  readBytes: 8 * 1024 * 1024,
+  activeBytes: 384 * 1024 * 1024,
+  fileBytes: 100 * 1024 * 1024,
   attachmentBytes: 20 * 1024 * 1024,
 } as const
 

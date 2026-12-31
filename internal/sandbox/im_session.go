@@ -467,7 +467,7 @@ func (m *SessionBoundManager) execIMRequest(
 	request.User = DefaultSandboxExecUser
 	outputLimit := int64(IMMaxOutputBytes / 2)
 	if request.MaxOutputBytes > 0 {
-		if request.MaxOutputBytes > 50<<20 {
+		if request.MaxOutputBytes > IMMaxDockerOutputBytes {
 			return nil, errors.New("octo sandbox: requested output limit is too large")
 		}
 		outputLimit = request.MaxOutputBytes
@@ -745,7 +745,7 @@ func (m *SessionBoundManager) ListIMSessionFiles(ctx context.Context, sessionID,
 }
 
 // ListIMProjectFiles lists the unified project view without walking
-// transient input and output trees. Legacy projects use their own root.
+// transient input, output and scratch trees. Legacy projects use their own root.
 func (m *SessionBoundManager) ListIMProjectFiles(ctx context.Context, sessionID string) ([]RemoteDirEntry, error) {
 	return m.listIMSessionFiles(ctx, sessionID, SessionWorkspaceRoot, true)
 }
@@ -766,7 +766,7 @@ func imListingExclusions(clean string, projectOnly, legacy bool) []string {
 		return []string{".skills", ".git"}
 	}
 	if projectOnly {
-		return []string{".skills", ".git", "input", "output", "project"}
+		return []string{".skills", ".git", "input", "output", "project", "tmp"}
 	}
 	return []string{".skills", ".git", "project"}
 }

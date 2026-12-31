@@ -331,7 +331,7 @@ func (*fileDeliveryTool) Execute(ctx context.Context, args json.RawMessage) (*ty
 	} else if !p.AllowFileDelivery {
 		return shared.ToolResult(nil, shared.ErrDenied)
 	}
-	if !legacyMode && !p.IsDirect {
+	if !legacyMode && !p.IsDirect && !types.IsOpenEndedMultiFileRequest(p.MessageText) {
 		target := types.FileDeliveryTargetText(p.MessageText)
 		if (types.HasNamedDeliveryTarget(p.MessageText) && !types.MentionsArtifactName(target, name)) ||
 			!types.MatchesRequestedArtifactType(target, name) {

@@ -1011,7 +1011,9 @@ func imPersistentTarget(ctx context.Context, file string) bool {
 		return true
 	}
 	d := sessionFiles(ctx)
-	return d != nil && !d.legacy && workspace.IsUnder(file, workspace.Root) && !workspace.IsUnder(file, workspace.InputDir) && !workspace.IsUnder(file, workspace.OutputDir) && !workspace.IsUnder(file, workspace.Root+"/.skills")
+	return d != nil && !d.legacy && workspace.IsUnder(file, workspace.Root) &&
+		!workspace.IsUnder(file, workspace.InputDir) && !workspace.IsUnder(file, workspace.OutputDir) &&
+		!workspace.IsUnder(file, workspace.Root+"/.skills") && !workspace.IsUnder(file, workspace.Root+"/tmp")
 }
 
 func (r imProjectToolReader) StatSessionFile(ctx context.Context, sid, file string) (*sandbox.RemoteStatEntry, error) {

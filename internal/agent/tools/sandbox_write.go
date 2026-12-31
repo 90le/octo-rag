@@ -129,7 +129,7 @@ func mutationPath(ctx context.Context, sink SandboxFileSink, file string) string
 
 func workspaceSizeNotice(sink SandboxFileSink, size int) string {
 	if f, ok := sink.(*projectToolFile); ok && f.persistentIM && size > sandbox.IMMaxAttachmentBytes {
-		return fmt.Sprintf("文件已写入本轮会话工作区（%.1f MiB），超过 IM 渠道单附件 20 MiB 上限。请拆分或压缩至 20 MiB 以内后再发送。\n", float64(size)/(1<<20))
+		return fmt.Sprintf("文件已写入本轮会话工作区（%.1f MiB），超过 IM 渠道单附件 20 MiB 上限。提交成功后可登录网页版会话工作区下载，或拆分、压缩后再发送。\n", float64(size)/(1<<20))
 	}
 	return ""
 }
@@ -304,7 +304,7 @@ func (t *WriteSandboxFileTool) Description() string {
 	layout := t.boundLayout()
 	description := writeSandboxDescription(layout, t.sizeGuidance)
 	if t.projectGuidance != "" && layout.ProjectDir == sandbox.SessionProjectRoot && !layout.IsHost() {
-		description = strings.Replace(description, fmt.Sprintf("capped at %d bytes", maxSandboxFileBytes), "capped at 32 MiB for persistent files and 8 MiB for temporary files", 1)
+		description = strings.Replace(description, fmt.Sprintf("capped at %d bytes", maxSandboxFileBytes), "capped at 100 MiB for persistent files and 8 MiB for temporary files", 1)
 		description += "\n" + t.projectGuidance
 	}
 	return description

@@ -443,6 +443,13 @@ func TestIMInspectRejectsUnsafeContainerAndRevokedPolicy(t *testing.T) {
 	require.Error(t, verifyIMDockerContainer(c, img, binding, key, id, policy))
 }
 
+func TestIMProjectListingExcludesScratch(t *testing.T) {
+	require.Contains(t, imListingExclusions(SessionWorkspaceRoot, true, false), "tmp")
+	require.NotContains(t, imListingExclusions(SessionWorkspaceRoot, false, false), "tmp")
+	require.NotContains(t, imListingExclusions(SessionWorkspaceRoot, true, true), "tmp")
+	require.Empty(t, imListingExclusions(SessionWorkspaceRoot+"/docs", true, false))
+}
+
 func TestIMOutputBudgetRejectsExcess(t *testing.T) {
 	data := bytes.Repeat([]byte("x"), 101)
 	r := &imBudgetReader{inner: bytes.NewReader(data), remaining: 100}
@@ -454,7 +461,14 @@ func TestIMOutputBudgetRejectsExcess(t *testing.T) {
 	require.Len(t, got, 100)
 	_, err = WithIMDockerOutputLimit(context.Background(), 0)
 	require.Error(t, err)
-	_, err = WithIMDockerOutputLimit(context.Background(), 50<<20)
+	require.Equal(t, 100<<20, IMMaxProjectFileBytes)
+	require.Equal(t, 384<<20, IMMaxProjectBytes)
+	require.Equal(t, 20<<20, IMMaxAttachmentBytes)
+	require.Contains(t, imWorkspaceTmpfs, "size=536870912,")
+	require.Contains(t, imTmpTmpfs, "size=268435456,")
+	_, err = WithIMDockerOutputLimit(context.Background(), (110<<20)+1)
+	require.Error(t, err)
+	_, err = WithIMDockerOutputLimit(context.Background(), 110<<20)
 	require.NoError(t, err)
 	fake := newFakeDockerEngine()
 	_, err = (&imLimitedDockerEngine{dockerEngineAPI: fake}).ImagePull(

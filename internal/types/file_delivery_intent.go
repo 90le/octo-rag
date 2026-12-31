@@ -4,6 +4,7 @@ import (
 	"context"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -311,7 +312,20 @@ func MatchesRequestedArtifactType(text, name string) bool {
 	if ext != "" {
 		bareExt := strings.TrimPrefix(ext, ".")
 		// Direct extension mention in user text (e.g. "html", ".html", "pptx", "svg", "yaml") always matches.
-		if bareExt != "" && (strings.Contains(text, ext) || containsWordOrToken(text, bareExt)) {
+		if bareExt != "" && containsWordOrToken(text, bareExt) {
+			return true
+		}
+	}
+	// A format such as "pptx" or "PDF" narrows "slide deck". Other
+	// explicitly requested formats (e.g. HTML and PPTX) still form a union.
+	presentation := !containsWordOrToken(text, "pptx") && !containsWordOrToken(text, "pdf") &&
+		(containsWordOrToken(text, "ppt") || containsWordOrToken(text, "powerpoint") ||
+			containsWordOrToken(text, "presentation") || containsWordOrToken(text, "presentations") ||
+			containsWordOrToken(text, "slide") || containsWordOrToken(text, "slides") ||
+			containsWordOrToken(text, "deck") || strings.Contains(text, "演示文稿") || strings.Contains(text, "幻灯片"))
+	if presentation {
+		switch ext {
+		case ".ppt", ".pptx", ".pdf", ".html", ".htm":
 			return true
 		}
 	}
@@ -320,12 +334,9 @@ func MatchesRequestedArtifactType(text, name string) bool {
 		exts  []string
 	}{
 		{[]string{"word", "docx", "doc"}, []string{".doc", ".docx", ".rtf"}},
-		{[]string{"excel", "xlsx", "xls", "表格", "电子表格", "数据表"}, []string{".xls", ".xlsx", ".csv"}},
+		{[]string{"excel", "xlsx", "xls", "电子表格", "数据表"}, []string{".xls", ".xlsx", ".csv"}},
 		{[]string{"pdf"}, []string{".pdf"}},
-		{
-			[]string{"ppt", "pptx", "powerpoint", "演示文稿", "幻灯片", "slide", "slides", "deck"},
-			[]string{".ppt", ".pptx", ".pdf"},
-		},
+		{[]string{"pptx"}, []string{".pptx"}},
 		{[]string{"html", "htm", "网页", "页面", "h5"}, []string{".html", ".htm"}},
 		{[]string{"markdown", ".md", "md", "md文件", "md文档"}, []string{".md", ".markdown"}},
 		{[]string{"txt", ".txt"}, []string{".txt"}},
@@ -337,7 +348,7 @@ func MatchesRequestedArtifactType(text, name string) bool {
 		{[]string{"svg", "矢量图"}, []string{".svg"}},
 		{[]string{"压缩包", "打包", "归档", "zip", "tar", "archive"}, []string{".zip", ".tar", ".gz", ".tgz", ".7z", ".rar"}},
 		{
-			[]string{"图片", "图表", "流程图", "脑图", "思维导图", "png", "jpeg", "jpg", "webp", "gif", "image", "chart", "diagram"},
+			[]string{"图片", "png", "jpeg", "jpg", "webp", "gif", "image"},
 			[]string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"},
 		},
 		{[]string{"音频", "mp3", "wav", "audio"}, []string{".mp3", ".wav", ".m4a", ".ogg", ".flac"}},
@@ -360,27 +371,54 @@ func MatchesRequestedArtifactType(text, name string) bool {
 				".json",
 				".yaml",
 				".yml",
+				".jsx", ".tsx", ".vue", ".rs", ".rb", ".php", ".toml",
+				".md", ".txt", ".zip", ".tar", ".gz", ".tgz",
 			},
 		},
 	}
-	found, match := false, false
+	found := presentation
 	for _, category := range categories {
-		mentioned := false
-		for _, word := range category.words {
-			if len(word) <= 3 && isASCIIAlnum(word) {
-				mentioned = mentioned || containsWordOrToken(text, word)
-			} else {
-				mentioned = mentioned || strings.Contains(text, word)
+		if mentionsArtifactCategory(text, category.words...) {
+			if slices.Contains(category.exts, ext) {
+				return true
 			}
-		}
-		if mentioned {
 			found = true
-			for _, extension := range category.exts {
-				match = match || ext == extension
-			}
 		}
 	}
-	return !found || match
+	if found {
+		return false
+	}
+
+	// Tables and diagrams can describe a document's contents. Only infer
+	// formats from them when the user has not specified a format above.
+	table := strings.Contains(text, "表格")
+	diagram := mentionsArtifactCategory(text, "图表", "流程图", "脑图", "思维导图", "chart", "diagram", "mindmap", "mind map")
+	if !table && !diagram {
+		return true
+	}
+	if table && slices.Contains([]string{".xls", ".xlsx", ".csv"}, ext) {
+		return true
+	}
+	if diagram && slices.Contains([]string{
+		".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".html", ".htm", ".pdf", ".drawio", ".md", ".mmd",
+	}, ext) {
+		return true
+	}
+	return mentionsArtifactCategory(text, "报告", "文档", "方案", "总结", "汇报", "说明", "report", "document", "analysis") &&
+		slices.Contains([]string{".docx", ".pdf", ".md", ".html", ".htm", ".pptx"}, ext)
+}
+
+func mentionsArtifactCategory(text string, words ...string) bool {
+	for _, word := range words {
+		if len(word) <= 3 && isASCIIAlnum(word) {
+			if containsWordOrToken(text, word) {
+				return true
+			}
+		} else if strings.Contains(text, word) {
+			return true
+		}
+	}
+	return false
 }
 
 func isASCIIAlnum(s string) bool {

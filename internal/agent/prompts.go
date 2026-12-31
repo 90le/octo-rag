@@ -403,8 +403,9 @@ func formatSkillsMetadata(skillsMetadata []*skills.SkillMetadata, shellExecEnabl
 	return b.String()
 }
 
-const imProjectLimits = "Ordinary files persist automatically across turns (32 MiB/file, 128 MiB total, read_file up to 8 MiB). " +
-	"Read-only /workspace/input/, /workspace/.skills/, /tmp/ and installed packages are cleared after this turn. "
+const imProjectLimits = "Ordinary files persist automatically across turns (up to 100 MiB/file and 384 MiB total, subject to workspace policy, read_file up to 8 MiB). " +
+	"Use /tmp/ or /workspace/tmp/ for ephemeral scratch files excluded from project persistence. " +
+	"Read-only /workspace/input/, /workspace/.skills/ and installed packages are cleared after this turn. "
 
 // IMProjectWorkingGuidance describes the unified persistent root.
 const IMProjectWorkingGuidance = "Write editable files directly under /workspace/<filename>. " + imProjectLimits

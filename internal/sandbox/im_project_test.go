@@ -167,6 +167,26 @@ func TestIMProjectBackendRejectsUnsafeInputBeforeExecution(t *testing.T) {
 	require.Empty(t, f.engine.executed)
 }
 
+func TestIMProjectSnapshotCapacity(t *testing.T) {
+	// Exercise the exact ceilings without allocating the file bodies.
+	check := func(sizes ...int64) error {
+		snapshot := IMProjectSnapshot{Present: true}
+		for i, size := range sizes {
+			snapshot.Files = append(snapshot.Files, IMProjectFile{
+				Path: fmt.Sprintf("%d.bin", i), Size: size, SHA256: strings.Repeat("a", 64),
+			})
+			snapshot.TotalBytes += size
+		}
+		snapshot.Digest = imProjectDigest(snapshot.Files)
+		return validateIMProjectSnapshot(snapshot)
+	}
+	const maxFile = 100 << 20
+	const remaining = (384 << 20) - 3*maxFile
+	require.NoError(t, check(maxFile, maxFile, maxFile, remaining))
+	require.ErrorIs(t, check(maxFile, maxFile, maxFile, remaining+1), ErrIMProjectInvalid)
+	require.ErrorIs(t, check(maxFile+1), ErrIMProjectInvalid)
+}
+
 func TestIMProjectSnapshotRejectsTampering(t *testing.T) {
 	fileDigest := strings.Repeat("a", 64)
 	files := []IMProjectFile{

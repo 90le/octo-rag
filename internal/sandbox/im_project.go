@@ -16,15 +16,15 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-// Controlled project transfer limits. They fit inside the 256 MiB IM
+// Controlled project transfer limits. They fit inside the 512 MiB IM
 // workspace together with inputs, Skill packages and this turn's outputs.
 const (
 	IMMaxAttachmentBytes      = 20 << 20
 	IMMaxProjectFiles         = 1000
 	IMMaxProjectDepth         = 16
 	IMMaxProjectPathBytes     = 1024
-	IMMaxProjectFileBytes     = 32 << 20
-	IMMaxProjectBytes         = 128 << 20
+	IMMaxProjectFileBytes     = 100 << 20
+	IMMaxProjectBytes         = 384 << 20
 	IMMaxProjectManifestBytes = 112 << 10
 )
 

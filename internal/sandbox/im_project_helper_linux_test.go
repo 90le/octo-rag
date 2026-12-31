@@ -96,6 +96,39 @@ func projectSnapshot(t *testing.T, root string) IMProjectSnapshot {
 	return snapshot
 }
 
+func TestIMProjectHelperUnifiedScratch(t *testing.T) {
+	root := t.TempDir()
+	_, code := runIMProjectHelper(t, root, "unified-prepare", nil, nil)
+	require.Zero(t, code)
+	require.NoError(t, os.Mkdir(filepath.Join(root, "tmp"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "tmp", "qa.log"), []byte("scratch"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "deck"), []byte("x"), 0o600))
+	limits := imProjectInspectArgs(1, 1, 1, 1, IMMaxProjectManifestBytes)
+	out, code := runIMProjectHelper(t, root, "unified-inspect", limits, nil)
+	require.Zero(t, code)
+	var snapshot IMProjectSnapshot
+	require.NoError(t, json.Unmarshal(out, &snapshot))
+	require.EqualValues(t, 1, snapshot.TotalBytes)
+	require.Len(t, snapshot.Files, 1)
+	require.Equal(t, "deck", snapshot.Files[0].Path)
+
+	args := imProjectRestoreArgs("tmp/new", sha256Hex([]byte("x")), 1, 10, 10, 100, 100)
+	_, code = runIMProjectHelper(t, root, "unified-restore", args, strings.NewReader("x"))
+	require.Equal(t, 3, code)
+	require.NoFileExists(t, filepath.Join(root, "tmp", "new"))
+	legacy := t.TempDir()
+	_, code = runIMProjectHelper(t, legacy, "restore", args, strings.NewReader("x"))
+	require.Zero(t, code)
+	require.Equal(t, "tmp/new", projectSnapshot(t, legacy).Files[0].Path)
+
+	unsafeRoot := t.TempDir()
+	_, code = runIMProjectHelper(t, unsafeRoot, "unified-prepare", nil, nil)
+	require.Zero(t, code)
+	require.NoError(t, os.Symlink(root, filepath.Join(unsafeRoot, "tmp")))
+	_, code = runIMProjectHelper(t, unsafeRoot, "unified-inspect", limits, nil)
+	require.Equal(t, 3, code)
+}
+
 func TestIMProjectHelperRestoreInspectReadAndLimits(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "project")
 	inspect := func() IMProjectSnapshot {

@@ -458,10 +458,10 @@ func (st *imTurnState) useProjectDeliveryInstruction(grant types.IMSandboxGrant,
 	if legacyLayout {
 		location = "在 /workspace/project/"
 	}
-	instruction := "会话工作区启用时，" + location + " 编辑和保存持久化文件（单文件 32 MiB，总计 128 MiB，模型直读 8 MiB），Shell 和技能也遵循本轮布局。" +
-		"/workspace/input/ 只读，输入、.skills/ 和 /tmp/ 不跨轮保留。" +
+	instruction := "会话工作区启用时，" + location + " 编辑和保存持久化文件（单文件 100 MiB，总计 384 MiB（受持久化策略约束），模型直读 8 MiB），Shell 和技能也遵循本轮布局。" +
+		"/workspace/input/ 只读，输入、.skills/、/tmp/ 和 /workspace/tmp/ 不跨轮保留。" +
 		"仅在用户明确要求发送时使用 deliver_artifact(workspace_path=...)，历史版本先用 list_sandbox_files(path=文件路径, include_versions=true) 查询准确的 workspace_revision，找不到时不可改发最新版。" +
-		"单附件上限 20 MiB，超限请拆分或压缩至 20 MiB 以内后再发送。暂存后等待系统回执，勿重复投递。"
+		"单附件上限 20 MiB，超限文件保存后可登录网页版会话工作区下载，或拆分、压缩后再发送。暂存后等待系统回执，勿重复投递。"
 	if grant.AllowShell || grant.AllowSkills {
 		instruction += "旧技能仍可使用 /workspace/output/ 自动收集。"
 	}
@@ -653,44 +653,7 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 	if principal, ok := port.PrincipalFromContext(ctx); ok {
 		text = principal.MessageText
 	}
-	selected := func(relative string, ambiguous bool) appservice.IMArtifactSelection {
-		name := path.Base(relative)
-		if alreadyDeliveredText[name] {
-			return appservice.IMArtifactAlreadyHandled
-		}
-		explicit := types.MentionsArtifactName(text, relative)
-		if ambiguous && !strings.Contains(relative, "/") {
-			explicit = types.MentionsArtifactName(text, "./"+relative)
-		}
-		if imTemporaryArtifact(relative) {
-			// A basename alone must not select a file in a temporary location.
-			// Require the actual relative path, including ./ for a root file.
-			if strings.Contains(relative, "/") {
-				if !explicit {
-					return appservice.IMArtifactNotSelected
-				}
-			} else if !types.MentionsArtifactName(text, "./"+relative) {
-				return appservice.IMArtifactNotSelected
-			}
-		}
-		if ambiguous && !explicit {
-			return appservice.IMArtifactNotSelected
-		}
-		if explicit || (!ambiguous && types.MentionsArtifactName(text, name)) {
-			return appservice.IMArtifactCurrentTurn
-		}
-		if ambiguous || imTemporaryArtifact(relative) {
-			return appservice.IMArtifactNotSelected
-		}
-		if types.HasNamedArtifact(text) && !types.IsOpenEndedMultiFileRequest(text) {
-			return appservice.IMArtifactNotSelected
-		}
-		// Any non-temporary file created or modified in /workspace/output/ during
-		// this turn is eligible for delivery (SnapshotIM + CollectIM already
-		// guarantee only current-turn outputs are collected), so open-ended or
-		// multi-format requests ("包括不限于等15种文件类型") never drop files.
-		return appservice.IMArtifactCurrentTurn
-	}
+	selected := imArtifactSelector(text, func(name string) bool { return alreadyDeliveredText[name] })
 	// The sandbox may not exist until the first command. CollectIM checks the
 	// unpinned case separately; the strict extra check is for actual delivery.
 	artifacts, selectedSkippedCurrentTurn, collectErr := t.collector.CollectIMWithSkipped(ctx, t.snapshot, msg.ID, selected)
@@ -1206,6 +1169,48 @@ func replaceBareSandboxLinks(answer string, addName func(string)) string {
 		answer = answer[end:]
 	}
 	return out.String()
+}
+
+// Project and non-project collectors share format, filename and scratch
+// rules. Each caller owns its delivery budget and duplicate tracking.
+func imArtifactSelector(text string, handled func(string) bool) func(string, bool) appservice.IMArtifactSelection {
+	target := types.FileDeliveryTargetText(text)
+	openEnded := types.IsOpenEndedMultiFileRequest(text)
+	return func(relative string, ambiguous bool) appservice.IMArtifactSelection {
+		name := path.Base(relative)
+		if handled(name) {
+			return appservice.IMArtifactAlreadyHandled
+		}
+		if !openEnded && !types.MatchesRequestedArtifactType(target, name) {
+			return appservice.IMArtifactNotSelected
+		}
+		explicit := types.MentionsArtifactName(text, relative)
+		if ambiguous && !strings.Contains(relative, "/") {
+			explicit = types.MentionsArtifactName(text, "./"+relative)
+		}
+		if imTemporaryArtifact(relative) {
+			if strings.Contains(relative, "/") {
+				if !explicit {
+					return appservice.IMArtifactNotSelected
+				}
+			} else if !types.MentionsArtifactName(text, "./"+relative) {
+				return appservice.IMArtifactNotSelected
+			}
+		}
+		if ambiguous && !explicit {
+			return appservice.IMArtifactNotSelected
+		}
+		if explicit || (!ambiguous && types.MentionsArtifactName(text, name)) {
+			return appservice.IMArtifactCurrentTurn
+		}
+		if ambiguous || imTemporaryArtifact(relative) {
+			return appservice.IMArtifactNotSelected
+		}
+		if types.HasNamedArtifact(text) && !openEnded {
+			return appservice.IMArtifactNotSelected
+		}
+		return appservice.IMArtifactCurrentTurn
+	}
 }
 
 func imTemporaryArtifact(relative string) bool {

@@ -185,7 +185,7 @@ func IMWorkspaceRelative(value string) (string, error) {
 func LegacyProjectPrefix(rel string) bool {
 	first, _, _ := strings.Cut(rel, "/")
 	switch strings.ToLower(first) {
-	case "input", ".skills", "output", "project":
+	case "input", ".skills", "output", "project", "tmp":
 		return true
 	}
 	return false

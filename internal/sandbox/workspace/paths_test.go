@@ -111,7 +111,7 @@ func TestIMWorkspaceRelative(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "dir/x", got)
 	}
-	for _, value := range []string{"", "/workspace", "/tmp/file", "/workspace/project", "../x", "a/../x", "/workspace//x", "input/file", "output/file", ".skills/a", "project/main", ".git/refs", "/workspace/project/input/x", "/workspace/project/.git/x", "/workspace/project/project/a"} {
+	for _, value := range []string{"", "/workspace", "/tmp/file", "/workspace/project", "../x", "a/../x", "/workspace//x", "tmp/file", "/workspace/tmp/file", "input/file", "output/file", ".skills/a", "project/main", ".git/refs", "/workspace/project/input/x", "/workspace/project/.git/x", "/workspace/project/project/a"} {
 		_, err := IMWorkspaceRelative(value)
 		require.Error(t, err, value)
 	}
@@ -124,7 +124,7 @@ func TestLegacyIMWorkspaceRelative(t *testing.T) {
 		_, err = IMWorkspaceRelativeIn(value, false)
 		require.NoError(t, err, value)
 	}
-	for _, prefix := range []string{"input", "output", ".skills", "project"} {
+	for _, prefix := range []string{"input", "output", ".skills", "project", "tmp"} {
 		rel := prefix + "/file"
 		got, err := IMWorkspaceRelativeIn(ProjectDir+"/"+rel, true)
 		require.NoError(t, err)

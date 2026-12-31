@@ -593,7 +593,9 @@ func (r imProjectToolReader) ListWorkspaceVersions(ctx context.Context, sid, fil
 func (r imProjectToolReader) ListSessionFiles(ctx context.Context, sid, dir string) ([]sandbox.RemoteDirEntry, error) {
 	d := sessionFiles(ctx)
 	dir = strings.TrimSuffix(dir, "/")
-	if d == nil || !workspace.IsUnder(dir, workspace.Root) || workspace.IsUnder(dir, workspace.InputDir) || workspace.IsUnder(dir, workspace.OutputDir) || workspace.IsUnder(dir, workspace.Root+"/.skills") {
+	if d == nil || !workspace.IsUnder(dir, workspace.Root) ||
+		workspace.IsUnder(dir, workspace.InputDir) || workspace.IsUnder(dir, workspace.OutputDir) ||
+		workspace.IsUnder(dir, workspace.Root+"/.skills") || workspace.IsUnder(dir, workspace.Root+"/tmp") {
 		return r.imGuardedSandbox.ListSessionFiles(ctx, sid, dir)
 	}
 	if d.legacy && dir != workspace.Root && !workspace.IsUnder(dir, projectRoot) {
@@ -637,7 +639,8 @@ func (r imProjectToolReader) ListSessionFiles(ctx context.Context, sid, dir stri
 			if f.Path == projectRoot || workspace.IsUnder(f.Path, workspace.Root+"/.skills") || workspace.IsUnder(f.Path, workspace.Root+"/.git") {
 				continue
 			}
-			if workspace.IsUnder(dir, projectRoot) && (workspace.IsUnder(f.Path, workspace.InputDir) || workspace.IsUnder(f.Path, workspace.OutputDir)) {
+			if workspace.IsUnder(dir, projectRoot) && (workspace.IsUnder(f.Path, workspace.InputDir) ||
+				workspace.IsUnder(f.Path, workspace.OutputDir) || workspace.IsUnder(f.Path, workspace.Root+"/tmp")) {
 				continue
 			}
 			p := f.Path
