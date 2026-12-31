@@ -39,13 +39,20 @@ var errInvalidSearchArgs = errors.New("invalid Octo search arguments")
 // across JSON numbers and quoted strings without float64 precision loss.
 type Int64ID int64
 
-func (id Int64ID) Int64() int64   { return int64(id) }
+// Int64 returns the underlying 64-bit integer value.
+func (id Int64ID) Int64() int64 { return int64(id) }
+
+// String formats the 64-bit integer in base 10.
 func (id Int64ID) String() string { return strconv.FormatInt(int64(id), 10) }
 
+// MarshalJSON encodes the 64-bit integer as a decimal JSON string to preserve
+// full precision across JSON consumers.
 func (id Int64ID) MarshalJSON() ([]byte, error) {
 	return json.Marshal(strconv.FormatInt(int64(id), 10))
 }
 
+// UnmarshalJSON parses a decimal JSON number or quoted string without float64
+// precision loss.
 func (id *Int64ID) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -206,9 +213,9 @@ type SpaceMembersResult struct {
 	FilteredOut      int           `json:"filtered_out,omitempty"`
 }
 
-// OctoMessageSearcher exposes read-only, live-scope-verified Octo message
-// search and target resolution operations.
-type OctoMessageSearcher interface {
+// MessageSearcher exposes read-only, live-scope-verified Octo message search
+// and target resolution operations.
+type MessageSearcher interface {
 	SearchMessages(ctx context.Context, caller *im.IncomingMessage, req MessageSearchRequest) (*MessageSearchResult, error)
 	SearchMessagesAround(ctx context.Context, caller *im.IncomingMessage, req MessageSearchAroundRequest) (*MessageSearchResult, error)
 	SearchFiles(ctx context.Context, caller *im.IncomingMessage, req FileSearchRequest) (*MessageSearchResult, error)
@@ -217,7 +224,7 @@ type OctoMessageSearcher interface {
 	ListSpaceMembers(ctx context.Context, caller *im.IncomingMessage, req SpaceMembersRequest) (*SpaceMembersResult, error)
 }
 
-var _ OctoMessageSearcher = (*Adapter)(nil)
+var _ MessageSearcher = (*Adapter)(nil)
 
 type verifiedSearchScope struct {
 	scope       *im.ExecutionScope
@@ -991,7 +998,7 @@ func parseSpaceMembersResponse(
 // server-verified incoming conversation. Model arguments can never specify or
 // override channel_id, channel_type, group_id, or tenant_id.
 type ScopedMessageSearchTool struct {
-	searcher OctoMessageSearcher
+	searcher MessageSearcher
 	caller   *im.IncomingMessage
 }
 
@@ -999,12 +1006,14 @@ var _ types.Tool = (*ScopedMessageSearchTool)(nil)
 
 // NewScopedMessageSearchTool constructs a read-only message search tool bound
 // to the caller's live conversation scope.
-func NewScopedMessageSearchTool(searcher OctoMessageSearcher, caller *im.IncomingMessage) *ScopedMessageSearchTool {
+func NewScopedMessageSearchTool(searcher MessageSearcher, caller *im.IncomingMessage) *ScopedMessageSearchTool {
 	return &ScopedMessageSearchTool{searcher: searcher, caller: caller}
 }
 
+// Name returns the unique tool identifier.
 func (t *ScopedMessageSearchTool) Name() string { return ToolOctoMessageSearch }
 
+// Description returns the human-readable description of the read-only search tool.
 func (t *ScopedMessageSearchTool) Description() string {
 	return "Read-only Octo platform message, file, media search and in-scope target resolution strictly bound to the current authorized conversation."
 }
@@ -1036,6 +1045,7 @@ var octoMessageSearchParameters = json.RawMessage(`{
 	}
 }`)
 
+// Parameters returns the strict JSON Schema for read-only search arguments.
 func (t *ScopedMessageSearchTool) Parameters() json.RawMessage {
 	return octoMessageSearchParameters
 }
@@ -1044,6 +1054,8 @@ var forbiddenSearchOverrideKeys = []string{
 	"channel_id", "channel_type", "group_id", "subarea_id", "tenant_id", "account_id", "scope_id",
 }
 
+// Execute runs a live-scope-verified read-only search action and rejects any
+// model-supplied channel, group, or tenant override arguments.
 func (t *ScopedMessageSearchTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	if t == nil || t.searcher == nil || t.caller == nil {
 		return &types.ToolResult{Success: false, Error: "scope_denied"}, im.ErrScopeDenied

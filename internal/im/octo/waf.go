@@ -16,10 +16,14 @@ import (
 // compact -> display -> typing.
 type CardRenderMode string
 
+// Supported card render modes for WafFallbackState.
 const (
+	// CardModeCompact renders template-ref interactive progress cards.
 	CardModeCompact CardRenderMode = "compact"
+	// CardModeDisplay renders octo/v1 AdaptiveCard 1.5 display fallback cards.
 	CardModeDisplay CardRenderMode = "display"
-	CardModeTyping  CardRenderMode = "typing"
+	// CardModeTyping skips card messages and relies on ephemeral typing state.
+	CardModeTyping CardRenderMode = "typing"
 
 	defaultWafFallbackCooldown = 10 * time.Minute
 )
