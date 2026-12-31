@@ -194,5 +194,59 @@ func TestRuntimeDiagnosticsSnapshotIsRaceFree(t *testing.T) {
 	wg.Wait()
 	diag := a.RuntimeDiagnostics()
 	require.Equal(t, "scope_denied", diag.LastDropReason)
-	require.GreaterOrEqual(t, diag.HeartbeatFailures, int64(1))
+	require.GreaterOrEqual(t, diag.RESTHeartbeatFailures, int64(1))
+	require.Zero(t, diag.HeartbeatFailures, "REST heartbeat failures must stay separate from WS pong timeouts")
+}
+
+func TestEligibleDMPeersHonorsModeAndBlockedUIDs(t *testing.T) {
+	t.Parallel()
+	a, _ := durableAdapter(t)
+	require.NoError(t, a.db.Exec(
+		`CREATE TABLE im_channels (id TEXT PRIMARY KEY, tenant_id INTEGER, platform TEXT, knowledge_base_id TEXT, enabled BOOLEAN, credentials TEXT, deleted_at DATETIME)`,
+	).Error)
+	a.verifiedOwner = "owner-1"
+	a.rememberRecentDMPeer("friend-1")
+	a.rememberRecentDMPeer("blocked-1")
+
+	setCreds := func(creds string) {
+		t.Helper()
+		require.NoError(t, a.db.Exec("DELETE FROM im_channels").Error)
+		require.NoError(t, a.db.Exec(
+			`INSERT INTO im_channels (id, tenant_id, platform, knowledge_base_id, enabled, credentials, deleted_at) VALUES (?, ?, ?, '', 1, ?, NULL)`,
+			a.channelID, a.tenantID, string(Platform), creds,
+		).Error)
+	}
+
+	setCreds(`{"dm_access_mode":"disabled","dm_allowlist_uids":["allow-1"]}`)
+	require.Empty(t, a.eligibleDMPeers(t.Context()))
+
+	setCreds(`{"dm_access_mode":"creator_only","dm_allowlist_uids":["allow-1"]}`)
+	require.Equal(t, []string{"owner-1"}, a.eligibleDMPeers(t.Context()))
+
+	setCreds(`{"dm_access_mode":"allowlist","dm_allowlist_uids":["allow-1","blocked-1"],"blocked_dm_uids":["blocked-1"]}`)
+	require.Equal(t, []string{"allow-1"}, a.eligibleDMPeers(t.Context()))
+
+	setCreds(`{"dm_access_mode":"creator_and_friends","dm_allowlist_uids":["allow-1"],"blocked_dm_uids":["blocked-1"]}`)
+	require.Equal(t, []string{"owner-1", "allow-1", "friend-1"}, a.eligibleDMPeers(t.Context()))
+}
+
+func TestWaitAsyncDispatchDrainsInFlightHandler(t *testing.T) {
+	t.Parallel()
+	a := &Adapter{uid: "bot-drain"}
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	res, ok := a.asyncDispatch().reserve("1:u1")
+	require.True(t, ok)
+	res.commit(context.Background(), func() {
+		close(started)
+		time.Sleep(80 * time.Millisecond)
+		close(finished)
+	})
+	<-started
+	a.waitAsyncDispatch(time.Second)
+	select {
+	case <-finished:
+	default:
+		t.Fatal("expected waitAsyncDispatch to wait for in-flight handler")
+	}
 }

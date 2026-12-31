@@ -81,6 +81,7 @@ type Adapter struct {
 	retrySchedule          map[string]time.Time
 	retryWake              chan struct{}
 	wsStats                wire.ConnectionStats
+	restHeartbeatFailures  atomic.Int64
 	dropDiagMu             sync.Mutex
 	dropDiagAt             map[string]time.Time
 	lastAcceptedNano       atomic.Int64

@@ -106,7 +106,13 @@ func NewFactoryWithProductExecutorAndProject(
 		}
 		routedHandler := adapter.confirmationHandler(handler)
 		go func() {
-			defer close(runDone)
+			defer func() {
+				// Give already-persisted in-flight handlers a bounded drain window on
+				// channel stop so rapid reload does not race recoverInbox into a second
+				// concurrent execution while an old turn unwinds.
+				adapter.waitAsyncDispatch(1500 * time.Millisecond)
+				close(runDone)
+			}()
 			select {
 			case <-runCtx.Done():
 				return

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -106,7 +107,10 @@ func (a *Adapter) runWithClock(
 			return errors.New("Octo registered identity differs from configured Bot")
 		}
 		connectionCtx, cancel := context.WithCancel(ctx)
+		var hbWG sync.WaitGroup
+		hbWG.Add(1)
 		go func() {
+			defer hbWG.Done()
 			ticker := time.NewTicker(restHeartbeatInterval)
 			defer ticker.Stop()
 			for {
@@ -171,6 +175,7 @@ func (a *Adapter) runWithClock(
 			},
 		)
 		cancel()
+		hbWG.Wait()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

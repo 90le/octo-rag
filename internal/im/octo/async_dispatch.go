@@ -2,6 +2,7 @@ package octo
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,18 +26,19 @@ const (
 // RuntimeDiagnostics exposes a body-free snapshot of WebSocket transport and
 // intake queue health for read-only inspection and tests.
 type RuntimeDiagnostics struct {
-	LastFrameAt        time.Time
-	LastPongAt         time.Time
-	LastAckAt          time.Time
-	LastAcceptedAt     time.Time
-	LastDropAt         time.Time
-	LastDropReason     string
-	HeartbeatFailures  int64
-	IntakeTimeouts     int64
-	IntakeQueueDepth   int64
-	IntakeOldestWaitMs int64
-	ExecQueueDepth     int64
-	ReconnectCount     int64
+	LastFrameAt           time.Time
+	LastPongAt            time.Time
+	LastAckAt             time.Time
+	LastAcceptedAt        time.Time
+	LastDropAt            time.Time
+	LastDropReason        string
+	HeartbeatFailures     int64
+	RESTHeartbeatFailures int64
+	IntakeTimeouts        int64
+	IntakeQueueDepth      int64
+	IntakeOldestWaitMs    int64
+	ExecQueueDepth        int64
+	ReconnectCount        int64
 }
 
 func unixNanoTime(ns int64) time.Time {
@@ -61,18 +63,19 @@ func (a *Adapter) RuntimeDiagnostics() RuntimeDiagnostics {
 		execDepth = pool.depth.Load()
 	}
 	return RuntimeDiagnostics{
-		LastFrameAt:        unixNanoTime(a.wsStats.LastFrameUnixNano.Load()),
-		LastPongAt:         unixNanoTime(a.wsStats.LastPongUnixNano.Load()),
-		LastAckAt:          unixNanoTime(a.wsStats.LastAckUnixNano.Load()),
-		LastAcceptedAt:     unixNanoTime(a.lastAcceptedNano.Load()),
-		LastDropAt:         unixNanoTime(a.lastDropNano.Load()),
-		LastDropReason:     reason,
-		HeartbeatFailures:  a.wsStats.HeartbeatFailures.Load(),
-		IntakeTimeouts:     a.wsStats.IntakeTimeouts.Load(),
-		IntakeQueueDepth:   a.wsStats.IntakeQueueDepth.Load(),
-		IntakeOldestWaitMs: a.wsStats.IntakeOldestWaitMs(),
-		ExecQueueDepth:     execDepth,
-		ReconnectCount:     a.wsStats.ReconnectCount.Load(),
+		LastFrameAt:           unixNanoTime(a.wsStats.LastFrameUnixNano.Load()),
+		LastPongAt:            unixNanoTime(a.wsStats.LastPongUnixNano.Load()),
+		LastAckAt:             unixNanoTime(a.wsStats.LastAckUnixNano.Load()),
+		LastAcceptedAt:        unixNanoTime(a.lastAcceptedNano.Load()),
+		LastDropAt:            unixNanoTime(a.lastDropNano.Load()),
+		LastDropReason:        reason,
+		HeartbeatFailures:     a.wsStats.HeartbeatFailures.Load(),
+		RESTHeartbeatFailures: a.restHeartbeatFailures.Load(),
+		IntakeTimeouts:        a.wsStats.IntakeTimeouts.Load(),
+		IntakeQueueDepth:      a.wsStats.IntakeQueueDepth.Load(),
+		IntakeOldestWaitMs:    a.wsStats.IntakeOldestWaitMs(),
+		ExecQueueDepth:        execDepth,
+		ReconnectCount:        a.wsStats.ReconnectCount.Load(),
 	}
 }
 
@@ -101,7 +104,7 @@ func (a *Adapter) warnHeartbeatFailure(ctx context.Context) {
 	if a == nil {
 		return
 	}
-	a.wsStats.HeartbeatFailures.Add(1)
+	a.restHeartbeatFailures.Add(1)
 	a.dropDiagMu.Lock()
 	if a.dropDiagAt == nil {
 		a.dropDiagAt = make(map[string]time.Time)
@@ -185,11 +188,40 @@ func (a *Adapter) snapshotRecentDMPeers() []string {
 	if len(a.recentDMPeers) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(a.recentDMPeers))
-	for uid := range a.recentDMPeers {
-		out = append(out, uid)
+	type peerEntry struct {
+		uid string
+		at  time.Time
+	}
+	entries := make([]peerEntry, 0, len(a.recentDMPeers))
+	for uid, at := range a.recentDMPeers {
+		entries = append(entries, peerEntry{uid: uid, at: at})
+	}
+	slices.SortFunc(entries, func(x, y peerEntry) int {
+		if x.at.After(y.at) {
+			return -1
+		}
+		if x.at.Before(y.at) {
+			return 1
+		}
+		return 0
+	})
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, entry.uid)
 	}
 	return out
+}
+
+func (a *Adapter) waitAsyncDispatch(maxWait time.Duration) {
+	if a == nil || maxWait <= 0 {
+		return
+	}
+	a.execPoolMu.Lock()
+	pool := a.execPool
+	a.execPoolMu.Unlock()
+	if pool != nil {
+		pool.wait(maxWait)
+	}
 }
 
 func (a *Adapter) asyncDispatch() *asyncDispatchPool {
@@ -221,6 +253,7 @@ type asyncDispatchPool struct {
 	sem      chan struct{}
 	queueCap int
 	depth    atomic.Int64
+	wg       sync.WaitGroup
 }
 
 type asyncDispatchItem struct {
@@ -308,12 +341,28 @@ func (r *asyncDispatchReservation) commit(execCtx context.Context, fn func()) {
 	p.depth.Add(1)
 	if !r.lane.active {
 		r.lane.active = true
+		p.wg.Add(1)
 		go p.drainLane(r.laneKey, r.lane)
 	}
 	p.mu.Unlock()
 }
 
+func (p *asyncDispatchPool) wait(maxWait time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 func (p *asyncDispatchPool) drainLane(laneKey string, lane *asyncDispatchLane) {
+	defer p.wg.Done()
 	for {
 		p.mu.Lock()
 		if len(lane.queue) == 0 {
@@ -342,9 +391,13 @@ func (p *asyncDispatchPool) drainLane(laneKey string, lane *asyncDispatchLane) {
 		} else {
 			p.sem <- struct{}{}
 		}
-		if item.ctx == nil || item.ctx.Err() == nil {
-			item.fn()
-		}
-		<-p.sem
+		p.runItem(item)
+	}
+}
+
+func (p *asyncDispatchPool) runItem(item asyncDispatchItem) {
+	defer func() { <-p.sem }()
+	if item.ctx == nil || item.ctx.Err() == nil {
+		item.fn()
 	}
 }

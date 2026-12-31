@@ -29,7 +29,7 @@ var (
 	wsNormalIntakeWorkers  = 8
 	wsFastIntakeWorkers    = 8
 	wsChannelQueueCapacity = 64
-	wsIntakeEnqueueTimeout = 5 * time.Second
+	wsIntakeEnqueueTimeout = 500 * time.Millisecond
 
 	// ErrHeartbeatTimeout is returned when a connection fails to receive an
 	// explicit 0x80 PONG before the next ping interval elapses.
@@ -207,6 +207,8 @@ func (p *wsIntakePool) dropQueueLocked(laneKey string, lane *wsIntakeLane) {
 func (p *wsIntakePool) enqueue(laneKey string, msg *Message) error {
 	deadline := time.NewTimer(p.enqueueTimeout)
 	defer deadline.Stop()
+	retry := time.NewTicker(5 * time.Millisecond)
+	defer retry.Stop()
 
 	for {
 		if err := p.ctx.Err(); err != nil {
@@ -238,7 +240,7 @@ func (p *wsIntakePool) enqueue(laneKey string, msg *Message) error {
 			return p.ctx.Err()
 		case <-deadline.C:
 			return errors.New("octo inbound intake queue full")
-		case <-time.After(5 * time.Millisecond):
+		case <-retry.C:
 		}
 	}
 }

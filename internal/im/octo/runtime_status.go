@@ -75,7 +75,7 @@ func (a *Adapter) setKickReconnectingStatus(interval time.Duration) {
 	status := im.ChannelRuntimeStatus{
 		State:     "reconnecting",
 		ErrorCode: "server_disconnect_12",
-		Message:   fmt.Sprintf("服务端断开连接（原因码 12）；可能存在其他接收端占用，正在每 %d 秒自动恢复连接", secs),
+		Message:   fmt.Sprintf("服务端断开连接（原因码 12）；正在按退避策略自动恢复连接（下次重试 %d 秒后）", secs),
 		UpdatedAt: time.Now(),
 	}
 	a.statusMu.Lock()
