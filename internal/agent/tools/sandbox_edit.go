@@ -263,6 +263,9 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 
 		stat, err := editor.StatSessionFile(ctx, sessionID, clean)
 		if err != nil {
+			if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+				return lost, nil
+			}
 			return &types.ToolResult{
 				Success: false,
 				Error:   fmt.Sprintf("failed to stat %s: %v", clean, err),
@@ -286,6 +289,9 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 
 		raw, err = editor.ReadSessionFile(ctx, sessionID, clean)
 		if err != nil {
+			if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+				return lost, nil
+			}
 			return &types.ToolResult{
 				Success: false,
 				Error:   fmt.Sprintf("failed to read %s: %v", clean, err),
@@ -332,6 +338,9 @@ func (t *EditSandboxFileTool) Execute(ctx context.Context, args json.RawMessage)
 			return &types.ToolResult{Error: err.Error()}, nil
 		}
 		err = writeSandboxVersion(ctx, editor, sessionID, clean, content, previous, input.ExpectedSHA256 != "")
+		if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+			return lost, nil
+		}
 		if errors.Is(err, sandbox.ErrSandboxFileConflict) {
 			if input.ExpectedSHA256 != "" || attempt == sandboxMutationAttempts {
 				return currentSandboxConflict(ctx, editor, sessionID, clean), nil

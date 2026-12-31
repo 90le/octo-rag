@@ -40,22 +40,81 @@ func (b *pinningIMBackend) PinIMContainer(string) func() {
 
 type imCommandBackend struct {
 	*projectTurnTestContainer
-	run func(context.Context) (*sandbox.ExecuteResult, error)
+	run    func(context.Context) (*sandbox.ExecuteResult, error)
+	output []byte
 }
 
-func (b *imCommandBackend) ExecIMShell(ctx context.Context, _, id, _, _ string, _ time.Duration, _ map[string]string) (*sandbox.ExecuteResult, error) {
+// WriteSessionWorkspaceFile stages the output separately from the persistent tree.
+func (b *imCommandBackend) WriteSessionWorkspaceFile(_ context.Context, _, file string, data []byte) error {
+	if file != sandbox.SessionOutputRoot+"/report.txt" {
+		return sandbox.ErrIMProjectInvalid
+	}
+	b.output = data
+	return nil
+}
+
+func (b *imCommandBackend) ExecIMShell(ctx context.Context, _, id, _, workDir string, _ time.Duration, _ map[string]string) (*sandbox.ExecuteResult, error) {
 	if !sandbox.IMRequireRunning(ctx) || id != "container-1" {
 		return nil, types.ErrIMSandboxDenied
+	}
+	if workDir == "relative" {
+		return nil, errors.New("sandbox: work dir \"relative\" must be absolute")
 	}
 	return b.run(ctx)
 }
 
 func (b *imCommandBackend) ReadSessionFileBounded(_ context.Context, _, _ string, _ int64) ([]byte, error) {
+	if b.output != nil {
+		return b.output, nil
+	}
 	return []byte(b.body), nil
 }
 
+func TestIMProjectCommandRecoveryCommitsOutput(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	g, _ := types.IMSandboxGrantFromContext(a.ctx)
+	g.AllowShell = true
+	ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true), t, f, 1, "report.txt")
+	defer func() { _ = turn.Abort(ctx) }()
+	backend := &imCommandBackend{projectTurnTestContainer: b}
+	turn.guard.backend = backend
+	const output = "/workspace/output/report.txt"
+	require.NoError(t, turn.guard.WriteSessionWorkspaceFile(ctx, a.session, output, []byte("ready")))
+	for _, noisy := range []bool{false, true} {
+		call, status := sandbox.WithIMCommandStatus(ctx)
+		backend.run = func(context.Context) (*sandbox.ExecuteResult, error) {
+			// The Docker backend supplies these flags via the per-command carrier.
+			status.WorkspaceIntact = true
+			status.Truncated = noisy
+			if noisy {
+				return &sandbox.ExecuteResult{Stdout: "head\n[output truncated]\ntail"}, nil
+			}
+			return &sandbox.ExecuteResult{Killed: true, ExitCode: 124}, nil
+		}
+		res, err := turn.guard.ExecShellCommand(call, a.session, "job", sandbox.SessionWorkspaceRoot, time.Second, nil)
+		require.NoError(t, err)
+		require.Equal(t, !noisy, res.Killed)
+		require.Equal(t, noisy, status.Truncated)
+		require.True(t, status.WorkspaceIntact)
+		require.False(t, turn.direct.failed.Load())
+		require.Nil(t, turn.direct.failureCause())
+	}
+	data, err := turn.guard.ReadSessionFile(ctx, a.session, output)
+	require.NoError(t, err)
+	require.Equal(t, "ready", string(data))
+	require.NoError(t, turn.MirrorOutput(ctx, "report.txt", data))
+	m, changed, err := turn.Finish(ctx)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Len(t, m.Files, 1)
+	require.Equal(t, "report.txt", m.Files[0].Path)
+	require.Equal(t, digestOf("ready"), m.Files[0].SHA256)
+	require.Equal(t, int32(1), b.starts.Load())
+}
+
 func TestIMGuardedCommandLifecycle(t *testing.T) {
-	for _, scenario := range []string{"timeout", "noisy", "canceled", "revoked", "snapshot"} {
+	for _, scenario := range []string{"timeout", "noisy", "canceled", "revoked", "snapshot", "missing", "unconfirmed", "overflow", "bad_workdir"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newIMWorkspaceTestFixture(t)
 			a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
@@ -77,6 +136,12 @@ func TestIMGuardedCommandLifecycle(t *testing.T) {
 			backend.run = func(context.Context) (*sandbox.ExecuteResult, error) {
 				b.body = "ready"
 				switch scenario {
+				case "missing":
+					return nil, sandbox.ErrIMSandboxNotFound
+				case "unconfirmed":
+					return nil, sandbox.ErrIMStopUnconfirmed
+				case "overflow":
+					return nil, errors.Join(types.ErrIMWorkspaceContainerLost, errors.New("stream overflow"))
 				case "canceled":
 					cancel()
 				case "revoked":
@@ -91,9 +156,34 @@ func TestIMGuardedCommandLifecycle(t *testing.T) {
 			run := func() (*sandbox.ExecuteResult, error) {
 				return turn.guard.ExecShellCommand(call, a.session, "job", sandbox.SessionWorkspaceRoot, time.Second, nil)
 			}
+			if scenario == "bad_workdir" {
+				res, err := turn.guard.ExecShellCommand(call, a.session, "job", "relative", time.Second, nil)
+				require.ErrorContains(t, err, "must be absolute")
+				require.NotErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
+				require.Nil(t, res)
+				require.False(t, turn.direct.failed.Load())
+				require.Nil(t, turn.direct.failureCause())
+				require.Zero(t, b.stops.Load())
+			}
 			res, err := run()
+			if scenario == "missing" || scenario == "unconfirmed" || scenario == "overflow" {
+				require.ErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
+				require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+				require.True(t, turn.direct.failed.Load())
+				turn.direct.markFailedWith(errIMLeaseLost)
+				_, err = turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionOutputRoot)
+				require.ErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
+				require.NotErrorIs(t, err, types.ErrIMWorkspaceLeaseLost)
+				_, changed, err := turn.Finish(ctx)
+				require.False(t, changed)
+				require.ErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
+				require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+				return
+			}
 			if scenario == "revoked" || scenario == "canceled" {
 				require.Error(t, err)
+				require.NotErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
+				require.Nil(t, turn.direct.failureCause())
 				require.Nil(t, res)
 				require.Positive(t, b.stops.Load())
 				return
@@ -182,6 +272,7 @@ func TestIMProjectBoundReadProbeAfterWrite(t *testing.T) {
 		_, err = turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionOutputRoot)
 		require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 		require.Equal(t, write, turn.direct.failed.Load())
+		require.Equal(t, write, errors.Is(err, types.ErrIMWorkspaceContainerLost))
 		b.ensureFn = ensure
 		if write {
 			_, changed, err := turn.Finish(ctx)
@@ -212,6 +303,7 @@ func TestIMProjectReadProbeBeforeBinding(t *testing.T) {
 	_, err := turn.guard.ListSessionFiles(ctx, a.session, sandbox.SessionOutputRoot)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	require.True(t, turn.direct.failed.Load())
+	require.NotErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
 	_, done, starter, err := turn.grant.TurnBarrier.BeginGuardedProjectStart(ctx, true)
 	require.NoError(t, err)
 	done()

@@ -566,6 +566,37 @@ func (m *imGuardedSandbox) guard(ctx context.Context, sessionID string) (context
 	return m.guardKind(ctx, sessionID, imGuardGeneral)
 }
 
+func imBindingLost(err error) bool {
+	return errors.Is(err, sandbox.ErrBoundSandboxChanged) || errors.Is(err, sandbox.ErrIMSandboxNotFound) ||
+		errors.Is(err, sandbox.ErrIMStopUnconfirmed) || errors.Is(err, types.ErrIMSandboxProjectBinding) ||
+		errors.Is(err, types.ErrIMWorkspaceContainerLost)
+}
+
+func imBoundOperationError(ctx context.Context, err error) error {
+	if imBindingLost(err) {
+		return imContainerLost(ctx, err)
+	}
+	return err
+}
+
+// Only call for the already-bound backend, never for admission, startup or
+// an authorization check. Optional output snapshots may time out harmlessly.
+func imContainerLost(ctx context.Context, err error) error {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, types.ErrIMSandboxDenied) ||
+		errors.Is(err, types.ErrIMWorkspaceLeaseLost) || sandbox.IMOutputSnapshotExpired(ctx) {
+		return err
+	}
+	cause := types.ErrIMWorkspaceContainerLost
+	if d := sessionFiles(ctx); d != nil {
+		d.markFailedWith(cause)
+		cause = d.failureCause()
+	}
+	if errors.Is(err, cause) {
+		return errors.Join(types.ErrIMSandboxDenied, err)
+	}
+	return errors.Join(types.ErrIMSandboxDenied, cause, err)
+}
+
 func (m *imGuardedSandbox) guardKind(
 	ctx context.Context, sessionID string, kind imGuardKind,
 ) (context.Context, string, func(), error) {
@@ -670,9 +701,16 @@ func (m *imGuardedSandbox) guardKind(
 		return nil, "", nil, sandbox.ErrIMSandboxNotFound
 	}
 	if err = m.revalidate(ctx, sessionID); err != nil {
+		if overlay != nil && overlay.failed.Load() {
+			return nil, "", nil, errors.Join(types.ErrIMSandboxDenied, err)
+		}
 		return nil, "", nil, err
 	}
 	if err = grant.TurnBarrier.CheckLease(ctx); err != nil {
+		if overlay != nil && errors.Is(err, ErrWorkspaceConflict) && ctx.Err() == nil {
+			overlay.markFailedWith(errIMLeaseLost)
+			return nil, "", nil, overlay.failure(err)
+		}
 		return nil, "", nil, err
 	}
 	lookupCtx := ctx
@@ -698,7 +736,7 @@ func (m *imGuardedSandbox) guardKind(
 		return nil, "", nil, err
 	}
 	if overlay != nil && overlay.failed.Load() {
-		return nil, "", nil, types.ErrIMSandboxDenied
+		return nil, "", nil, overlay.failure(types.ErrIMSandboxDenied)
 	}
 	projectIO := projectActive && kind != imGuardProjectRead
 	// Even a listing can create a container before inspection fails. Once
@@ -712,13 +750,13 @@ func (m *imGuardedSandbox) guardKind(
 			value, tracked := imTurnPins.Load(imTurnPinKey{grant.TurnBarrier, boundProjectID})
 			containerAttempt = !tracked || value.(*imTurnPin).writeAttempted.Load()
 		}
+		if projectBound && (containerAttempt || imBindingLost(err)) {
+			err = imContainerLost(ctx, err)
+		}
 		return nil, "", nil, err
 	}
-	if kind == imGuardProjectRead && sandboxID != frozenProjectID {
-		return nil, "", nil, types.ErrIMSandboxProjectBinding
-	}
 	if projectBound && sandboxID != boundProjectID {
-		return nil, "", nil, types.ErrIMSandboxProjectBinding
+		return nil, "", nil, imContainerLost(ctx, types.ErrIMSandboxProjectBinding)
 	}
 	safeBase := ctx
 	if kind != imGuardGeneral || projectActive || snapshot {
@@ -744,8 +782,11 @@ func (m *imGuardedSandbox) guardKind(
 				sandbox.WithIMExpectedSandbox(checkCtx, sessionID, sandboxID),
 			)
 			checkedID, err := m.backend.EnsureIMSession(checkCtx, sessionID, false)
-			if err != nil || checkedID != sandboxID {
-				return types.ErrIMSandboxDenied
+			if err != nil {
+				return errors.Join(types.ErrIMSandboxDenied, imContainerLost(checkCtx, err))
+			}
+			if checkedID != sandboxID {
+				return imContainerLost(checkCtx, types.ErrIMSandboxProjectBinding)
 			}
 			return nil
 		}
@@ -880,7 +921,7 @@ func (m *imGuardedSandbox) withAuthorizationWatch(
 		}
 		return authErr
 	}
-	return err
+	return imBoundOperationError(ctx, err)
 }
 
 // The generic shell tool cleans work_dir before dispatch. Check the raw
@@ -1194,7 +1235,7 @@ func (m *imGuardedSandbox) WriteSessionWorkspaceFile(ctx context.Context, sid, p
 			return m.backend.WriteSessionWorkspaceFile(call, sid, p, data)
 		})
 	}
-	return m.backend.WriteSessionWorkspaceFile(safe, sid, p, data)
+	return imBoundOperationError(safe, m.backend.WriteSessionWorkspaceFile(safe, sid, p, data))
 }
 
 func (m *imGuardedSandbox) WriteSessionWorkspaceFiles(
@@ -1214,7 +1255,7 @@ func (m *imGuardedSandbox) WriteSessionWorkspaceFiles(
 	if err := types.CheckSharedSandboxCaller(safe); err != nil {
 		return err
 	}
-	return m.backend.WriteSessionWorkspaceFiles(safe, sid, files)
+	return imBoundOperationError(safe, m.backend.WriteSessionWorkspaceFiles(safe, sid, files))
 }
 
 func (m *imGuardedSandbox) RemoveSessionInputPath(ctx context.Context, sid, p string) error {

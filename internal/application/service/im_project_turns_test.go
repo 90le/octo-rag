@@ -12,6 +12,75 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIMProjectTurnTransientRenewalFailure(t *testing.T) {
+	turn := &IMProjectTurn{turn: &WorkspaceTurn{}, direct: &SessionWorkspaceFileStore{}}
+	turn.turn.expiresAt.Store(time.Now().Add(time.Minute).UnixNano())
+	require.False(t, turn.recordRenewFailure(ErrWorkspaceUnavailable, 1))
+	require.False(t, turn.direct.failed.Load())
+	turn.turn.expiresAt.Store(time.Now().Add(-time.Second).UnixNano())
+	require.True(t, turn.recordRenewFailure(ErrWorkspaceUnavailable, 2))
+	require.ErrorIs(t, turn.direct.failureCause(), types.ErrIMWorkspaceLeaseLost)
+	require.ErrorIs(t, turn.direct.failureCause(), ErrWorkspaceConflict)
+}
+
+func TestIMProjectTurnAbortDoesNotPoisonLeaseLost(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	parent := withIMSandboxFreshTurn(a.ctx, true)
+	firstCtx, first, _, _ := openContinuityTurn(parent, t, f, 1, "report.txt")
+	require.NoError(t, first.Abort(firstCtx))
+	g := first.grant
+	g.TurnBarrier = types.NewIMSandboxTurnBarrier()
+	parent = types.WithIMSandboxGrant(first.renewCtx, g)
+	pin, err := first.manager.pinner.Read(parent, a.session)
+	require.NoError(t, err)
+	start := IMProjectTurnStart{TurnID: "abort-race", Fence: workingFence, ReservationTTL: 150 * time.Millisecond}
+	session, err := first.manager.beginGuarded(parent, start, first.guard, g, pin)
+	require.NoError(t, err)
+	turn := session.(*IMProjectTurn)
+	// Hold finishMu to keep Abort blocked before stopRenew while abortCh is closed.
+	turn.finishMu.Lock()
+	abortDone := make(chan error, 1)
+	go func() { abortDone <- turn.Abort(context.WithoutCancel(parent)) }()
+	<-turn.abortCh
+	time.Sleep(250 * time.Millisecond)
+	turn.finishMu.Unlock()
+	require.NoError(t, <-abortDone)
+	require.False(t, turn.leaseLost.Load())
+	require.False(t, turn.direct.failed.Load())
+	require.Nil(t, turn.direct.failureCause())
+}
+
+func TestIMProjectTurnRenewLeaseLost(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	parent := withIMSandboxFreshTurn(a.ctx, true)
+	firstCtx, first, _, _ := openContinuityTurn(parent, t, f, 1, "report.txt")
+	require.NoError(t, first.Abort(firstCtx))
+	g := first.grant
+	g.TurnBarrier = types.NewIMSandboxTurnBarrier()
+	parent = types.WithIMSandboxGrant(first.renewCtx, g)
+	pin, err := first.manager.pinner.Read(parent, a.session)
+	require.NoError(t, err)
+	start := IMProjectTurnStart{TurnID: "renew-loss", Fence: workingFence, ReservationTTL: 600 * time.Millisecond}
+	session, err := first.manager.beginGuarded(parent, start, first.guard, g, pin)
+	require.NoError(t, err)
+	turn := session.(*IMProjectTurn)
+	ctx := turn.Apply(parent)
+	defer func() { _ = turn.Abort(ctx) }()
+	// Simulate an external writer fencing the reservation without cancelling the IM turn.
+	require.NoError(t, turn.turn.Abort(ctx))
+	require.Eventually(t, turn.direct.failed.Load, 3*time.Second, 10*time.Millisecond)
+	require.ErrorIs(t, turn.direct.failureCause(), types.ErrIMWorkspaceLeaseLost)
+	_, err = turn.guard.ReadWorkingProjectFile(ctx, a.session, "/workspace/report.txt", 100)
+	require.ErrorIs(t, err, types.ErrIMWorkspaceLeaseLost)
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	_, changed, err := turn.Finish(ctx)
+	require.False(t, changed)
+	require.ErrorIs(t, err, types.ErrIMWorkspaceLeaseLost)
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+}
+
 func TestIMProjectTurnKeepsCommittedRevisionWhenStopIsUnconfirmed(t *testing.T) {
 	f := newIMWorkspaceTestFixture(t)
 	actor := f.addActor(t, imWorkspaceActorSpec{

@@ -1765,15 +1765,17 @@ func TestScopedIMActiveTurn(t *testing.T) {
 
 type staticSearchSpinTool struct {
 	agenttools.BaseTool
-	calls  int
-	output string
-	data   map[string]any
+	failure string
+	calls   int
+	output  string
+	data    map[string]any
 }
 
 func (t *staticSearchSpinTool) Execute(_ context.Context, _ json.RawMessage) (*types.ToolResult, error) {
 	t.calls++
 	return &types.ToolResult{
-		Success: true,
+		Success: t.failure == "",
+		Error:   t.failure,
 		Output:  t.output,
 		Data:    t.data,
 	}, nil
@@ -1781,6 +1783,7 @@ func (t *staticSearchSpinTool) Execute(_ context.Context, _ json.RawMessage) (*t
 
 type gq23SpinChat struct {
 	mu           sync.Mutex
+	answerAfter  int
 	toolName     string
 	calls        int
 	wrapUpCalls  int
@@ -1805,6 +1808,8 @@ func (m *gq23SpinChat) ChatStream(
 	ch := make(chan types.StreamResponse, 1)
 	if len(opts.Tools) == 0 {
 		m.wrapUpCalls++
+	}
+	if len(opts.Tools) == 0 || m.answerAfter > 0 && m.calls > m.answerAfter {
 		if m.ignoreWrapUp {
 			ch <- types.StreamResponse{
 				ResponseType: types.ResponseTypeAnswer,
@@ -1842,6 +1847,42 @@ func (m *gq23SpinChat) ChatStream(
 	}
 	close(ch)
 	return ch, nil
+}
+
+func TestAgentWorkspaceRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		data                 map[string]any
+		wantTools, wantWraps int
+		ignoreWrapUp         bool
+	}{
+		{"workspace_unhealthy", map[string]any{"workspace_unhealthy": true, "workspace_failure_code": "sandbox_container_lost"}, 1, 1, false},
+		{"ignores_wrap_up", map[string]any{"workspace_unhealthy": true, "workspace_failure_code": "workspace_lease_lost"}, 1, 1, true},
+		{"soft_timeout", map[string]any{"timed_out": true, "workspace_intact": true}, 2, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &gq23SpinChat{toolName: "shell_exec", answerAfter: 2, wrapUpAnswer: "I completed the analysis."}
+			model.ignoreWrapUp = tc.ignoreWrapUp
+			engine := newTestEngine(t, model, withMaxIterations(20))
+			tool := &staticSearchSpinTool{
+				BaseTool: agenttools.NewBaseTool(model.toolName, "test shell", json.RawMessage(`{"type":"object"}`)),
+				data:     tc.data, failure: tc.name,
+			}
+			engine.toolRegistry = agenttools.NewToolRegistry()
+			engine.toolRegistry.RegisterTool(tool)
+			state, err := engine.Execute(t.Context(), "session", "message", "Analyze this file", nil)
+			if tc.ignoreWrapUp {
+				require.ErrorIs(t, err, types.ErrAgentNoProgress)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, model.wrapUpAnswer, state.FinalAnswer)
+			}
+			require.Equal(t, tc.wantTools, tool.calls)
+			require.Equal(t, tc.wantWraps, model.wrapUpCalls)
+			require.Len(t, model.opts, tc.wantTools+1)
+			require.Equal(t, tc.wantWraps == 1, len(model.opts[1].Tools) == 0)
+		})
+	}
 }
 
 func TestGQ23_AgentEngineSearchSpinWrapUp(t *testing.T) {

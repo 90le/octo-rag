@@ -15,6 +15,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,11 +81,14 @@ func TestIMOutputSnapshotDoesNotConsumeParentDeadline(t *testing.T) {
 	})
 }
 
-type timeoutSkillExecutor struct{ timeout time.Duration }
+type timeoutSkillExecutor struct {
+	timeout time.Duration
+	err     error
+}
 
 func (e *timeoutSkillExecutor) ExecApprovedSkill(_ context.Context, _, _, _ string, timeout time.Duration, _ map[string]string) (*sandbox.ExecuteResult, error) {
 	e.timeout = timeout
-	return &sandbox.ExecuteResult{}, nil
+	return &sandbox.ExecuteResult{}, e.err
 }
 
 func TestIMApprovedSkillCommandTimeout(t *testing.T) {
@@ -117,6 +121,115 @@ func TestIMApprovedSkillCommandTimeout(t *testing.T) {
 		require.True(t, result.Success, result.Error)
 		require.Equal(t, time.Duration(want)*time.Second, executor.timeout)
 	}
+	executor.err = errors.Join(types.ErrIMSandboxDenied, types.ErrIMWorkspaceContainerLost)
+	result, err := tool.Execute(ctx, json.RawMessage(`{"skill_name":"report","script":"build.py"}`))
+	require.NoError(t, err)
+	require.Equal(t, true, result.Data["workspace_unhealthy"])
+	require.Equal(t, "sandbox_container_lost", result.Data["workspace_failure_code"])
+}
+
+type lostWorkspaceFiles struct{ err error }
+
+// ListSessionFiles simulates loss during a directory lookup.
+func (f lostWorkspaceFiles) ListSessionFiles(context.Context, string, string) ([]sandbox.RemoteDirEntry, error) {
+	return nil, f.err
+}
+
+// StatSessionFile simulates loss before a read or an edit.
+func (f lostWorkspaceFiles) StatSessionFile(context.Context, string, string) (*sandbox.RemoteStatEntry, error) {
+	return nil, f.err
+}
+
+// ReadSessionFile simulates loss while transferring a file.
+func (f lostWorkspaceFiles) ReadSessionFile(context.Context, string, string) ([]byte, error) {
+	return nil, f.err
+}
+
+// WriteSessionWorkspaceFile simulates loss during a write.
+func (f lostWorkspaceFiles) WriteSessionWorkspaceFile(context.Context, string, string, []byte) error {
+	return f.err
+}
+
+type lostSkillStageStore struct {
+	sandbox.SessionFileStore
+	err error
+}
+
+// StageIMSkillBatch simulates workspace loss while staging an IM skill bundle.
+func (s lostSkillStageStore) StageIMSkillBatch(context.Context, string, string, []sandbox.SessionWorkspaceFile, bool) error {
+	return s.err
+}
+
+// VerifyIMSkill simulates workspace loss while verifying a staged IM skill bundle.
+func (s lostSkillStageStore) VerifyIMSkill(context.Context, string, string, string) (bool, error) {
+	return false, s.err
+}
+
+type lostSkillStageManager struct {
+	sandbox.Manager
+	store sandbox.SessionFileStore
+}
+
+// SessionFileStore returns the failing IM skill staging store.
+func (m lostSkillStageManager) SessionFileStore() sandbox.SessionFileStore { return m.store }
+
+// SessionShellExecutor returns nil because staging fails before shell dispatch.
+func (m lostSkillStageManager) SessionShellExecutor() sandbox.SessionShellExecutor { return nil }
+
+// SessionWorkspaceLayout returns the default remote workspace layout.
+func (m lostSkillStageManager) SessionWorkspaceLayout(context.Context, string) (sandbox.WorkspaceLayout, error) {
+	return sandbox.RemoteWorkspaceLayout(), nil
+}
+
+type stagedTestSkillSource struct {
+	skills.SkillSource
+	tenant *skills.TenantSkillSource
+}
+
+func (s stagedTestSkillSource) StagingIndex(name string) (*skillarchive.Index, error) {
+	return s.tenant.StagingIndex(name)
+}
+
+func TestIMWorkspaceUnhealthyTools(t *testing.T) {
+	var skillZip bytes.Buffer
+	zw := zip.NewWriter(&skillZip)
+	for _, name := range []string{"SKILL.md", "build.py"} {
+		_, err := zw.Create(name)
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	for code, cause := range map[string]error{"sandbox_container_lost": types.ErrIMWorkspaceContainerLost, "workspace_lease_lost": types.ErrIMWorkspaceLeaseLost} {
+		f := lostWorkspaceFiles{errors.Join(types.ErrIMSandboxDenied, fmt.Errorf("private-marker: %w", cause))}
+		tenantSrc := skills.NewTenantSkillSource([]*types.TenantSkillEntity{
+			{ID: "skill-1", Name: "report", Status: types.SkillStatusReady, Enabled: true},
+		}, func(*types.TenantSkillEntity) ([]byte, error) { return skillZip.Bytes(), nil })
+		stageMgr := skills.NewManager(
+			&skills.ManagerConfig{Enabled: true, AllowedSkills: []string{"report"}, StrictStagedIntegrity: true},
+			lostSkillStageManager{store: lostSkillStageStore{err: f.err}},
+		).WithTenantSource(stagedTestSkillSource{SkillSource: tenantSrc, tenant: tenantSrc})
+		require.NoError(t, stageMgr.Initialize(t.Context()))
+		for _, tc := range []struct {
+			run  func(context.Context, json.RawMessage) (*types.ToolResult, error)
+			args string
+		}{
+			{NewShellExecTool(&fakeShellExecutor{err: f.err}, nil).Execute, `{"command":"build"}`},
+			{NewShellExecTool(&fakeShellExecutor{}, nil).WithSkillEnvironment(stageMgr).Execute, `{"skill_name":"report","command":"python3 build.py"}`},
+			{NewListSandboxFilesTool(f).Execute, `{}`},
+			{NewReadFileTool(f).Execute, `{"path":"/workspace/output/report.txt"}`},
+			{NewWriteSandboxFileTool(f, 0).Execute, `{"path":"/workspace/output/report.txt","content":"ok"}`},
+			{NewWriteSandboxFileTool(f, 0).Execute, `{"path":"/workspace/output/report.txt","mode":"append","content":"ok"}`},
+			{NewEditSandboxFileTool(f).Execute, `{"path":"/workspace/output/report.txt","edits":[{"old_string":"ok","new_string":"done"}]}`},
+		} {
+			result, err := tc.run(shellExecTestContext(), json.RawMessage(tc.args))
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.Equal(t, true, result.Data["workspace_unhealthy"], "%s: %s", tc.args, result.Error)
+			require.Equal(t, code, result.Data["workspace_failure_code"])
+			require.NotContains(t, result.Error, "private-marker")
+			require.Contains(t, result.Error, "Do not retry")
+		}
+	}
+	require.Nil(t, imWorkspaceUnhealthyResult(types.ErrIMSandboxDenied))
 }
 
 func TestIMShellExecCommandStatus(t *testing.T) {
@@ -135,6 +248,7 @@ func TestIMShellExecCommandStatus(t *testing.T) {
 	require.Equal(t, 300, result.Data["effective_timeout_sec"])
 	require.Equal(t, true, result.Data["workspace_intact"])
 	require.Equal(t, true, result.Data["truncated"])
+	require.NotContains(t, result.Data, "workspace_unhealthy")
 }
 
 func TestShellExecAllowsWorkDirOutsideWorkspace(t *testing.T) {

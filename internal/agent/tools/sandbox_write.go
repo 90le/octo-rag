@@ -500,10 +500,16 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		previous := ""
 		if mode == writeModeOverwrite && input.ExpectedSHA256 != "" {
 			stat, err := sink.StatSessionFile(ctx, sessionID, clean)
+			if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+				return lost, nil
+			}
 			if err != nil || stat == nil || stat.Type != sandbox.RemoteEntryFile || stat.Size > int64(fileLimit) {
 				return &types.ToolResult{Error: "cannot verify expected_sha256: current file missing, inaccessible or too large; re-read before retrying"}, nil
 			}
 			current, err := sink.ReadSessionFile(ctx, sessionID, clean)
+			if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+				return lost, nil
+			}
 			if err != nil || len(current) > fileLimit {
 				return &types.ToolResult{Error: "cannot verify expected_sha256: current file unreadable or too large"}, nil
 			}
@@ -514,8 +520,8 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 		}
 		if mode == writeModeAppend {
 			existing, appendErr := readForAppend(ctx, sink, sessionID, clean, len(chunk))
-			if appendErr != "" {
-				return &types.ToolResult{Success: false, Error: appendErr}, nil
+			if appendErr != nil {
+				return appendErr, nil
 			}
 			previous = sandboxSHA256(existing)
 			if conflict := sandboxConflict(input.ExpectedSHA256, existing); conflict != nil {
@@ -539,6 +545,9 @@ func (t *WriteSandboxFileTool) Execute(ctx context.Context, args json.RawMessage
 			return &types.ToolResult{Error: err.Error()}, nil
 		}
 		err = writeSandboxVersion(ctx, sink, sessionID, clean, content, previous, input.ExpectedSHA256 != "")
+		if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+			return lost, nil
+		}
 		if errors.Is(err, sandbox.ErrSandboxFileConflict) {
 			if input.ExpectedSHA256 != "" || attempt == sandboxMutationAttempts {
 				return currentSandboxConflict(ctx, sink, sessionID, clean), nil
@@ -653,30 +662,36 @@ func normalizeWriteMode(requested string) (string, string) {
 // which call to repeat.
 func readForAppend(
 	ctx context.Context, sink SandboxFileSink, sessionID, filePath string, chunkBytes int,
-) ([]byte, string) {
+) ([]byte, *types.ToolResult) {
 	stat, err := sink.StatSessionFile(ctx, sessionID, filePath)
+	if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+		return nil, lost
+	}
 	if err != nil || stat == nil {
-		return nil, fmt.Sprintf(
+		return nil, &types.ToolResult{Error: fmt.Sprintf(
 			"cannot append to %s: it does not exist yet (%v). Write the first chunk with mode=%q, then append the rest",
-			filePath, err, writeModeOverwrite)
+			filePath, err, writeModeOverwrite)}
 	}
 	if stat.Type != sandbox.RemoteEntryFile {
-		return nil, fmt.Sprintf("cannot append to %s: it is not a regular file", filePath)
+		return nil, &types.ToolResult{Error: fmt.Sprintf("cannot append to %s: it is not a regular file", filePath)}
 	}
 	// Refuse a known oversized append before downloading the existing file.
 	// Execute still checks the actual bytes in case the file grows after Stat.
 	fileLimit := sandboxMutationLimit(sink, maxSandboxFileBytes)
 	if stat.Size > int64(fileLimit-chunkBytes) {
-		return nil, fmt.Sprintf(
+		return nil, &types.ToolResult{Error: fmt.Sprintf(
 			"appending %d bytes would take %s past the %d-byte file limit (currently %d)",
 			chunkBytes, filePath, fileLimit, stat.Size,
-		)
+		)}
 	}
 	existing, err := sink.ReadSessionFile(ctx, sessionID, filePath)
 	if err != nil {
-		return nil, fmt.Sprintf("cannot append to %s: reading the current contents failed: %v", filePath, err)
+		if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+			return nil, lost
+		}
+		return nil, &types.ToolResult{Error: fmt.Sprintf("cannot append to %s: reading the current contents failed: %v", filePath, err)}
 	}
-	return existing, ""
+	return existing, nil
 }
 
 // Cleanup releases any resources.

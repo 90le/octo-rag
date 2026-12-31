@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -294,6 +295,46 @@ func (t *ReadFileTool) read(ctx context.Context, input ReadFileInput) (*types.To
 	return t.readWorkspace(ctx, input)
 }
 
+// The shared reader formats errors as text. Capture typed failures before
+// formatting, forwarding the original layout, digest and inline-read paths.
+type workspaceReadSource struct {
+	SandboxFileSource
+	lost *types.ToolResult
+}
+
+func (s *workspaceReadSource) capture(err error) error {
+	s.lost = imWorkspaceUnhealthyResult(err)
+	if s.lost != nil {
+		// The reader logs the error before constructing its text result.
+		return errors.New(s.lost.Error)
+	}
+	return err
+}
+
+// SessionWorkspaceLayout preserves the underlying source's access boundaries.
+func (s *workspaceReadSource) SessionWorkspaceLayout(ctx context.Context, sid string) (sandbox.WorkspaceLayout, error) {
+	layout, err := lookupWorkspaceLayout(ctx, sid, s.SandboxFileSource)
+	return layout, s.capture(err)
+}
+
+// StatSessionFileWithDigest forwards the optional verified, single-download stat.
+func (s *workspaceReadSource) StatSessionFileWithDigest(ctx context.Context, sid, file string) (stat *sandbox.RemoteStatEntry, digest string, data []byte, err error) {
+	if source, ok := s.SandboxFileSource.(interface {
+		StatSessionFileWithDigest(context.Context, string, string) (*sandbox.RemoteStatEntry, string, []byte, error)
+	}); ok {
+		stat, digest, data, err = source.StatSessionFileWithDigest(ctx, sid, file)
+	} else {
+		stat, err = s.StatSessionFile(ctx, sid, file)
+	}
+	return stat, digest, data, s.capture(err)
+}
+
+// ReadSessionFile preserves a terminal error on a cache miss.
+func (s *workspaceReadSource) ReadSessionFile(ctx context.Context, sid, file string) ([]byte, error) {
+	data, err := s.SandboxFileSource.ReadSessionFile(ctx, sid, file)
+	return data, s.capture(err)
+}
+
 func (t *ReadFileTool) readWorkspace(ctx context.Context, input ReadFileInput) (*types.ToolResult, error) {
 	if input.LineOffset != 0 {
 		return &types.ToolResult{Error: "line_offset is unavailable for workspace files"}, nil
@@ -312,9 +353,13 @@ func (t *ReadFileTool) readWorkspace(ctx context.Context, input ReadFileInput) (
 	// this page. A parallel read may evict the shared cache before return.
 	source := t.workspace
 	source.mu.Lock()
-	reader := workspaceFileReader{source: source.source, cached: source.cached}
+	call := &workspaceReadSource{SandboxFileSource: source.source}
+	reader := workspaceFileReader{source: call, cached: source.cached}
 	source.mu.Unlock()
 	result, err := reader.read(SandboxFileContext(ctx), input)
+	if call.lost != nil {
+		return call.lost, nil
+	}
 	if err == nil && result != nil && result.Success && reader.cached != nil {
 		source.mu.Lock()
 		source.cached = reader.cached
@@ -336,7 +381,12 @@ func (t *ReadFileTool) readWorkspace(ctx context.Context, input ReadFileInput) (
 }
 
 func (t *ReadFileTool) readSkillResource(ctx context.Context, input ReadFileInput) *types.ToolResult {
-	fail := func(err error) *types.ToolResult { return &types.ToolResult{Success: false, Error: err.Error()} }
+	fail := func(err error) *types.ToolResult {
+		if lost := imWorkspaceUnhealthyResult(err); lost != nil {
+			return lost
+		}
+		return &types.ToolResult{Success: false, Error: err.Error()}
+	}
 	if t.skills == nil || !t.skills.IsEnabled() {
 		return fail(fmt.Errorf("skills are not enabled for this reader"))
 	}
