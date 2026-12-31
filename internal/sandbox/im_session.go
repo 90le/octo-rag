@@ -359,6 +359,8 @@ type IMCommandStatus struct {
 
 type imCommandStatusKey struct{}
 
+// WithIMCommandStatus attaches a per-call IMCommandStatus carrier to ctx for
+// synchronous IM shell or approved-skill executions.
 func WithIMCommandStatus(ctx context.Context) (context.Context, *IMCommandStatus) {
 	status := &IMCommandStatus{}
 	return context.WithValue(ctx, imCommandStatusKey{}, status), status
@@ -374,10 +376,14 @@ func WithIMOutputSnapshotTimeout(parent context.Context, timeout time.Duration) 
 	return context.WithTimeoutCause(context.WithValue(parent, imSnapshotParentKey{}, parent), timeout, errIMSnapshotDeadline)
 }
 
+// IsIMOutputSnapshot reports whether ctx was created for an optional IM output
+// directory snapshot probe.
 func IsIMOutputSnapshot(ctx context.Context) bool {
 	return ctx.Value(imSnapshotParentKey{}) != nil
 }
 
+// IMOutputSnapshotExpired reports whether an optional IM output snapshot probe
+// hit its own deadline while its parent context is still active.
 func IMOutputSnapshotExpired(ctx context.Context) bool {
 	parent, ok := ctx.Value(imSnapshotParentKey{}).(context.Context)
 	return ok && parent.Err() == nil && context.Cause(ctx) == errIMSnapshotDeadline

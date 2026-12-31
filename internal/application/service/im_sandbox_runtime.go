@@ -583,7 +583,7 @@ func (m *imGuardedSandbox) guardKind(
 		}
 		// Admission errors affect only this call. Publish a failed container
 		// attempt before releasing the barrier so Finish cannot commit it as text.
-		if containerAttempt && !(snapshot && sandbox.IMOutputSnapshotExpired(ctx)) {
+		if containerAttempt && (!snapshot || !sandbox.IMOutputSnapshotExpired(ctx)) {
 			if d := sessionFiles(ctx); d != nil {
 				d.markFailed()
 			}
