@@ -12,6 +12,7 @@ import (
 )
 
 func TestOctoQuestionStripsOnlyNativeCurrentBotMentions(t *testing.T) {
+	t.Parallel()
 	a, err := NewAdapter("bf_test", "bot")
 	require.NoError(t, err)
 	botLabel, otherLabel := "@Octo 小丘", "@其他人"
@@ -71,6 +72,7 @@ func TestOctoQuestionStripsOnlyNativeCurrentBotMentions(t *testing.T) {
 }
 
 func TestOctoQuestionKeepsRichTextImageWhileRemovingRoutingMention(t *testing.T) {
+	t.Parallel()
 	a, err := NewAdapter("bf_test", "bot")
 	require.NoError(t, err)
 	body := json.RawMessage(`{"type":14,"plain":"[图片]@Octo 小丘","content":[
@@ -87,6 +89,7 @@ func TestOctoQuestionKeepsRichTextImageWhileRemovingRoutingMention(t *testing.T)
 }
 
 func TestQuestionWithoutBotMentionAndCommandTrailingSpace(t *testing.T) {
+	t.Parallel()
 	a, err := NewAdapter("bf_test", "bot_uid_a")
 	require.NoError(t, err)
 

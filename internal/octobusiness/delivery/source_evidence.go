@@ -2,7 +2,10 @@ package delivery
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/octobusiness/shared"
@@ -15,6 +18,9 @@ import (
 // against current tenant, lifecycle and release state.
 func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.SourceEvidenceCheck) error {
 	if ctx == nil || ctx.Err() != nil {
+		return shared.ErrSourceEvidenceDenied
+	}
+	if len(check.QualityJSON) > shared.QualityTurnMaxBytes {
 		return shared.ErrSourceEvidenceDenied
 	}
 	tenant := check.TenantID
@@ -40,7 +46,7 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 	hasQuality := false
 	if raw := strings.TrimSpace(check.QualityJSON); raw != "" {
 		hasQuality = true
-		if len(raw) > shared.QualityTurnMaxBytes || json.Unmarshal([]byte(raw), &quality) != nil ||
+		if raw == "null" || json.Unmarshal([]byte(raw), &quality) != nil ||
 			len(quality.Sources) > shared.QualityTurnMaxSources || quality.Status == "failed" || quality.Truncated {
 			return shared.ErrSourceEvidenceDenied
 		}
@@ -56,6 +62,7 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 	}
 
 	verified := 0
+	parents := map[string]string{}
 	documentRefs := map[string]bool{}
 	verifiedDocuments := map[string]bool{}
 	var verifyReference func(context.Context, *types.SearchResult, int) (bool, error)
@@ -99,23 +106,13 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 			}
 			return count > 0, nil
 		}
-		var doc types.Knowledge
-		if err := db.WithContext(call).Where("id = ? AND tenant_id = ?", ref.KnowledgeID, tenant).First(&doc).Error; err != nil ||
-			doc.TenantID != tenant || !types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != ref.KnowledgeBaseID {
+		if ref.Content == "" || ref.ContentRevision < 0 {
 			return false, shared.ErrSourceEvidenceDenied
 		}
-		var chunk types.Chunk
-		if err := db.WithContext(call).Where("id = ? AND tenant_id = ?", ref.ID, tenant).First(&chunk).Error; err != nil ||
-			chunk.KnowledgeBaseID != ref.KnowledgeBaseID || chunk.KnowledgeID != ref.KnowledgeID {
-			return false, shared.ErrSourceEvidenceDenied
+		if err := verifyIMChunk(call, db, tenant, ref.KnowledgeBaseID, ref.ID, ref.KnowledgeID, ref, check.OpenOriginals != ""); err != nil {
+			return false, err
 		}
-		if check.OpenOriginals != "" {
-			if !types.IsCurrentIMTextChunk(&doc, &chunk, ref) {
-				return false, shared.ErrSourceEvidenceDenied
-			}
-		} else if !types.IsCurrentCitedChunk(&doc, &chunk, ref) {
-			return false, shared.ErrSourceEvidenceDenied
-		}
+		parents[ref.KnowledgeBaseID+"\x00"+ref.ID] = ref.KnowledgeID
 		return true, nil
 	}
 
@@ -127,7 +124,7 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 		knowledgeRefs++
 		ok, err := verifyReference(ctx, ref, 0)
 		if err != nil {
-			return shared.ErrSourceEvidenceDenied
+			return err
 		}
 		if ok {
 			verified++
@@ -160,21 +157,14 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 		case source.DocumentID != "":
 			if err := verifyIMDocumentProof(ctx, db, tenant, check.OpenOriginals, source.Library, source.DocumentID,
 				source.DocumentVersion, source.DocumentDigest, source.DocumentPages); err != nil {
-				return shared.ErrSourceEvidenceDenied
+				return err
 			}
 			verifiedDocuments[source.Library+"\x00"+source.DocumentID] = true
 			verified++
 		case source.ChunkID != "":
-			var chunk types.Chunk
-			if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", source.ChunkID, tenant).First(&chunk).Error; err != nil ||
-				chunk.KnowledgeBaseID != source.Library || chunk.DeletedAt.Valid || !chunk.IsEnabled ||
-				(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") || chunk.Content == "" {
-				return shared.ErrSourceEvidenceDenied
-			}
-			var doc types.Knowledge
-			if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", chunk.KnowledgeID, tenant).First(&doc).Error; err != nil ||
-				doc.TenantID != tenant || !types.IsCurrentReferenceDocument(&doc) || doc.KnowledgeBaseID != source.Library {
-				return shared.ErrSourceEvidenceDenied
+			parent := parents[source.Library+"\x00"+source.ChunkID]
+			if err := verifyIMChunk(ctx, db, tenant, source.Library, source.ChunkID, parent, nil, false); err != nil {
+				return err
 			}
 			verified++
 		case source.WikiSlug != "":
@@ -185,9 +175,11 @@ func VerifyIMSourceEvidence(ctx context.Context, db *gorm.DB, check shared.Sourc
 			if err := db.WithContext(ctx).
 				Where("tenant_id = ? AND knowledge_base_id = ? AND slug = ? AND status = ? AND deleted_at IS NULL",
 					tenant, source.Library, source.WikiSlug, types.WikiPageStatusPublished).
-				First(&page).Error; err != nil || page.TenantID != tenant || page.KnowledgeBaseID != source.Library ||
-				!types.WikiEvidenceCurrent(ctx, db, tenant, &page, source.SourceDocs, source.Version, source.Digest) {
-				return shared.ErrSourceEvidenceDenied
+				First(&page).Error; err != nil {
+				return sourceReadError(err)
+			}
+			if err := verifyWikiContributors(ctx, db, tenant, &page, source); err != nil {
+				return err
 			}
 			verified++
 		default:
@@ -213,17 +205,19 @@ func isWebSourceReference(ref *types.SearchResult) bool {
 func verifyIMDocumentProof(
 	ctx context.Context, db *gorm.DB, tenant uint64, openOriginals, library, documentID, version, digest, pages string,
 ) error {
-	if db == nil || library == "" || documentID == "" || version == "" || len(digest) != 64 ||
+	if db == nil || library == "" || documentID == "" || len(version) != 64 || len(digest) != 64 ||
 		!types.ValidateDocumentPages(pages) || openOriginals == "" {
 		return shared.ErrSourceEvidenceDenied
 	}
-	var doc types.Knowledge
-	if err := db.WithContext(ctx).
-		Where("id = ? AND tenant_id = ?", documentID, tenant).
-		First(&doc).Error; err != nil || doc.TenantID != tenant || doc.KnowledgeBaseID != library ||
-		!types.IsCurrentReferenceDocument(&doc) ||
-		types.KnowledgeDistributionFingerprint(&doc) != version {
+	if _, err := hex.DecodeString(version); err != nil {
 		return shared.ErrSourceEvidenceDenied
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return shared.ErrSourceEvidenceDenied
+	}
+	doc, err := currentIMDocument(ctx, db, tenant, library, documentID)
+	if err != nil {
+		return err
 	}
 	resourceID := doc.FilePath
 	if types.IsIMOriginalsLiveMode(openOriginals) && doc.IsManual() {
@@ -232,10 +226,158 @@ func verifyIMDocumentProof(
 	if resourceID == "" {
 		return shared.ErrSourceEvidenceDenied
 	}
-	if err := octointegration.NewStore(db).VerifyOpenOriginalDigest(
+	store := octointegration.NewStore(db)
+	// A generated answer may outlive a live document edit. A pinned release
+	// still requires its original approval, and an unchanged proof must match.
+	if types.IsIMOriginalsLiveMode(openOriginals) {
+		current, err := store.CheckOpenOriginal(ctx, tenant, openOriginals, library, documentID, resourceID)
+		if err != nil {
+			return sourceReadError(err)
+		}
+		if version == types.KnowledgeDistributionFingerprint(doc) && current != digest {
+			return shared.ErrSourceEvidenceDenied
+		}
+		return nil
+	}
+	if version != types.KnowledgeDistributionFingerprint(doc) {
+		return shared.ErrSourceEvidenceDenied
+	}
+	if err := store.VerifyOpenOriginalDigest(
 		ctx, tenant, openOriginals, library, documentID, resourceID, digest,
 	); err != nil {
 		return shared.ErrSourceEvidenceDenied
+	}
+	return nil
+}
+
+// Keep database details out of public failures while allowing the caller to
+// retry an interrupted read. A missing row is an authorization failure.
+type sourceReadUnavailable struct{}
+
+// Error omits the underlying query and identifiers.
+func (sourceReadUnavailable) Error() string { return "source verification unavailable" }
+
+// Temporary identifies an interrupted read to the completion guard.
+func (sourceReadUnavailable) Temporary() bool { return true }
+
+func sourceReadError(err error) error {
+	if errors.Is(err, shared.ErrSourceEvidenceDenied) || errors.Is(err, types.ErrIMSandboxDenied) || errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, types.ErrOriginalNotReleased) || errors.Is(err, octointegration.ErrInvalid) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return shared.ErrSourceEvidenceDenied
+	}
+	return sourceReadUnavailable{}
+}
+
+func currentIMDocument(ctx context.Context, db *gorm.DB, tenant uint64, kb, id string) (*types.Knowledge, error) {
+	var doc types.Knowledge
+	if err := db.WithContext(ctx).Where("tenant_id = ? AND knowledge_base_id = ? AND id = ?", tenant, kb, id).Take(&doc).Error; err != nil {
+		return nil, sourceReadError(err)
+	}
+	if !types.IsCurrentReferenceDocument(&doc) {
+		return nil, shared.ErrSourceEvidenceDenied
+	}
+	return &doc, nil
+}
+
+func verifyIMChunk(ctx context.Context, db *gorm.DB, tenant uint64, kb, id, parent string, ref *types.SearchResult, textOnly bool) error {
+	// A generation switch soft-deletes the previous rows. Read their
+	// identity only for attribution, never use their text as live content.
+	var chunk types.Chunk
+	tx := db.WithContext(ctx)
+	err := tx.Unscoped().Where("tenant_id = ? AND id = ?", tenant, id).Take(&chunk).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && parent != "" {
+		// A foreign ID is not a missing chunk. Do not read its content.
+		var existing int64
+		if err := tx.Unscoped().Model(&types.Chunk{}).Where("id = ?", id).Count(&existing).Error; err != nil {
+			return sourceReadError(err)
+		}
+		if existing != 0 {
+			return shared.ErrSourceEvidenceDenied
+		}
+		doc, err := currentIMDocument(ctx, db, tenant, kb, parent)
+		if err != nil {
+			return err
+		}
+		if doc.ActiveParseGeneration <= 0 || doc.Type == types.KnowledgeTypeFAQ {
+			return shared.ErrSourceEvidenceDenied
+		}
+		if textOnly && ref != nil && ref.ChunkType != "" &&
+			ref.ChunkType != string(types.ChunkTypeText) && ref.ChunkType != string(types.ChunkTypeFAQ) {
+			return shared.ErrSourceEvidenceDenied
+		}
+		return nil
+	}
+	if err != nil {
+		return sourceReadError(err)
+	}
+	if chunk.TenantID != tenant || chunk.KnowledgeBaseID != kb || chunk.KnowledgeID == "" || parent != "" && chunk.KnowledgeID != parent {
+		return shared.ErrSourceEvidenceDenied
+	}
+	doc, err := currentIMDocument(ctx, db, tenant, kb, chunk.KnowledgeID)
+	if err != nil {
+		return err
+	}
+	if chunk.DeletedAt.Valid {
+		// Only a reparse disables and retires an earlier generation. A
+		// manual deletion in the current generation revokes the citation.
+		if doc.ActiveParseGeneration <= 0 || doc.Type == types.KnowledgeTypeFAQ ||
+			chunk.ParseGeneration >= doc.ActiveParseGeneration || chunk.IsEnabled {
+			return shared.ErrSourceEvidenceDenied
+		}
+		if textOnly && chunk.ChunkType != types.ChunkTypeText && chunk.ChunkType != types.ChunkTypeFAQ {
+			return shared.ErrSourceEvidenceDenied
+		}
+		return nil
+	}
+	if chunk.ParseGeneration != doc.ActiveParseGeneration || !chunk.IsEnabled ||
+		chunk.Content == "" || chunk.IndexStatus != "" && chunk.IndexStatus != "ready" {
+		return shared.ErrSourceEvidenceDenied
+	}
+	if ref != nil {
+		validate := types.IsCurrentCitedChunk
+		if textOnly {
+			validate = types.IsCurrentIMTextChunk
+		}
+		if !validate(doc, &chunk, ref) {
+			return shared.ErrSourceEvidenceDenied
+		}
+	}
+	return nil
+}
+
+func verifyWikiContributors(ctx context.Context, db *gorm.DB, tenant uint64, page *types.WikiPage, source shared.QualitySource) error {
+	ids := page.SourceKnowledgeIDs()
+	if len(ids) != len(page.SourceRefs) {
+		return shared.ErrSourceEvidenceDenied
+	}
+	switch source.SourceDocs {
+	case "":
+		// Without a read-time list a changed page cannot identify removed contributors.
+		if page.Version != source.Version || types.WikiContentDigest(page.Content) != source.Digest {
+			return shared.ErrSourceEvidenceDenied
+		}
+	case types.WikiSourceDocsNone:
+	default:
+		original, ok := types.ParseWikiSourceDocs(source.SourceDocs)
+		if !ok {
+			return shared.ErrSourceEvidenceDenied
+		}
+		ids = append(ids, original...)
+	}
+	slices.Sort(ids)
+	for batch := range slices.Chunk(slices.Compact(ids), 128) {
+		var docs []types.Knowledge
+		if err := db.WithContext(ctx).Where("tenant_id = ? AND knowledge_base_id = ? AND id IN ?", tenant, source.Library, batch).Find(&docs).Error; err != nil {
+			return sourceReadError(err)
+		}
+		if len(docs) != len(batch) {
+			return shared.ErrSourceEvidenceDenied
+		}
+		for j := range docs {
+			if !types.IsCurrentReferenceDocument(&docs[j]) {
+				return shared.ErrSourceEvidenceDenied
+			}
+		}
 	}
 	return nil
 }

@@ -13,6 +13,7 @@ import (
 )
 
 func TestTransportRecoveryPreservesKickAndAuthenticationStop(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		failure   error
@@ -67,6 +68,7 @@ func TestTransportRecoveryPreservesKickAndAuthenticationStop(t *testing.T) {
 }
 
 func TestRegistrationRetryAndCredentialFailure(t *testing.T) {
+	t.Parallel()
 	for _, code := range []int{401, 403, 429, 500, 503} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			calls := 0

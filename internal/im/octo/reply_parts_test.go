@@ -11,6 +11,7 @@ import (
 )
 
 func TestOctoReplyPartsQuoteAndRecover(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, room string
 		kind       byte
@@ -58,6 +59,7 @@ func TestOctoReplyPartsQuoteAndRecover(t *testing.T) {
 }
 
 func TestOctoReplyPartsReauthorizeAndBind(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	a, p := scenarioAdapter(t, supportedProgressProfile)
 	msg := scenarioInput(t, a, "alice", "22", "room", 2)
@@ -84,6 +86,7 @@ func TestOctoReplyPartsReauthorizeAndBind(t *testing.T) {
 }
 
 func TestOctoReplyPartsRevocationWithholdsAssistantAndArtifacts(t *testing.T) {
+	t.Parallel()
 	a, msg, scope, calls := completionInboxAdapter(t, nil)
 	require.NoError(t, a.db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}))
 	completionInboxRow(t, a, msg, scope, "processing", "", false)
@@ -131,6 +134,7 @@ func TestOctoReplyPartsRevocationWithholdsAssistantAndArtifacts(t *testing.T) {
 }
 
 func TestOctoReplyPartsDefaultAndUnquotable(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	a, p := scenarioAdapter(t, supportedProgressProfile)
 	msg := scenarioInput(t, a, "alice", "25", "room", 2)
@@ -151,6 +155,7 @@ func TestOctoReplyPartsDefaultAndUnquotable(t *testing.T) {
 }
 
 func TestOctoReplyPartsCancelBetweenResults(t *testing.T) {
+	t.Parallel()
 	a, p := scenarioAdapter(t, supportedProgressProfile)
 	msg := scenarioInput(t, a, "alice", "27", "room", 2)
 	ctx, cancel := context.WithCancel(t.Context())

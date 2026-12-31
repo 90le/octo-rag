@@ -19,6 +19,7 @@ import (
 )
 
 func TestFixedTeamProductTicketOnlyDispatchesOnce(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	rt := registerTestProductExecutor(t, f)
 	id := strings.TrimPrefix(f.activate(t, "Example", "expert_bot"), "/targets/")
@@ -134,6 +135,7 @@ func TestFixedTeamProductTicketOnlyDispatchesOnce(t *testing.T) {
 }
 
 func TestFixedTeamOnlyAdmitsApprovedProductRevisions(t *testing.T) {
+	t.Parallel()
 	p := im.FixedProductPlan{Team: im.OctoTeamTemplate{FixedTeam: &im.OctoFixedTeam{Seats: []im.OctoTeamSeat{
 		{Kind: im.OctoTeamProduct, Ref: "current", Revision: 1},
 		{Kind: im.OctoTeamProduct, Ref: "changed", Revision: 2},
@@ -152,13 +154,14 @@ func TestFixedTeamOnlyAdmitsApprovedProductRevisions(t *testing.T) {
 }
 
 func TestFixedTeamLocalAndTwoProducts(t *testing.T) {
+	t.Parallel()
 	t.Run("rollback", func(t *testing.T) { runMixedTeam(t, false) })
 	t.Run("partial_files", func(t *testing.T) { runMixedTeam(t, true) })
 }
 
 func runMixedTeam(t *testing.T, withFiles bool) {
 	dir := t.TempDir()
-	f := newRelayFlow(t)
+	f := newRelayFlowDisk(t)
 	rt := collaboration.New(collaboration.NewStore(f.a.db), func(_ context.Context, w collaboration.Work) (collaboration.Result, error) {
 		if w.Member.Name != "local" || w.Run.Query != "local question" {
 			return collaboration.Result{}, collaboration.ErrScope

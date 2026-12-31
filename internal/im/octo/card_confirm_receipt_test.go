@@ -29,6 +29,7 @@ func receiptRoute(t *testing.T, a *Adapter) func(context.Context, *im.IncomingMe
 }
 
 func TestCardConfirmationReceiptAcrossPollsAndDeliveryRecovery(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		action, opposite, status string
 		mutations                int32
@@ -123,6 +124,7 @@ func TestCardConfirmationReceiptAcrossPollsAndDeliveryRecovery(t *testing.T) {
 }
 
 func TestCardConfirmationFirstAdmissionOwnsPendingDecision(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	a, p, calls := confirmationFixture(t)
 	route := receiptRoute(t, a)
@@ -153,6 +155,7 @@ func TestCardConfirmationFirstAdmissionOwnsPendingDecision(t *testing.T) {
 }
 
 func TestCardConfirmationLegacyQueueHasOneReceipt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	a, p, calls := confirmationFixture(t)
 	route := receiptRoute(t, a)
@@ -182,6 +185,7 @@ func TestCardConfirmationLegacyQueueHasOneReceipt(t *testing.T) {
 }
 
 func TestCardConfirmationRejectedPreviewOffersTextCancellation(t *testing.T) {
+	t.Parallel()
 	a, p, _ := confirmationFixture(t)
 	ctx := context.Background()
 	var previews atomic.Int32

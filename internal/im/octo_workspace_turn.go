@@ -373,6 +373,14 @@ func (s *Service) validateIMProjectResumeSources(
 		Session: turn.req.session, CustomAgent: turn.req.agent,
 		KnowledgeBaseIDs: kbIDs,
 	}
+	if validator, ok := s.sessionService.(interface {
+		ValidateIMProjectCommitSources(context.Context, *types.QARequest, []types.ResumeSource) error
+	}); ok {
+		if validator.ValidateIMProjectCommitSources(ctx, req, sources) != nil {
+			return ErrScopeDenied
+		}
+		return nil
+	}
 	// The project layer requires published reference documents only. A
 	// management-only draft can still be used by the ordinary tools, but it
 	// cannot enter long-lived project provenance.
@@ -629,6 +637,79 @@ func projectPlanCurrent(ctx context.Context, msg *types.Message, expected *teamP
 	return err == nil && allowed && (plan == expected || (plan != nil && expected != nil && *plan == *expected))
 }
 
+func imProjectDenied(err error) bool {
+	return errors.Is(err, ErrScopeDenied) || errors.Is(err, ErrOctoDenied) || errors.Is(err, event.ErrCompletionEvidence) ||
+		errors.Is(err, types.ErrIMSandboxDenied) || errors.Is(err, appservice.ErrWorkspaceSourceProvenance) ||
+		errors.Is(err, types.ErrOriginalNotReleased) || errors.Is(err, types.ErrOriginalVersionChanged) ||
+		errors.Is(err, errOctoTaskStopped) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func checkIMProjectBoundary(ctx context.Context) error {
+	if err := authorizeOctoTaskSideEffect(ctx); err != nil {
+		return err
+	}
+	return event.CheckCompletionEvidence(ctx)
+}
+
+// Explicit workspace copies have a status-only failure contract. Withhold
+// derived data and close the shared run gate before returning that status to
+// the finalizer. No following attachment or text delivery can use this run.
+func withholdIMWorkspaceCopies(ctx context.Context, msg *types.Message, notice string) (context.Context, string, error) {
+	ctx = event.EnsureCompletionEvidence(ctx)
+	event.DenyCompletionEvidence(ctx)
+	msg.WithholdDerivedOutput()
+	ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
+	return ctx, notice, nil
+}
+
+// A storage error may be reported alongside the answer only while its
+// independent authorization still holds, including any inherited sources.
+func (s *Service) verifyIMProjectTextBoundary(ctx context.Context, revisionID string) error {
+	if gateErr := checkIMProjectBoundary(ctx); gateErr != nil {
+		return gateErr
+	}
+	if proof := imSourceProofFromContext(ctx); proof != nil && proof.check(ctx) != nil {
+		return ErrScopeDenied
+	}
+	if types.CheckOriginalInputs(ctx) != nil {
+		return ErrScopeDenied
+	}
+	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && grant.Revalidate(ctx) != nil {
+		return ErrScopeDenied
+	}
+	if st := imTurnStateFromContext(ctx); st != nil && st.outputBinding != nil {
+		if _, checkErr := st.outputBinding.recheck(ctx); checkErr != nil {
+			return ErrScopeDenied
+		}
+	}
+	if revisionID != "" && (s.projectTurns == nil || s.projectTurns.VerifyRevision(ctx, revisionID) != nil) {
+		return ErrScopeDenied
+	}
+	return nil
+}
+
+func (s *Service) imProjectSaveFailure(ctx context.Context, turn appservice.IMProjectTurnSession, answer string, err error) (context.Context, string, error) {
+	if imProjectDenied(err) {
+		return ctx, "", err
+	}
+	if gateErr := s.verifyIMProjectTextBoundary(ctx, turn.HeadRevision()); gateErr != nil {
+		return ctx, "", gateErr
+	}
+	ctx = withIMTurnState(ctx, func(st *imTurnState) {
+		st.projectTurnFinished = true
+		st.projectDeliveryBlocked = true
+		st.projectOutputStage = nil
+	})
+	notice := "项目保存未确认"
+	switch {
+	case errors.Is(err, sandbox.ErrIMProjectCapacity):
+		notice = "项目超出容量限制，未保存本轮更改"
+	case errors.Is(err, appservice.ErrWorkspaceConflict):
+		notice = "项目版本冲突，未保存本轮更改"
+	}
+	return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), notice+"。本轮未登记成品，未发送附件。"), nil
+}
+
 // finishIMProjectTurn first stages raw outputs while the sandbox is still
 // open, then seals project writes, reads a frozen snapshot, commits the
 // project revision, and finally stops the container through SealProject.
@@ -642,6 +723,10 @@ func (s *Service) finishIMProjectTurn(
 ) (context.Context, string, error) {
 	if turn == nil {
 		return ctx, answer, nil
+	}
+	if err := checkIMProjectBoundary(ctx); err != nil {
+		s.abortIMProjectTurn(ctx, turn)
+		return ctx, "", err
 	}
 	proof := imSourceProofFromContext(ctx)
 	if proof != nil {
@@ -685,6 +770,10 @@ func (s *Service) finishIMProjectTurn(
 	// Staged outputs require preflight even when the project is unchanged.
 	// For text alone, the sealed commit validates sources only on a mutation.
 	texts, files, snapshot, stageErr := stage.snapshotOutputs()
+	if imProjectDenied(stageErr) {
+		s.abortIMProjectTurn(ctx, turn)
+		return ctx, "", stageErr
+	}
 	var skipped []string
 	// Commit only the batch whose sources are checked at this seal.
 	if stage != nil {
@@ -733,8 +822,13 @@ func (s *Service) finishIMProjectTurn(
 		})
 	}
 	var mirrored map[string]string
-	if st := imTurnStateFromContext(ctx); allowOutputs && stage != nil && st != nil && !st.prohibitPersistence && projectPlanCurrent(ctx, msg, plan) {
+	_, canMirror := turn.(imProjectOutputMirror)
+	if st := imTurnStateFromContext(ctx); canMirror && allowOutputs && stage != nil && st != nil && !st.prohibitPersistence && projectPlanCurrent(ctx, msg, plan) {
 		mirrored = mirrorIMProjectOutputs(ctx, turn, texts, files)
+		if mirrored == nil {
+			s.abortIMProjectTurn(ctx, turn)
+			return ctx, "", ErrScopeDenied
+		}
 	}
 	manifest, changed, finishErr := turn.Finish(ctx)
 	stopUnconfirmed := false
@@ -743,12 +837,18 @@ func (s *Service) finishIMProjectTurn(
 			changed, manifest != nil, imLogReason(finishErr))
 		if !changed || manifest == nil {
 			s.abortIMProjectTurn(ctx, turn)
-			return ctx, answer, finishErr
+			return s.imProjectSaveFailure(ctx, turn, answer, finishErr)
+		}
+		if imProjectDenied(finishErr) {
+			return ctx, "", finishErr
 		}
 		// A committed revision is never rolled back or retried because the
 		// post-commit container stop was not confirmed. The outer turn lock
 		// retains/quarantines that stop and reconciles it.
 		stopUnconfirmed = true
+	}
+	if err := checkIMProjectBoundary(ctx); err != nil {
+		return ctx, "", err
 	}
 	revisionID := ""
 	if changed && manifest != nil {
@@ -773,6 +873,11 @@ func (s *Service) finishIMProjectTurn(
 		}
 	}
 	autoDelivery := imProjectAutoDeliveryAllowed(ctx, stopUnconfirmed)
+	if !autoDelivery {
+		if err := checkIMProjectBoundary(ctx); err != nil {
+			return ctx, "", err
+		}
+	}
 	receiptState := "saved"
 	if autoDelivery {
 		receiptState = "unknown"
@@ -792,34 +897,61 @@ func (s *Service) finishIMProjectTurn(
 		s.projectOutputReceipt = receiptState
 	})
 	if stage != nil && msg != nil {
-		if err := stage.verifySelections(ctx, turn); err != nil || len(selected) > 0 && (revisionID == "" || (!autoDelivery && !stopUnconfirmed)) {
+		if err := stage.verifySelections(ctx, turn); err != nil {
+			return ctx, "", err
+		}
+		if len(selected) > 0 && (revisionID == "" || (!autoDelivery && !stopUnconfirmed)) {
 			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
 			return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), "文件版本或投递授权已变化，未发送附件。请重新核对后再发送。"), nil
 		}
 		artifacts, partial, err := s.commitIMProjectOutputs(ctx, msg, stage, plan, turn)
 		if err != nil {
 			ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
-			if changed || len(selected) > 0 {
-				// The project revision is already durable. Output registration
-				// failure is reported without turning the saved project into
-				// a failed/retryable commit.
-				notice := "成品登记未确认，未发送附件。"
-				if changed {
-					notice = "项目已保存，但" + notice
-				}
-				if stopUnconfirmed {
-					notice += "沙箱停止未确认，系统会隔离核验，且不会重放项目提交。"
-				}
-				return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), notice), nil
+			const failure = "成品登记未确认，未发送附件。"
+			// Workspace permits deliberately hide revocations behind the
+			// same error as an unavailable revision. Never downgrade it.
+			unavailable := errors.Is(err, appservice.ErrWorkspaceUnavailable)
+			if len(selected) > 0 && (errors.Is(err, ErrScopeDenied) || unavailable) {
+				return withholdIMWorkspaceCopies(ctx, msg, failure)
 			}
-			return ctx, answer, err
+			if imProjectDenied(err) {
+				return ctx, "", err
+			}
+			if unavailable || s.verifyIMProjectTextBoundary(ctx, revisionID) != nil ||
+				len(selected) > 0 && stage.verifySelections(ctx, turn) != nil {
+				if len(selected) > 0 {
+					return withholdIMWorkspaceCopies(ctx, msg, failure)
+				}
+				return ctx, "", ErrScopeDenied
+			}
+			notice := failure
+			if changed {
+				notice = "项目已保存，但" + notice
+			}
+			if stopUnconfirmed {
+				notice += "沙箱停止未确认，系统会隔离核验，且不会重放项目提交。"
+			}
+			return ctx, appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), notice), nil
 		}
 		if len(artifacts) > 0 {
+			if err := checkIMProjectBoundary(ctx); err != nil {
+				return ctx, "", err
+			}
 			stage.publish(ctx, msg, artifacts)
 			if autoDelivery {
-				ctx, answer = s.deliverIMProjectOutputs(ctx, turn, msg, manifest, artifacts, partial, answer, plan, mirrored)
+				ctx, answer, err = s.deliverIMProjectOutputs(ctx, turn, msg, manifest, artifacts, partial, answer, plan, mirrored)
+				if err != nil {
+					if len(selected) > 0 && errors.Is(err, ErrScopeDenied) {
+						return withholdIMWorkspaceCopies(ctx, msg, "文件授权复核未通过，已停止发送。")
+					}
+					if errors.Is(err, appservice.ErrWorkspaceUnavailable) {
+						event.DenyCompletionEvidence(ctx)
+						msg.WithholdDerivedOutput()
+					}
+					return ctx, "", err
+				}
 			} else {
-				answer = savedOutputAnswer(ctx, msg, partial)
+				answer = appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), savedOutputAnswer(ctx, msg, partial))
 			}
 			ctx = withIMTurnState(ctx, func(s *imTurnState) {
 				s.projectOutputCommitted = true
@@ -827,6 +959,26 @@ func (s *Service) finishIMProjectTurn(
 		} else if partial {
 			notice := savedOutputAnswer(ctx, msg, true)
 			answer = appendIMProjectAnswer(answer, notice)
+		}
+	}
+	base, hasBase := turn.(interface{ HasBaseFile(string, string) bool })
+	if mirrored != nil && stage != nil {
+		confirmed := 0
+		if manifest != nil && changed {
+			for _, file := range manifest.Files {
+				if file.SHA256 != "" && mirrored[file.Path] == file.SHA256 {
+					confirmed++
+				}
+			}
+		} else if !changed && manifest == nil && hasBase {
+			for name, hash := range mirrored {
+				if base.HasBaseFile(name, hash) {
+					confirmed++
+				}
+			}
+		}
+		if n := len(texts) + len(files) - confirmed; n > 0 {
+			answer = appendIMProjectAnswer(answer, fmt.Sprintf("%d 份成品的项目副本未确认保存。", n))
 		}
 	}
 	var limitErr *appservice.IMStagingLimitError
@@ -861,7 +1013,6 @@ func (s *Service) finishIMProjectTurn(
 			}
 		}
 	}
-	base, hasBase := turn.(interface{ HasBaseFile(string, string) bool })
 	for _, out := range files {
 		if out.FileSize <= sandbox.IMMaxAttachmentBytes {
 			continue
@@ -931,13 +1082,23 @@ func mirrorIMProjectOutputs(ctx context.Context, turn appservice.IMProjectTurnSe
 		counts[key(file.FileName)]++
 	}
 	mirrored := map[string]string{}
+	// A nil result closes the batch. Ordinary mirror conflicts omit only
+	// the affected name and keep the separate delivery eligible.
 	save := func(name string, data []byte) {
+		if mirrored == nil || ctx.Err() != nil {
+			mirrored = nil
+			return
+		}
 		if counts[key(name)] != 1 || !persistent.IsSafePersistentPath(name) || strings.Contains(name, "/") ||
 			len(data) == 0 || len(data) > sandbox.IMMaxProjectFileBytes {
 			logger.Warnf(ctx, "[IM] skipped ineligible or ambiguous project output")
 			return
 		}
 		if err := mirror.MirrorOutput(ctx, name, data); err != nil {
+			if imProjectDenied(err) {
+				mirrored = nil
+				return
+			}
 			logger.Warnf(ctx, "[IM] project output not archived; preserving existing work and separate delivery")
 			return
 		}
@@ -1014,12 +1175,12 @@ func (s *Service) blockIMProjectOutputDelivery(
 	partial bool,
 	answer string,
 	notice string,
-) (context.Context, string) {
+) (context.Context, string, error) {
 	ctx = withIMTurnState(ctx, func(st *imTurnState) { st.projectDeliveryBlocked = true })
 	ctx, _, _ = s.markIMProjectOutputRange(ctx, binding, msg, artifacts, 0, "saved", nil)
-	answer = appendIMProjectAnswer(answer, savedOutputAnswer(ctx, msg, partial))
+	answer = appendIMProjectAnswer(imUnconfirmedArtifactAnswer(answer), savedOutputAnswer(ctx, msg, partial))
 	answer = appendIMProjectAnswer(answer, notice)
-	return ctx, answer
+	return ctx, answer, nil
 }
 
 // deliverIMProjectOutputs is the only automatic project-output sender. Exact
@@ -1038,7 +1199,7 @@ func (s *Service) deliverIMProjectOutputs(
 	answer string,
 	plan *teamPlan,
 	mirrored map[string]string,
-) (context.Context, string) {
+) (context.Context, string, error) {
 	st := imTurnStateFromContext(ctx)
 	var binding *octoExecutionBinding
 	if st != nil {
@@ -1082,11 +1243,17 @@ func (s *Service) deliverIMProjectOutputs(
 				continue
 			}
 			if err != nil {
+				if imProjectDenied(err) || errors.Is(err, appservice.ErrWorkspaceUnavailable) {
+					return ctx, "", err
+				}
 				return s.blockIMProjectOutputDelivery(ctx, binding, msg, artifacts, partial, answer,
 					"项目已保存，但成品与当前修订的交付关联未确认，未发送附件。")
 			}
 		}
 		if err := turn.VerifyDelivery(ctx, revisionID); err != nil {
+			if imProjectDenied(err) || errors.Is(err, appservice.ErrWorkspaceUnavailable) {
+				return ctx, "", err
+			}
 			return s.blockIMProjectOutputDelivery(ctx, binding, msg, artifacts, partial, answer,
 				"项目来源、租约或交付授权复核未通过，未发送附件。")
 		}
@@ -1096,7 +1263,7 @@ func (s *Service) deliverIMProjectOutputs(
 	var sent, failed, unknown []string
 	for i, artifact := range artifacts {
 		check := func(checkCtx context.Context) error {
-			if checkCtx == nil || checkCtx.Err() != nil || event.CheckCompletionEvidence(checkCtx) != nil ||
+			if checkCtx == nil || checkIMProjectBoundary(checkCtx) != nil ||
 				!projectPlanCurrent(checkCtx, msg, plan) {
 				return ErrScopeDenied
 			}
@@ -1122,21 +1289,22 @@ func (s *Service) deliverIMProjectOutputs(
 			port.WithFileDeliveryExtraCheck(ctx, check), true,
 		)
 		if err != nil || port.ValidateFileDeliveryAuthority(callCtx) != nil {
-			from := i
-			ctx, failed, _ = s.markIMProjectOutputRange(ctx, binding, msg, artifacts, from, "failed", failed)
-			for j := from; j < len(artifacts); j++ {
-				report(j, "failed")
-			}
-			break
+			return ctx, "", ErrScopeDenied
 		}
 		data, readErr := s.readIMArtifact(callCtx, artifact)
-		if readErr != nil || check(callCtx) != nil || port.ValidateFileDeliveryAuthority(callCtx) != nil {
+		if check(callCtx) != nil || port.ValidateFileDeliveryAuthority(callCtx) != nil {
+			return ctx, "", ErrScopeDenied
+		}
+		if readErr != nil {
 			report(i, "failed")
+			failed = append(failed, artifact.FileName)
 			if receiptErr := binding.noteTeamReceipt(ctx, msg.ID, artifacts, i, "failed"); receiptErr != nil {
+				if imProjectDenied(receiptErr) {
+					return ctx, "", receiptErr
+				}
 				ctx = markIMProjectOutputUncertain(ctx)
 				break
 			}
-			failed = append(failed, artifact.FileName)
 			continue
 		}
 		contentType := mime.TypeByExtension(strings.ToLower(path.Ext(artifact.FileName)))
@@ -1166,7 +1334,11 @@ func (s *Service) deliverIMProjectOutputs(
 		default:
 			unknown = append(unknown, artifact.FileName)
 		}
-		if err := binding.noteTeamReceipt(ctx, msg.ID, artifacts, i, state); err != nil {
+		receiptErr := binding.noteTeamReceipt(ctx, msg.ID, artifacts, i, state)
+		if imProjectDenied(sendErr) || imProjectDenied(receiptErr) || checkIMProjectBoundary(ctx) != nil {
+			return ctx, "", ErrScopeDenied
+		}
+		if receiptErr != nil {
 			ctx = markIMProjectOutputUncertain(ctx)
 			break
 		}
@@ -1178,7 +1350,14 @@ func (s *Service) deliverIMProjectOutputs(
 			break
 		}
 	}
-	if len(failed) > 0 || len(unknown) > 0 {
+	if state := imTurnStateFromContext(ctx); state != nil && state.projectOutputUncertain && len(unknown) == 0 {
+		answer = appendIMProjectAnswer(answer, "投递回执保存未确认，请先核对会话。")
+	}
+	if manifest != nil && manifest.RevisionID != "" && (len(failed) > 0 || len(unknown) > 0) {
+		answer = appendIMProjectAnswer(answer, "项目已保存。")
+	}
+	paused := artifacts[len(sent)+len(failed)+len(unknown):]
+	if len(failed) > 0 || len(unknown) > 0 || len(paused) > 0 {
 		answer = imDeliveryClaim.ReplaceAllString(answer, "文件发送状态待确认")
 	}
 	if len(sent) > 0 {
@@ -1193,10 +1372,19 @@ func (s *Service) deliverIMProjectOutputs(
 		answer = renderIMArtifactAnswer(answer, unknown, false)
 		answer = appendIMProjectAnswer(answer, "原件已保存；文件发送状态未知，请先检查会话再重试："+strings.Join(unknown, "、")+"。")
 	}
+	if len(paused) > 0 {
+		pausedNames := make([]string, 0, len(paused))
+		for _, file := range paused {
+			pausedNames = append(pausedNames, file.FileName)
+		}
+		answer = renderIMArtifactAnswer(answer, pausedNames, false)
+		answer = replaceBareSandboxLinks(answer, nil)
+		answer = appendIMProjectAnswer(answer, fmt.Sprintf("其余 %d 份附件因回执未确认而暂停发送。", len(paused)))
+	}
 	if partial {
 		answer = appendIMProjectAnswer(answer, "部分成品未能确认保存。")
 	}
-	return ctx, answer
+	return ctx, answer, nil
 }
 
 func (s *Service) imProjectArtifactSelector(ctx context.Context, t *imArtifactTurn, stage *imProjectOutputStage) (*appservice.IMArtifactSnapshot, func(string, bool) appservice.IMArtifactSelection) {

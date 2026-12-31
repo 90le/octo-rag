@@ -2,8 +2,13 @@ package event
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
+	"net"
 	"sync"
+	"time"
 )
 
 // ErrCompletionEvidence is a terminal authorization failure, without private source details.
@@ -127,11 +132,49 @@ func BindCompletionEvidence(ctx context.Context, data AgentCompleteData) {
 	state.check = data.RecheckEvidence
 }
 
-// CheckCompletionEvidence reauthorizes the exact source versions at a side
-// effect. Once denied, the run cannot be revived by a later permission change.
+// RetryEvidenceCheck retries only read-only verification failures identified
+// as temporary. Unknown errors (including opaque permission denials) stop now.
+func RetryEvidenceCheck(ctx context.Context, check func(context.Context) error, transient ...error) error {
+	if ctx == nil || check == nil {
+		return ErrCompletionEvidence
+	}
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := check(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil || attempt >= 2 || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrCompletionEvidence) {
+			return err
+		}
+		var transport net.Error
+		var temporary interface{ Temporary() bool }
+		retry := errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			errors.As(err, &transport) || errors.As(err, &temporary) && temporary.Temporary()
+		for _, candidate := range transient {
+			retry = retry || errors.Is(err, candidate)
+		}
+		if !retry {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond << attempt):
+		}
+	}
+}
+
+// CheckCompletionEvidence reauthorizes the bound sources at a side effect.
+// Only a final failure closes the run, including canceled verification.
 // The verifier is invoked without holding state.mu so concurrent callers never
 // block behind network or database I/O.
 func CheckCompletionEvidence(ctx context.Context) error {
+	if ctx == nil {
+		return ErrCompletionEvidence
+	}
 	state, _ := ctx.Value(completionKey{}).(*completionEvidence)
 	if state == nil {
 		return nil
@@ -161,14 +204,14 @@ func CheckCompletionEvidence(ctx context.Context) error {
 			return nil
 		}
 	}
-	if check(ctx) != nil {
-		state.mu.Lock()
-		state.denied = true
-		state.mu.Unlock()
-		return ErrCompletionEvidence
-	}
+	// A verifier may inspect this guard or wait on a retry. A concurrent
+	// denial must be able to close the run and outrank a successful check.
+	err := RetryEvidenceCheck(ctx, check)
 	state.mu.Lock()
-	denied := state.denied
+	denied := err != nil || state.denied
+	if denied {
+		state.denied = true
+	}
 	state.mu.Unlock()
 	if denied {
 		return ErrCompletionEvidence

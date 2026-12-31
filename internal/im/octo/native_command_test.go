@@ -9,6 +9,7 @@ import (
 )
 
 func TestNativeLeadingMentionNormalizesCommandAfterBotRename(t *testing.T) {
+	t.Parallel()
 	a, _ := NewAdapter("bf_test", "stable-bot-uid")
 	label := "@Renamed 😀 helper"
 	command := "确认 OP-00000000-0000-0000-0000-000000000001"
@@ -23,6 +24,7 @@ func TestNativeLeadingMentionNormalizesCommandAfterBotRename(t *testing.T) {
 }
 
 func TestNativeCommandDoesNotStripOtherUserOrBrokenUTF16Entity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		text   string
 		entity wire.Entity

@@ -43,9 +43,20 @@ type RelayNative struct {
 	questionConfirmed   func()
 	// These values come only from the previously delivered turn in the same
 	// authenticated employee session. A gap never permits unquoted replies.
-	previousChild string
-	previousEnd   uint32
-	settled       *settledSyncCache
+	previousChild      string
+	previousEnd        uint32
+	settled            *settledSyncCache
+	settleWaitOverride *time.Duration
+}
+
+func (n *RelayNative) settleWait() time.Duration {
+	if n != nil && n.settleWaitOverride != nil {
+		return *n.settleWaitOverride
+	}
+	if n != nil && n.Adapter != nil {
+		return n.Adapter.relaySettleWait()
+	}
+	return defaultRelaySettleWait
 }
 
 type settledSyncKey struct {
@@ -459,10 +470,16 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 		}
 		return page, nil
 	}
-	select {
-	case <-ctx.Done():
-		return oi.RelayReplyPage{}, ctx.Err()
-	case <-time.After(2 * time.Second):
+	if wait := n.settleWait(); wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return oi.RelayReplyPage{}, ctx.Err()
+		case <-timer.C:
+		}
+	} else if err := ctx.Err(); err != nil {
+		return oi.RelayReplyPage{}, err
 	}
 	if err := n.verify(withoutForceFresh(ctx), t); err != nil {
 		return oi.RelayReplyPage{}, err

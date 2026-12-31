@@ -25,6 +25,7 @@ func typingMessage(kind, channel string) *im.IncomingMessage {
 }
 
 func TestProcessingTypingUsesNativeScopedTarget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, kind, channel, want string
 	}{
@@ -82,6 +83,7 @@ func TestProcessingTypingUsesNativeScopedTarget(t *testing.T) {
 }
 
 func TestProcessingTypingBacksOffTransientFailureAndStops(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/bot/readReceipt" {
@@ -114,6 +116,7 @@ func TestProcessingTypingBacksOffTransientFailureAndStops(t *testing.T) {
 }
 
 func TestProcessingTypingStopsAfterTerminalAPIResponse(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var calls atomic.Int32
@@ -150,6 +153,7 @@ func TestProcessingTypingStopsAfterTerminalAPIResponse(t *testing.T) {
 }
 
 func TestProcessingTypingSkipsInvalidOrCancelledMessages(t *testing.T) {
+	t.Parallel()
 	a, _ := NewAdapter("bf_test", "bot")
 	for _, msg := range []*im.IncomingMessage{
 		nil,
@@ -174,6 +178,7 @@ func TestProcessingTypingSkipsInvalidOrCancelledMessages(t *testing.T) {
 }
 
 func TestReadReceiptFailureDoesNotSuppressTyping(t *testing.T) {
+	t.Parallel()
 	typing := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/bot/readReceipt" {

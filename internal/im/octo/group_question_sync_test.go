@@ -17,6 +17,7 @@ import (
 )
 
 func TestGroupSyncRecoversOnlyFreshNativeMentionsWithoutDuplicatingRealtime(t *testing.T) {
+	t.Parallel()
 	a, realtime := durableAdapter(t)
 	ctx := context.Background()
 	cutoff := time.Now().Add(-20 * time.Second)
@@ -95,6 +96,7 @@ func TestGroupSyncRecoversOnlyFreshNativeMentionsWithoutDuplicatingRealtime(t *t
 }
 
 func TestGroupSyncTenantPublicEligibility(t *testing.T) {
+	t.Parallel()
 	a, _ := durableAdapter(t)
 	db := a.db
 	require.NoError(t, db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.KnowledgeManagementGrant{}))
@@ -121,6 +123,7 @@ func TestGroupSyncTenantPublicEligibility(t *testing.T) {
 }
 
 func TestGroupSyncUsesLiveGrantTimes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                  string
 		bound, initiallyEmpty bool

@@ -113,6 +113,7 @@ func setupMultiBotRelayFlow(t *testing.T, botCount int) (*relayFlow, *[]string) 
 }
 
 func TestGoldenMultiBatchConcurrencyAndCeilings(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		maxBatch int
@@ -121,6 +122,7 @@ func TestGoldenMultiBatchConcurrencyAndCeilings(t *testing.T) {
 		{"six_targets_in_one_batch_of_6", 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f, _ := setupMultiBotRelayFlow(t, 6)
 			in := f.question(t, "42", "alice", "请分别核实 Prod1 到 Prod6 的指标口径")
 			in.MaxIterations = 12
@@ -184,6 +186,7 @@ func TestGoldenMultiBatchConcurrencyAndCeilings(t *testing.T) {
 	}
 
 	t.Run("eight_pass_nine_rejected_and_turn_calls_budget", func(t *testing.T) {
+		t.Parallel()
 		f, _ := setupMultiBotRelayFlow(t, 9)
 		in := f.question(t, "42", "alice", "请核实 Prod1 到 Prod9 的指标口径")
 		in.MaxIterations = 12
@@ -314,6 +317,7 @@ func TestGoldenMultiBatchConcurrencyAndCeilings(t *testing.T) {
 }
 
 func TestGoldenAttachmentTextOnlyConsultAndRequestGuard(t *testing.T) {
+	t.Parallel()
 	normalizeFileQuestion := func(t *testing.T, f *relayFlow, id, rawContent string, msgType int, fileName, fileURL string, size int64) (*im.IncomingMessage, *im.ExecutionScope) {
 		t.Helper()
 		payload := map[string]any{
@@ -497,6 +501,7 @@ func TestGoldenAttachmentTextOnlyConsultAndRequestGuard(t *testing.T) {
 }
 
 func TestGoldenZeroLeakAndSixDropBuckets(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.additionalFlow = true
 

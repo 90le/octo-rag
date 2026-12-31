@@ -2,8 +2,12 @@ package event
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -51,4 +55,76 @@ func TestEnsureCompletionEvidenceDoesNotArmAnExplicitBoundary(t *testing.T) {
 
 	DenyCompletionEvidence(nested)
 	require.ErrorIs(t, CheckCompletionEvidence(nested), ErrCompletionEvidence)
+}
+
+func TestCompletionEvidenceTransientAndCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(WithCompletionEvidence(t.Context()))
+	defer cancel()
+	calls := 0
+	BindCompletionEvidence(ctx, AgentCompleteData{RecheckEvidence: func(context.Context) error {
+		calls++
+		if calls == 1 {
+			return driver.ErrBadConn
+		}
+		return nil
+	}})
+	require.NoError(t, CheckCompletionEvidence(ctx))
+	require.Equal(t, 2, calls)
+	cancel()
+	require.ErrorIs(t, CheckCompletionEvidence(ctx), ErrCompletionEvidence)
+	require.ErrorIs(t, CheckCompletionEvidence(context.WithoutCancel(ctx)), ErrCompletionEvidence)
+	require.Equal(t, 2, calls)
+}
+
+// TestCompletionEvidenceDenialDuringBackoff ensures a successful retry cannot
+// reopen the run if it was stopped while the verifier slept.
+func TestCompletionEvidenceDenialDuringBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := WithCompletionEvidence(t.Context())
+		var calls atomic.Int32
+		BindCompletionEvidence(ctx, AgentCompleteData{RecheckEvidence: func(context.Context) error {
+			if calls.Add(1) == 1 {
+				return driver.ErrBadConn
+			}
+			return nil
+		}})
+		result := make(chan error, 1)
+		go func() { result <- CheckCompletionEvidence(ctx) }()
+		synctest.Wait()
+		require.Equal(t, int32(1), calls.Load())
+		start := time.Now()
+		DenyCompletionEvidence(ctx)
+		require.Zero(t, time.Since(start), "denial must not wait for the retry timer")
+		require.ErrorIs(t, <-result, ErrCompletionEvidence)
+		require.Equal(t, int32(2), calls.Load())
+		require.ErrorIs(t, CheckCompletionEvidence(ctx), ErrCompletionEvidence)
+		require.Equal(t, int32(2), calls.Load())
+	})
+}
+
+// TestCompletionEvidenceReentrantRead checks that verifiers can inspect the
+// bound evidence without waiting on their own lock.
+func TestCompletionEvidenceReentrantRead(t *testing.T) {
+	ctx := WithCompletionEvidence(t.Context())
+	BindCompletionEvidence(ctx, AgentCompleteData{RecheckEvidence: func(call context.Context) error {
+		if !HasCompletionEvidence(call) {
+			return errors.New("missing evidence")
+		}
+		return nil
+	}})
+	result := make(chan error, 1)
+	go func() { result <- CheckCompletionEvidence(ctx) }()
+	select {
+	case err := <-result:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("reentrant evidence check blocked")
+	}
+}
+
+// TestRetryEvidenceCheckInvalidInputs rejects incomplete verification requests.
+func TestRetryEvidenceCheckInvalidInputs(t *testing.T) {
+	var missing context.Context
+	require.ErrorIs(t, RetryEvidenceCheck(missing, func(context.Context) error { return nil }), ErrCompletionEvidence)
+	require.ErrorIs(t, RetryEvidenceCheck(t.Context(), nil), ErrCompletionEvidence)
 }

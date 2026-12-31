@@ -271,9 +271,10 @@ func (a *Adapter) sendRelayQuestionFrom(ctx context.Context, group, child, botUI
 	// Some deployments acknowledge the message ID before assigning its
 	// sequence. Inspect only this child with backoff starting from startAfter;
 	// never retry the outbound write.
-	for attempt := 0; attempt <= len(relaySeqReconcileBackoffs); attempt++ {
+	seqBackoffs := a.seqReconcileBackoffs()
+	for attempt := 0; attempt <= len(seqBackoffs); attempt++ {
 		if attempt > 0 {
-			timer := time.NewTimer(relaySeqReconcileBackoffs[attempt-1])
+			timer := time.NewTimer(seqBackoffs[attempt-1])
 			select {
 			case <-ctx.Done():
 				timer.Stop()
@@ -318,9 +319,10 @@ func (a *Adapter) ReadRelayPage(ctx context.Context, group, child string, after 
 	const limit = relayPageSize
 	channel := group + "____" + child
 	req := map[string]any{"channel_id": channel, "channel_type": 5, "start_message_seq": after + 1, "end_message_seq": 0, "limit": limit, "pull_mode": 1}
-	for attempt := 0; attempt <= len(relayGapRetryBackoffs); attempt++ {
+	gapBackoffs := a.gapRetryBackoffs()
+	for attempt := 0; attempt <= len(gapBackoffs); attempt++ {
 		if attempt > 0 {
-			timer := time.NewTimer(relayGapRetryBackoffs[attempt-1])
+			timer := time.NewTimer(gapBackoffs[attempt-1])
 			select {
 			case <-ctx.Done():
 				timer.Stop()
@@ -350,7 +352,7 @@ func (a *Adapter) ReadRelayPage(ctx context.Context, group, child string, after 
 				// Retry briefly to rule out out-of-order arrival. If the gap
 				// persists, fail closed instead of pretending the page is complete.
 				gapped = true
-				if attempt == len(relayGapRetryBackoffs) {
+				if attempt == len(gapBackoffs) {
 					logger.Warnf(ctx, "[Relay] persistent sequence gap %d -> %d in thread after %d retries", cursor, entry.Sequence, attempt)
 				}
 				break

@@ -95,6 +95,7 @@ func fileRecords(t *testing.T, a *Adapter, source string) []fileDeliveryEntry {
 }
 
 func TestFileDeliveryRequiresDurableJournalInRuntime(t *testing.T) {
+	t.Parallel()
 	a, msg := generatedFileFixture(t)
 	a.fileJournal = nil // NewAdapter with no database is a real fail-closed path.
 	requests := 0
@@ -110,6 +111,7 @@ func TestFileDeliveryRequiresDurableJournalInRuntime(t *testing.T) {
 }
 
 func TestFileDeliveryPersistsMultipleFilesAndDoesNotResendSameBytes(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, network := journalFixture(t)
 	for _, file := range []struct {
 		name string
@@ -139,6 +141,7 @@ func TestFileDeliveryPersistsMultipleFilesAndDoesNotResendSameBytes(t *testing.T
 }
 
 func TestFileDeliveryIdentityIsIsolatedByTenantAndChannel(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, network := journalFixture(t)
 	if err := a.SendGeneratedFile(ctx, msg, "same.pdf", []byte("same"), "application/pdf"); err != nil {
 		t.Fatal(err)
@@ -158,6 +161,7 @@ func TestFileDeliveryIdentityIsIsolatedByTenantAndChannel(t *testing.T) {
 }
 
 func TestConcurrentFileAttemptsSendAtMostOnce(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, network := journalFixture(t)
 	sqlDB, err := a.db.DB()
 	if err != nil {
@@ -252,6 +256,7 @@ func invokeSimulatedCrash(t *testing.T, fn func()) {
 }
 
 func TestFileDeliveryCrashWindowsAndRecovery(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		stage       string
 		wantState   string
@@ -295,6 +300,7 @@ func TestFileDeliveryCrashWindowsAndRecovery(t *testing.T) {
 }
 
 func TestFileDeliveryPartialMultiFileCrashDoesNotRegenerate(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, network := journalFixture(t)
 	if err := a.SendGeneratedFile(ctx, msg, "first.pdf", []byte("first"), "application/pdf"); err != nil {
 		t.Fatal(err)
@@ -323,6 +329,7 @@ func TestFileDeliveryPartialMultiFileCrashDoesNotRegenerate(t *testing.T) {
 }
 
 func TestFileDeliveryKnownFailureCanRecoverButUnknownCannot(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, wantState string
 		presign, send   int
@@ -371,6 +378,7 @@ func TestFileDeliveryKnownFailureCanRecoverButUnknownCannot(t *testing.T) {
 }
 
 func TestFileDeliveryUploadFailureIsUnknownAndNotReplayed(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, network := journalFixture(t)
 	network.uploadStatus = http.StatusServiceUnavailable
 	err := a.SendGeneratedFile(ctx, msg, "report.pdf", []byte("data"), "application/pdf")
@@ -396,6 +404,7 @@ func TestFileDeliveryUploadFailureIsUnknownAndNotReplayed(t *testing.T) {
 }
 
 func TestFileDeliveryRevocationAfterUploadIsNotSentOrReplayed(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, network := journalFixture(t)
 	checks := 0
 	a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
@@ -418,6 +427,7 @@ func TestFileDeliveryRevocationAfterUploadIsNotSentOrReplayed(t *testing.T) {
 }
 
 func TestFileDeliveryResultWriteFailureIsUnknownAndNotReplayed(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, network := journalFixture(t)
 	a.fileJournal = crashFileJournal{
 		fileDeliveryJournal: &dbFileDeliveryJournal{db: a.db},
@@ -440,6 +450,7 @@ func TestFileDeliveryResultWriteFailureIsUnknownAndNotReplayed(t *testing.T) {
 }
 
 func TestFileDeliveryRecoveryBlocksLegacyUntrackedProcessing(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	raw, _ := json.Marshal(msg)
 	if err := a.db.Create(&Inbox{
@@ -469,6 +480,7 @@ func (j takeoverFileJournal) markUploading(ctx context.Context, turn fileTurn, o
 }
 
 func TestFileDeliveryFencesAnOlderExecution(t *testing.T) {
+	t.Parallel()
 	a, msg, oldCtx, network := journalFixture(t)
 	var newCtx context.Context
 	a.fileJournal = takeoverFileJournal{fileDeliveryJournal: &dbFileDeliveryJournal{db: a.db}, takeover: func() {
@@ -499,6 +511,7 @@ func TestFileDeliveryFencesAnOlderExecution(t *testing.T) {
 }
 
 func TestFileDeliveryLegacyTextAndMissingJournalRecovery(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	raw, _ := json.Marshal(msg)
 	if err := a.db.Create(&Inbox{
@@ -525,6 +538,7 @@ func TestFileDeliveryLegacyTextAndMissingJournalRecovery(t *testing.T) {
 }
 
 func TestTextOnlyTurnDoesNotCreateFileJournalAndCanRecover(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	calls := 0
 	if err := a.accept(context.Background(), msg, func(context.Context, *im.IncomingMessage) error {
@@ -555,6 +569,7 @@ func TestTextOnlyTurnDoesNotCreateFileJournalAndCanRecover(t *testing.T) {
 }
 
 func TestScheduledReportFileUsesDurableJournal(t *testing.T) {
+	t.Parallel()
 	a, schedule := scheduledAdapter(t)
 	if err := a.db.AutoMigrate(&fileDeliveryEntry{}); err != nil {
 		t.Fatal(err)

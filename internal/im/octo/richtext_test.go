@@ -11,6 +11,7 @@ import (
 )
 
 func TestRichTextImagesPreserveQuestionAndOrder(t *testing.T) {
+	t.Parallel()
 	a, _ := NewAdapter("bf_test", "bot")
 	raw := &wire.Message{
 		ID: "123", Sender: "user", Channel: "bot", ChannelType: 1,
@@ -40,6 +41,7 @@ func TestRichTextImagesPreserveQuestionAndOrder(t *testing.T) {
 }
 
 func TestRichTextRejectsTooManyOrMalformedImages(t *testing.T) {
+	t.Parallel()
 	a, _ := NewAdapter("bf_test", "bot")
 	for _, content := range []string{
 		`[{"type":"image","url":"a"},{"type":"image","url":"b"},{"type":"image","url":"c"},` +
@@ -57,6 +59,7 @@ func TestRichTextRejectsTooManyOrMalformedImages(t *testing.T) {
 }
 
 func TestRichTextImageStillRequiresTrustedCDN(t *testing.T) {
+	t.Parallel()
 	a, _ := NewAdapter("bf_test", "bot")
 	msg := &im.IncomingMessage{
 		Platform: Platform, MessageType: im.MessageTypeText,

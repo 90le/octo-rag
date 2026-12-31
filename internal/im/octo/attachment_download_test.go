@@ -22,6 +22,7 @@ func (f attachmentRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 }
 
 func TestAttachmentDownloadChecksTaskGateBeforeTransportWrite(t *testing.T) {
+	t.Parallel()
 	denied := errors.New("task authority lost")
 	ctx := executionguard.WithSideEffectGuard(t.Context(), func(context.Context) error {
 		return denied

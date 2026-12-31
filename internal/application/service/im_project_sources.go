@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -167,23 +168,6 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 		logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=resume_proof_err")
 		return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, ErrWorkspaceSourceProvenance, evidence.ResumeSourcesErr)
 	}
-	if len(evidence.Originals) > 0 || len(evidence.References) > 0 || strings.TrimSpace(evidence.QualityJSON) != "" {
-		openOriginals, _ := types.IMOriginalsFromContext(ctx)
-		if err := verifyIMProjectSourceEvidence(
-			ctx, t.manager.db, t.scope.TenantID, openOriginals,
-			evidence.References, evidence.QualityJSON,
-		); err != nil {
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				if ctx.Err() != nil {
-					return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
-				}
-				return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, err)
-			}
-			logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=verify_evidence refs=%d originals=%d has_quality=%t",
-				len(evidence.References), len(evidence.Originals), strings.TrimSpace(evidence.QualityJSON) != "")
-			return imProjectProvenance{}, errWorkspaceProvenance()
-		}
-	}
 	if len(evidence.ResumeSources) > 0 {
 		// This call runs inside SealProject's frozen commit callback. The
 		// server validator rebuilds the current managed-document view or
@@ -229,7 +213,7 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 	)
 	if err != nil {
 		logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=resume_refs count=%d", len(evidence.ResumeSources))
-		return imProjectProvenance{}, err
+		return imProjectProvenance{}, errors.Join(errWorkspaceProvenance(), err)
 	}
 	originals := append([]types.KnowledgeOriginalRef(nil), evidence.Originals...)
 	originals = mergeProjectOriginalRefs(originals, resumeOriginals)
@@ -394,11 +378,20 @@ func workspaceSourceRefsFromEvidence(
 	references types.References,
 	qualityJSON string,
 ) ([]types.WorkspaceSourceRef, error) {
-	if len(references) == 0 && strings.TrimSpace(qualityJSON) == "" {
+	if len(references) == 0 && qualityJSON == "" {
 		return nil, nil
 	}
-	if db == nil || !scope.valid() {
+	if db == nil || ctx == nil || !scope.valid() {
 		return nil, ErrWorkspaceUnavailable
+	}
+	// The shared verifier owns payload limits, proof shape, current source
+	// bindings and publication checks for every conversion path.
+	openOriginals, _ := types.IMOriginalsFromContext(ctx)
+	if err := verifyIMProjectSourceEvidence(ctx, db, scope.TenantID, openOriginals, references, qualityJSON); err != nil {
+		if ctx.Err() != nil {
+			return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+		}
+		return nil, errWorkspaceProvenance()
 	}
 	unique := map[types.WorkspaceSourceRef]bool{}
 	add := func(ref types.WorkspaceSourceRef) error {
@@ -413,6 +406,34 @@ func workspaceSourceRefsFromEvidence(
 		unique[ref] = true
 		return nil
 	}
+	parents := map[string]string{}
+	addCitation := func(kb, parent, chunkID string) error {
+		// A quality-only witness records just the chunk ID. Recover its
+		// owner from a scoped row, never guess one for a missing witness.
+		if parent == "" {
+			var owner types.Chunk
+			if err := db.WithContext(ctx).Unscoped().Select("knowledge_id").
+				Where("tenant_id = ? AND knowledge_base_id = ? AND id = ?", scope.TenantID, kb, chunkID).
+				Take(&owner).Error; err != nil || owner.KnowledgeID == "" {
+				return errWorkspaceProvenance()
+			}
+			parent = owner.KnowledgeID
+		}
+		doc, ok := currentWorkspaceKnowledge(db.WithContext(ctx), scope, types.WorkspaceSourceRef{KnowledgeBaseID: kb, KnowledgeID: parent})
+		if !ok {
+			return errWorkspaceProvenance()
+		}
+		if chunkID != "" {
+			chunk, err := workspaceCitationChunk(ctx, db, doc, chunkID)
+			if err != nil {
+				return err
+			}
+			if chunk != nil {
+				return add(workspaceChunkRef(chunk))
+			}
+		}
+		return add(workspaceDocumentRef(doc))
+	}
 	var visit func(*types.SearchResult, int) error
 	visit = func(ref *types.SearchResult, depth int) error {
 		if ref == nil {
@@ -425,24 +446,7 @@ func workspaceSourceRefsFromEvidence(
 			return nil
 		}
 		if strings.HasPrefix(ref.ID, "document:") {
-			if ref.ID != types.DocumentResultSourceID(ref.KnowledgeID) ||
-				ref.ResultDocumentVersion == "" || len(ref.ResultDocumentDigest) != 64 ||
-				!types.ValidateDocumentPages(ref.ResultDocumentPages) {
-				return ErrWorkspaceUnavailable
-			}
-			var document types.Knowledge
-			if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.KnowledgeID, scope.TenantID).
-				Take(&document).Error; err != nil || document.KnowledgeBaseID != ref.KnowledgeBaseID ||
-				!types.IsCurrentReferenceDocument(&document) ||
-				types.KnowledgeDistributionFingerprint(&document) != ref.ResultDocumentVersion {
-				return ErrWorkspaceUnavailable
-			}
-			return add(types.WorkspaceSourceRef{
-				Kind: types.WorkspaceSourceDocument, TenantID: scope.TenantID,
-				KnowledgeBaseID: ref.KnowledgeBaseID, KnowledgeID: ref.KnowledgeID,
-				Version: types.KnowledgeDistributionFingerprint(&document),
-				Digest:  types.KnowledgeFingerprint(&document),
-			})
+			return addCitation(ref.KnowledgeBaseID, ref.KnowledgeID, "")
 		}
 		if ref.ContentRewritten || len(ref.SubChunkID) > 0 || len(ref.EvidenceHandles) > 0 || len(ref.MatchedImages) > 0 {
 			if len(ref.CitationSources) == 0 {
@@ -455,30 +459,8 @@ func workspaceSourceRefsFromEvidence(
 			}
 			return nil
 		}
-		var document types.Knowledge
-		if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.KnowledgeID, scope.TenantID).
-			Take(&document).Error; err != nil || document.KnowledgeBaseID != ref.KnowledgeBaseID ||
-			!types.IsCurrentReferenceDocument(&document) {
-			return ErrWorkspaceUnavailable
-		}
-		var chunk types.Chunk
-		if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", ref.ID, scope.TenantID).
-			Take(&chunk).Error; err != nil {
-			return ErrWorkspaceUnavailable
-		}
-		if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
-			if !types.IsCurrentIMTextChunk(&document, &chunk, ref) {
-				return ErrWorkspaceUnavailable
-			}
-		} else if !types.IsCurrentCitedChunk(&document, &chunk, ref) {
-			return ErrWorkspaceUnavailable
-		}
-		return add(types.WorkspaceSourceRef{
-			Kind: types.WorkspaceSourceChunk, TenantID: scope.TenantID,
-			KnowledgeBaseID: ref.KnowledgeBaseID, KnowledgeID: ref.KnowledgeID,
-			ChunkID: chunk.ID, ContentRevision: chunk.ContentRevision,
-			Digest: workspaceDigest([]byte(chunk.Content)),
-		})
+		parents[ref.KnowledgeBaseID+"\x00"+ref.ID] = ref.KnowledgeID
+		return addCitation(ref.KnowledgeBaseID, ref.KnowledgeID, ref.ID)
 	}
 	for _, ref := range references {
 		if err := visit(ref, 0); err != nil {
@@ -487,47 +469,17 @@ func workspaceSourceRefsFromEvidence(
 	}
 	if strings.TrimSpace(qualityJSON) != "" {
 		var quality imProjectQualityTurn
-		if err := json.Unmarshal([]byte(qualityJSON), &quality); err != nil || quality.Status == "failed" || quality.Truncated {
+		if err := json.Unmarshal([]byte(qualityJSON), &quality); err != nil {
 			return nil, ErrWorkspaceUnavailable
 		}
 		for _, source := range quality.Sources {
 			switch {
 			case source.DocumentID != "":
-				if !workspaceID(source.Library) || source.DocumentVersion == "" ||
-					len(source.DocumentDigest) != 64 || !types.ValidateDocumentPages(source.DocumentPages) {
-					return nil, ErrWorkspaceUnavailable
-				}
-				var document types.Knowledge
-				if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", source.DocumentID, scope.TenantID).
-					Take(&document).Error; err != nil || document.KnowledgeBaseID != source.Library ||
-					!types.IsCurrentReferenceDocument(&document) ||
-					types.KnowledgeDistributionFingerprint(&document) != source.DocumentVersion {
-					return nil, ErrWorkspaceUnavailable
-				}
-				if err := add(types.WorkspaceSourceRef{
-					Kind: types.WorkspaceSourceDocument, TenantID: scope.TenantID,
-					KnowledgeBaseID: source.Library, KnowledgeID: source.DocumentID,
-					Version: types.KnowledgeDistributionFingerprint(&document),
-					Digest:  types.KnowledgeFingerprint(&document),
-				}); err != nil {
+				if err := addCitation(source.Library, source.DocumentID, ""); err != nil {
 					return nil, err
 				}
 			case source.ChunkID != "":
-				var chunk types.Chunk
-				if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", source.ChunkID, scope.TenantID).
-					Take(&chunk).Error; err != nil || chunk.TenantID != scope.TenantID ||
-					chunk.KnowledgeBaseID != source.Library || chunk.DeletedAt.Valid || !chunk.IsEnabled ||
-					(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") ||
-					chunk.Content == "" {
-					return nil, ErrWorkspaceUnavailable
-				}
-				// add rechecks the owning document and current KB authorization.
-				if err := add(types.WorkspaceSourceRef{
-					Kind: types.WorkspaceSourceChunk, TenantID: scope.TenantID,
-					KnowledgeBaseID: source.Library, KnowledgeID: chunk.KnowledgeID,
-					ChunkID: chunk.ID, ContentRevision: chunk.ContentRevision,
-					Digest: workspaceDigest([]byte(chunk.Content)),
-				}); err != nil {
+				if err := addCitation(source.Library, parents[source.Library+"\x00"+source.ChunkID], source.ChunkID); err != nil {
 					return nil, err
 				}
 			case source.WikiSlug != "":
@@ -562,6 +514,89 @@ func workspaceSourceRefsFromEvidence(
 	}
 	sortProjectSourceRefs(refs)
 	return refs, nil
+}
+
+// ValidateIMProjectCommitSources keeps the normal resume checks for active
+// chunks, managed views and exact resources. Retired citations cannot be
+// reloaded by the history reader, so authorize those against the same search
+// targets and the published parent without making them reusable for retrieval.
+func (s *sessionService) ValidateIMProjectCommitSources(ctx context.Context, req *types.QARequest, sources []types.ResumeSource) error {
+	if s == nil || ctx == nil || req == nil || len(sources) > maxResumeSourceProofs || !types.HasIMKnowledgeScope(ctx) {
+		return errResumeKnowledgeUnavailable
+	}
+	agent, ok := s.agentService.(*agentService)
+	if !ok || agent == nil || agent.db == nil {
+		return s.ValidateIMProjectResumeSources(ctx, req, sources)
+	}
+	var ids []string
+	for _, src := range sources {
+		if src.Kind == "" || src.Kind == types.ResumeSourceKindChunk {
+			ids = append(ids, src.ChunkID)
+		}
+	}
+	if len(ids) == 0 {
+		return s.ValidateIMProjectResumeSources(ctx, req, sources)
+	}
+	tenant, ok := types.TenantIDFromContext(ctx)
+	if !ok || tenant == 0 {
+		return errResumeKnowledgeUnavailable
+	}
+	db := agent.db.WithContext(ctx)
+	rows := make(map[string]types.Chunk, len(ids))
+	for batch := range slices.Chunk(ids, 500) {
+		var chunks []types.Chunk
+		if err := db.Unscoped().Select("id", "tenant_id", "knowledge_id", "knowledge_base_id",
+			"tag_id", "chunk_type", "deleted_at", "parse_generation", "is_enabled").
+			Where("tenant_id = ? AND id IN ?", tenant, batch).Find(&chunks).Error; err != nil {
+			return errResumeKnowledgeUnavailable
+		}
+		for _, c := range chunks {
+			rows[c.ID] = c
+		}
+	}
+	var targets types.SearchTargets
+	active := make([]types.ResumeSource, 0, len(sources))
+	for _, src := range sources {
+		c, found := rows[src.ChunkID]
+		if src.Kind != "" && src.Kind != types.ResumeSourceKindChunk || found && !c.DeletedAt.Valid {
+			active = append(active, src)
+			continue
+		}
+		if !workspaceID(src.ChunkID) || !workspaceHash.MatchString(src.Digest) || src.ContentRevision < 0 ||
+			len(req.KnowledgeIDs) > 0 && !slices.Contains(req.KnowledgeIDs, src.KnowledgeID) {
+			return errResumeKnowledgeUnavailable
+		}
+		var retired *types.Chunk
+		if found {
+			if c.TenantID != tenant || c.KnowledgeID != src.KnowledgeID || c.KnowledgeBaseID != src.KnowledgeBaseID {
+				return errResumeKnowledgeUnavailable
+			}
+			if _, scoped := types.IMOriginalsFromContext(ctx); scoped && c.ChunkType != types.ChunkTypeText && c.ChunkType != types.ChunkTypeFAQ {
+				return errResumeKnowledgeUnavailable
+			}
+			retired = &c
+		} else {
+			// A missing row cannot substantiate a tag-scoped grant.
+			c.TenantID = tenant
+		}
+		if targets == nil {
+			var err error
+			targets, err = s.buildSearchTargets(ctx, tenant, req.KnowledgeBaseIDs, req.KnowledgeIDs, req.TagScopes)
+			if err != nil || len(targets) == 0 {
+				return errResumeKnowledgeUnavailable
+			}
+		}
+		ref := &types.SearchResult{ID: src.ChunkID, KnowledgeID: src.KnowledgeID, KnowledgeBaseID: src.KnowledgeBaseID}
+		if !chatpipeline.PermitsHistoryRef(ctx, targets, ref, &c) {
+			return errResumeKnowledgeUnavailable
+		}
+		parent := types.WorkspaceSourceRef{KnowledgeID: src.KnowledgeID, KnowledgeBaseID: src.KnowledgeBaseID}
+		doc, ok := currentWorkspaceKnowledge(db, WorkspaceScope{TenantID: tenant}, parent)
+		if !ok || !retiredWorkspaceChunk(db, doc, src.ChunkID, retired) {
+			return errResumeKnowledgeUnavailable
+		}
+	}
+	return s.ValidateIMProjectResumeSources(ctx, req, active)
 }
 
 // workspaceSourceRefsFromResumeSources converts the server-generated
@@ -637,12 +672,7 @@ func workspaceSourceRefsFromResumeSources(
 		return &document, nil
 	}
 	addDocumentRef := func(document *types.Knowledge) error {
-		return addRef(types.WorkspaceSourceRef{
-			Kind: types.WorkspaceSourceDocument, TenantID: scope.TenantID,
-			KnowledgeBaseID: document.KnowledgeBaseID, KnowledgeID: document.ID,
-			Version: types.KnowledgeDistributionFingerprint(document),
-			Digest:  types.KnowledgeFingerprint(document),
-		})
+		return addRef(workspaceDocumentRef(document))
 	}
 	registeredOriginal := func(source types.ResumeSource) (types.KnowledgeOriginalRef, bool) {
 		for _, ref := range registered {
@@ -774,19 +804,16 @@ func workspaceSourceRefsFromResumeSources(
 			if err != nil {
 				return nil, nil, err
 			}
-			var chunk types.Chunk
-			if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", source.ChunkID, scope.TenantID).
-				Take(&chunk).Error; err != nil || chunk.KnowledgeBaseID != source.KnowledgeBaseID ||
-				chunk.KnowledgeID != document.ID || chunk.DeletedAt.Valid || !chunk.IsEnabled ||
-				(chunk.IndexStatus != "" && chunk.IndexStatus != "ready") ||
-				chunk.Content == "" {
-				return nil, nil, ErrWorkspaceUnavailable
+			chunk, err := workspaceCitationChunk(ctx, db, document, source.ChunkID)
+			if err != nil {
+				return nil, nil, err
 			}
-			if err := addRef(types.WorkspaceSourceRef{
-				Kind: types.WorkspaceSourceChunk, TenantID: scope.TenantID,
-				KnowledgeBaseID: source.KnowledgeBaseID, KnowledgeID: document.ID,
-				ChunkID: chunk.ID, ContentRevision: chunk.ContentRevision, Digest: workspaceDigest([]byte(chunk.Content)),
-			}); err != nil {
+			if chunk == nil {
+				err = addDocumentRef(document)
+			} else {
+				err = addRef(workspaceChunkRef(chunk))
+			}
+			if err != nil {
 				return nil, nil, err
 			}
 		case types.ResumeSourceKindDocument:

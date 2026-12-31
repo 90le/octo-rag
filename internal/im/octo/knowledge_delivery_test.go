@@ -31,6 +31,7 @@ func (s *selectedOriginal) Read(_ context.Context, _ *types.Knowledge, _ int, ds
 }
 
 func TestOpenOriginalPrivateFrames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		text    string
 		private bool
@@ -72,6 +73,7 @@ func TestOpenOriginalPrivateFrames(t *testing.T) {
 }
 
 func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
+	t.Parallel()
 	const fileName = "汽车方案.pptx"
 	for _, tc := range []struct {
 		name, text, target string
@@ -285,6 +287,7 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 }
 
 func TestResolveOriginalOrder(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{
 		"", "  ", "先不要发送", "只保存不发送", "发到内部群[]", "内部群[.",
 		"内部群[..]", "内部群[bad@id]", "内部群[g]和内部群[h]", "发给@", "发给@甲和@乙", "发到本群，也发到本子区",

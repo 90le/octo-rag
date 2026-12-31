@@ -23,6 +23,7 @@ func newTestOctoIntegrationPort(db *gorm.DB, knowledge interfaces.KnowledgeServi
 }
 
 func TestBusinessReportSinkPropagatesMutatedFilename(t *testing.T) {
+	t.Parallel()
 	sink := toBusinessReportSink(func(_ context.Context, dto *im.OctoReportArtifact) error {
 		if dto != nil {
 			dto.Name += ".zip"
@@ -40,6 +41,7 @@ func TestBusinessReportSinkPropagatesMutatedFilename(t *testing.T) {
 }
 
 func TestScheduledPrincipalPreservesRevocationError(t *testing.T) {
+	t.Parallel()
 	a, s := scheduledAdapter(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"group_no":"group","short_id":"2098355867442221056","status":1}`))

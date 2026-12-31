@@ -12,6 +12,7 @@ import (
 )
 
 func TestOriginalBatchScopeAndIntent(t *testing.T) {
+	t.Parallel()
 	b := types.OriginalBatch{KnowledgeBaseID: "kb", Folder: "batch"}
 	for _, question := range []string{
 		"请把 batch 目录的所有原件按类别打包发到本群，但不要发送",
@@ -46,6 +47,7 @@ func TestOriginalBatchScopeAndIntent(t *testing.T) {
 }
 
 func TestOriginalBatchFrozenSourceAndNames(t *testing.T) {
+	t.Parallel()
 	var entries []types.OriginalBatchEntry
 	for _, doc := range []struct{ id, hash, version string }{{"d1", "a", "v1"}, {"d2", "b", "v2"}, {"d3", "b", "v2"}} {
 		entries = append(entries, types.OriginalBatchEntry{Folder: "batch/category", Handle: doc.id, Ref: types.KnowledgeOriginalRef{
@@ -86,6 +88,7 @@ func TestOriginalBatchFrozenSourceAndNames(t *testing.T) {
 }
 
 func TestOriginalBatchReceiptReplayAndHandoff(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	db := a.db
 	ddl, err := os.ReadFile("../../../migrations/sqlite/000103_octo_original_batches.up.sql")
@@ -122,6 +125,7 @@ func TestOriginalBatchReceiptReplayAndHandoff(t *testing.T) {
 }
 
 func TestOriginalBatchDeviceAndLength(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{"CON", "Nul.txt", "conin$", "com1", "LPT¹", "PrN.abc", "AUX"} {
 		name, err := batchDisplayPath(s, "NUL.md", "v1", 1)
 		require.NoError(t, err)
@@ -132,6 +136,7 @@ func TestOriginalBatchDeviceAndLength(t *testing.T) {
 }
 
 func TestOriginalBatchRevokedCanonicalAndCompetingRetries(t *testing.T) {
+	t.Parallel()
 	for _, sent := range []bool{false, true} {
 		label := "pending"
 		if sent {

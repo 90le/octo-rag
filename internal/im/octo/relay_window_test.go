@@ -16,6 +16,7 @@ import (
 )
 
 func TestRelayWindowClock(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	w, err := relayWindowLimits(start, start.Add(180*time.Second))
 	require.NoError(t, err)
@@ -48,6 +49,7 @@ func TestRelayWindowClock(t *testing.T) {
 }
 
 func TestRelayWaitCardPreservesChoicesAndFiles(t *testing.T) {
+	t.Parallel()
 	p := &progressCard{updates: make(chan struct{}, 1)}
 	v := im.ProductWaitProgress{Phase: "choose", CollectBy: time.Now().Add(time.Minute), Total: 1}
 	p.ReportProductWait(v)
@@ -115,6 +117,7 @@ func waitMessage(t *testing.T, flow *relayFlow, id, user, text string) *im.Incom
 }
 
 func TestRelayWindowResumeAndSingleTerminal(t *testing.T) {
+	t.Parallel()
 	flow, f, w := waitFixture(t)
 	ctx := t.Context()
 	m := waitMessage(t, flow, "43", "alice", "继续")
@@ -156,6 +159,7 @@ func TestRelayWindowResumeAndSingleTerminal(t *testing.T) {
 }
 
 func TestRelayWindowRejectsStaleAndWrongOwner(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"other human", "new session", "plan changed", "premature", "revoked", "expired"} {
 		t.Run(scenario, func(t *testing.T) {
 			flow, f, w := waitFixture(t)
@@ -195,6 +199,7 @@ func TestRelayWindowRejectsStaleAndWrongOwner(t *testing.T) {
 }
 
 func TestRelayWindowStopsWithoutRemoteCancelClaim(t *testing.T) {
+	t.Parallel()
 	flow, f, w := waitFixture(t)
 	ctx := t.Context()
 	sent := observeExpert(t, flow, true)
@@ -212,6 +217,7 @@ func TestRelayWindowStopsWithoutRemoteCancelClaim(t *testing.T) {
 }
 
 func TestRelayWindowPersistsWallClock(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	w, err := relayWindowLimits(now, time.Now().Add(20*time.Second))
 	require.NoError(t, err)
@@ -224,6 +230,7 @@ func TestRelayWindowPersistsWallClock(t *testing.T) {
 }
 
 func TestLeadExternalWaitStartsAtConfirmationNotReceipt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		caseName string
 		age      int
@@ -250,6 +257,7 @@ func TestLeadExternalWaitStartsAtConfirmationNotReceipt(t *testing.T) {
 }
 
 func TestRelayWindowFollowsEarliestRoot(t *testing.T) {
+	t.Parallel()
 	start := time.Now().UTC()
 	for _, tc := range []struct {
 		name    string
@@ -273,6 +281,7 @@ func TestRelayWindowFollowsEarliestRoot(t *testing.T) {
 }
 
 func TestRelayBatchWaitChoices(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"停止", "先答", "继续"} {
 		t.Run(command, func(t *testing.T) {
 			flow, f, w := waitFixture(t)
@@ -342,6 +351,7 @@ func TestRelayBatchWaitChoices(t *testing.T) {
 }
 
 func TestRelayWindowSoftExpiryDoesNotCancelMembers(t *testing.T) {
+	t.Parallel()
 	flow, f, w := waitFixture(t)
 	ctx := t.Context()
 	observeExpert(t, flow, true)
@@ -365,6 +375,7 @@ func TestRelayWindowSoftExpiryDoesNotCancelMembers(t *testing.T) {
 }
 
 func TestRelayWindowPerRequestControlsSurviveSoftExpiry(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"继续", "先答", "停止"} {
 		t.Run(command, func(t *testing.T) {
 			flow, f, w := waitFixture(t)
@@ -399,6 +410,7 @@ func TestRelayWindowPerRequestControlsSurviveSoftExpiry(t *testing.T) {
 }
 
 func TestRelayWindowStopWinsBeforeCollectionCloses(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, choice, first, stop string
 	}{
@@ -436,6 +448,7 @@ func TestRelayWindowStopWinsBeforeCollectionCloses(t *testing.T) {
 }
 
 func TestRelayWindowRebasePreservesTaskProgress(t *testing.T) {
+	t.Parallel()
 	flow, f, w := waitFixture(t)
 	ctx := t.Context()
 	f.wait = 5 * time.Minute
@@ -467,6 +480,7 @@ func TestRelayWindowRebasePreservesTaskProgress(t *testing.T) {
 }
 
 func TestExternalWaitRequiresOriginalLeadWindow(t *testing.T) {
+	t.Parallel()
 	flow, f, w := waitFixture(t)
 	registerTestProductExecutor(t, flow)
 	in := f.in
