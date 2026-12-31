@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +35,7 @@ type progressCard struct {
 	output      im.OutputProgress
 	product     im.ProductWaitProgress
 	evidence    progressEvidence
+	ticket      *admissionTicket
 	visible     atomic.Bool
 	seq         int64
 }
@@ -283,13 +283,27 @@ func (p *progressCard) authorized(ctx context.Context) bool {
 func (p *progressCard) checkAuthorization(ctx context.Context, progress bool) bool {
 	scope, err := p.adapter.AuthorizeExecution(ctx, nil, p.message)
 	if err != nil || scope == nil || !p.refreshTeamPolicy(scope.TeamPolicy) {
+		p.mu.Lock()
+		if p.ticket != nil {
+			p.ticket.revoke()
+			p.ticket = nil
+		}
+		p.mu.Unlock()
 		return false
 	}
+	hideTools := false
 	if policy := scope.TeamPolicy; progress && policy != nil {
 		if !policy.ProgressCard {
+			p.mu.Lock()
+			if p.ticket != nil {
+				p.ticket.revoke()
+				p.ticket = nil
+			}
+			p.mu.Unlock()
 			return false
 		}
 		if !policy.ShowTools {
+			hideTools = true
 			p.mu.Lock()
 			p.hideTools = true
 			if len(p.history) > 0 && p.history[len(p.history)-1] == "answer" {
@@ -302,7 +316,44 @@ func (p *progressCard) checkAuthorization(ctx context.Context, progress bool) bo
 	}
 	var saved Inbox
 	err = p.adapter.inboxQuery(ctx, p.message.MessageID).Select("authority", "state").First(&saved).Error
-	return err == nil && saved.State != "ignored" && permitsReply(saved.Authority, scope)
+	ok := err == nil && saved.State != "ignored" && permitsReply(saved.Authority, scope)
+	p.mu.Lock()
+	if ok && progress {
+		if p.ticket == nil || !p.ticket.validForProgressTick(time.Now(), p.message, p.adapter.channelID) {
+			p.ticket = newProgressTickTicket(time.Now(), p.message, p.adapter.channelID, hideTools)
+		} else {
+			p.ticket.hideTools = hideTools
+		}
+	} else if !ok && p.ticket != nil {
+		p.ticket.revoke()
+		p.ticket = nil
+	}
+	p.mu.Unlock()
+	return ok
+}
+
+// checkTransientAuthorization uses the 5s read-only AdmissionTicket
+// (progress_tick_only) strictly for 800ms transient progress card edits.
+// Terminal edits (completed/stopped/error) NEVER call this helper and ALWAYS
+// run checkAuthorization live.
+func (p *progressCard) checkTransientAuthorization(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	p.mu.Lock()
+	ticket := p.ticket
+	isTeam := p.team != nil
+	p.mu.Unlock()
+	if ticket.validForProgressTick(time.Now(), p.message, p.adapter.channelID) {
+		if !isTeam {
+			return true
+		}
+		// Team progress cards still re-read local display policy (ShowNames /
+		// ShowTools) on transient ticks while reusing the ticket's 5s HTTP cache
+		// to avoid redundant /members network probes.
+		return p.checkAuthorization(withTurnAuthCache(ctx, ticket.httpCache, false), true)
+	}
+	return p.checkAuthorization(withForceFresh(ctx), true)
 }
 
 // Record only the card identity, fixed stages and public team projection.
@@ -591,7 +642,7 @@ func (p *progressCard) run(ctx context.Context) {
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	var profile progressProfile
-	err := p.adapter.api.request(callCtx, http.MethodGet, "/v1/bot/card/profile", nil, &profile)
+	err := p.adapter.fetchCardProfile(callCtx, &profile)
 	supported, stop := profile.supportsProgress(p.team != nil)
 	if err != nil || !supported || !p.checkAuthorization(callCtx, true) {
 		cancel()
@@ -663,6 +714,7 @@ func (p *progressCard) run(ctx context.Context) {
 			"channel_id": target, "channel_type": kind, "client_msg_no": id,
 			"payload": payload,
 		}, &sent)
+		p.adapter.invalidateCardProfileCacheOnStatus(err)
 		messageID = wire.ReadID(sent.ID)
 		if err != nil || !wire.DecimalID(messageID) {
 			cancel()
@@ -707,7 +759,11 @@ func (p *progressCard) run(ctx context.Context) {
 	edit := func(state string, transient bool) bool {
 		outCtx, outCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer outCancel()
-		if !p.checkAuthorization(outCtx, true) {
+		if transient {
+			if !p.checkTransientAuthorization(outCtx) {
+				return false
+			}
+		} else if !p.checkAuthorization(withForceFresh(outCtx), true) {
 			return false
 		}
 		history := p.progressHistory()
@@ -763,7 +819,8 @@ func (p *progressCard) run(ctx context.Context) {
 				return false
 			}
 		}
-		if p.adapter.api.post(outCtx, "/v1/bot/message/edit", body, nil) != nil {
+		if err := p.adapter.api.post(outCtx, "/v1/bot/message/edit", body, nil); err != nil {
+			p.adapter.invalidateCardProfileCacheOnStatus(err)
 			return false
 		}
 		if frame != lastFrame {
@@ -938,7 +995,7 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var profile progressProfile
-	if p.adapter.api.request(callCtx, http.MethodGet, "/v1/bot/card/profile", nil, &profile) != nil {
+	if p.adapter.fetchCardProfile(callCtx, &profile) != nil {
 		return
 	}
 	if ok, _ := profile.supportsProgress(p.team != nil || p.stoppedTeam); !ok || !p.checkAuthorization(callCtx, true) {
@@ -997,6 +1054,7 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 		"template_ref": *profile.Config.ReasoningRef, "state": state,
 		"data": data, "card_seq": p.seq,
 	}, nil)
+	p.adapter.invalidateCardProfileCacheOnStatus(err)
 	if err == nil {
 		_ = p.saveProgressFrame(callCtx, cardID, true, stopped, history)
 	}
@@ -1040,7 +1098,7 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	team.Partial = !complete || output.Sent != output.Saved || output.SaveFailed
 	p := &progressCard{adapter: a, message: &src, team: team, output: output}
 	var profile progressProfile
-	if a.api.request(call, http.MethodGet, "/v1/bot/card/profile", nil, &profile) != nil {
+	if a.fetchCardProfile(call, &profile) != nil {
 		return
 	}
 	target, kind, ok := a.typingTarget(&src)
@@ -1067,10 +1125,11 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	if err := im.CheckPlatformWrite(call); err != nil {
 		return
 	}
-	if a.api.post(call, "/v1/bot/message/edit", map[string]any{
+	if err := a.api.post(call, "/v1/bot/message/edit", map[string]any{
 		"message_id": cardID, "channel_id": target, "channel_type": kind,
 		"template_ref": *profile.Config.ReasoningRef, "state": "completed", "data": data, "card_seq": seq,
-	}, nil) != nil {
+	}, nil); err != nil {
+		a.invalidateCardProfileCacheOnStatus(err)
 		return
 	}
 	row.Input = string(raw)

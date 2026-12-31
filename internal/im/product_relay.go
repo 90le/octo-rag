@@ -146,6 +146,46 @@ type RelayAuthCacheCarrier interface {
 	IsRelayAuthCache()
 }
 
+// AuthWriteBoundaryCarrier is an optional extension of RelayAuthCacheCarrier
+// enabling turn-wide auth caches to enforce fresh live verification at every
+// write boundary while coalescing back-to-back checks within the same boundary.
+type AuthWriteBoundaryCarrier interface {
+	RelayAuthCacheCarrier
+	WithWriteBoundary() RelayAuthCacheCarrier
+	WithFreshAuth() RelayAuthCacheCarrier
+	WithoutFreshAuth() RelayAuthCacheCarrier
+}
+
+// TurnAuthCacheProvider is optionally implemented by adapters that support a
+// turn-scoped auth cache for ordinary QA and delivery turns.
+type TurnAuthCacheProvider interface {
+	NewTurnAuthCache(msg *IncomingMessage) RelayAuthCacheCarrier
+}
+
+func withFreshAuthContext(ctx context.Context) context.Context {
+	carrier, ok := RelayAuthCacheFromContext(ctx)
+	if !ok {
+		return ctx
+	}
+	bc, ok := carrier.(AuthWriteBoundaryCarrier)
+	if !ok {
+		return ctx
+	}
+	return WithRelayAuthCache(ctx, bc.WithFreshAuth())
+}
+
+func withAuthWriteBoundary(ctx context.Context) context.Context {
+	carrier, ok := RelayAuthCacheFromContext(ctx)
+	if !ok {
+		return ctx
+	}
+	bc, ok := carrier.(AuthWriteBoundaryCarrier)
+	if !ok {
+		return ctx
+	}
+	return WithRelayAuthCache(ctx, bc.WithWriteBoundary())
+}
+
 // WithRelayAuthCache attaches a typed, turn-scoped auth cache carrier to ctx.
 // Security isolation is preserved because derived recheck contexts still take
 // principal, tenant, session, and cancellation from the captured turn context.
@@ -243,6 +283,15 @@ func productConsultationUnavailableReason(req *qaRequest) (code, hint string) {
 }
 
 func (s *Service) handleProductRelay(ctx context.Context, req *qaRequest) bool {
+	if req != nil && req.msg != nil && req.msg.Extra["octo_team_epoch"] == "" {
+		if checker, ok := req.adapter.(interface {
+			HasEnabledRelayTargetsForAdapter(context.Context, Adapter) bool
+		}); ok {
+			if !checker.HasEnabledRelayTargetsForAdapter(ctx, req.adapter) {
+				return false
+			}
+		}
+	}
 	return s.withProductRelayTurn(ctx, req, nil, func(relay ProductRelay, dispatch, _ context.Context, _ *productRelayTurn, base ProductRelayTurnBase) (bool, error) {
 		discoverReq := ProductDiscoverRequest{ProductRelayTurnBase: base}
 		if req.agent.IsAgentMode() {

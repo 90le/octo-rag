@@ -4,9 +4,22 @@ import (
 	"context"
 	"sync"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+// beginPlatformWriteBoundary opens a single-write-boundary scope so back-to-back
+// completion-evidence and auth checks leading into one external write execute
+// live once instead of repeating across every wrapper layer.
+func beginPlatformWriteBoundary(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	ctx = event.WithCompletionWriteBoundary(ctx)
+	ctx = withAuthWriteBoundary(ctx)
+	return ctx
+}
 
 // authorizeIMPlatformWrite is the common last check before content that may
 // carry an answer, a progress fragment or a derived file reaches an IM
@@ -68,6 +81,9 @@ func (s guardedIMStreamSender) EndStream(
 func sendIMFinalReply(
 	ctx context.Context, adapter Adapter, incoming *IncomingMessage, reply *ReplyMessage,
 ) error {
+	if !event.HasCompletionWriteBoundary(ctx) {
+		ctx = beginPlatformWriteBoundary(ctx)
+	}
 	if err := authorizeIMPlatformWrite(ctx); err != nil {
 		return err
 	}

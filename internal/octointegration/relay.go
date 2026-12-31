@@ -267,6 +267,7 @@ func (s *RelayStore) registerTarget(ctx context.Context, tenant uint64, account,
 		return RelayTarget{}, false, result.Error
 	}
 	if result.RowsAffected == 1 {
+		InvalidateEnabledRelayTargetsCache(s.db, tenant)
 		return t, true, nil
 	}
 	// A lost registration response may be retried. Never give an old form
@@ -318,13 +319,17 @@ func (s *RelayStore) setRelayEnabled(ctx context.Context, tenant uint64, id stri
 		return err
 	}
 	updates["connection_revision"] = t.ConnectionRevision
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := relayChanged(tx.Model(&RelayTarget{}).
 			Where("tenant_id = ? AND id = ? AND revision = ? AND enabled <> ?", tenant, id, revision, enable).Updates(updates)); err != nil {
 			return err
 		}
 		return relayEvent(ctx, tx, tenant, id, revision+1, event)
 	})
+	if err == nil {
+		InvalidateEnabledRelayTargetsCache(s.db, tenant)
+	}
+	return err
 }
 
 func relayChanged(result *gorm.DB) error {

@@ -143,8 +143,7 @@ func (a *Adapter) DiscoverCapabilities(ctx context.Context, req im.ProductDiscov
 	if req.UseFixedTeam != nil && req.UseFixedTeam(ctx) {
 		return empty, nil
 	}
-	var enabled int64
-	if err := db.Model(&oi.RelayTarget{}).Where("tenant_id = ? AND enabled = ?", a.tenantID, true).Count(&enabled).Error; err != nil || enabled == 0 {
+	if hasEnabled, err := oi.HasEnabledRelayTargets(ctx, a.db, a.tenantID); err != nil || !hasEnabled {
 		return empty, nil
 	}
 	var receipt Inbox
@@ -155,7 +154,10 @@ func (a *Adapter) DiscoverCapabilities(ctx context.Context, req im.ProductDiscov
 		return empty, nil
 	}
 	o := oi.RelayOrigin{ChannelID: a.channelID, ScopeID: req.ScopeID, SessionID: req.SessionID, UserID: req.Message.UserID, Generation: receipt.CreatedAt.UnixNano()}
-	cache := relayAuthCacheFor(req.Message)
+	cache, _ := turnAuthCacheFromContext(ctx)
+	if cache == nil {
+		cache = relayAuthCacheFor(req.Message)
+	}
 	ctx = withTurnAuthCache(ctx, cache, false)
 	in := relayInput{ProductRelayTurnBase: req.ProductRelayTurnBase}
 	f := &relayChannel{
@@ -493,8 +495,7 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 		// product question before the coordinator has selected a seat.
 		return false, nil
 	}
-	var enabled int64
-	if err := db.Model(&oi.RelayTarget{}).Where("tenant_id = ? AND enabled = ?", a.tenantID, true).Count(&enabled).Error; err != nil || enabled == 0 {
+	if hasEnabled, err := oi.HasEnabledRelayTargets(ctx, a.db, a.tenantID); err != nil || !hasEnabled {
 		return false, nil
 	}
 	var receipt Inbox
@@ -505,7 +506,10 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 		return false, nil
 	}
 	o := oi.RelayOrigin{ChannelID: a.channelID, ScopeID: in.ScopeID, SessionID: in.SessionID, UserID: in.Message.UserID, Generation: receipt.CreatedAt.UnixNano()}
-	cache := relayAuthCacheFor(in.Message)
+	cache, _ := turnAuthCacheFromContext(ctx)
+	if cache == nil {
+		cache = relayAuthCacheFor(in.Message)
+	}
 	ctx = withTurnAuthCache(ctx, cache, false)
 	f := &relayChannel{healthOwner: uuid.NewString(), healthSeen: &sync.Map{}, settledSyncs: newSettledSyncCache(), relaySource: &relaySource{source: a, channel: in.Channel, msg: in.Message, scope: in.Scope, origin: o, original: in.Message.MessageID, authCache: cache}, in: in, claims: relayClaims{a.db}, store: oi.NewStore(a.db)}
 	if !f.consultationEnabled(ctx) {

@@ -113,11 +113,16 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 			continue // A progress card may have added metadata. No send yet.
 		}
 		id, sendErr := func() (string, error) {
-			sendCtx := ctx
+			if source.ChatType == im.ChatTypeDirect {
+				if cache, _ := turnAuthCacheFromContext(ctx); cache != nil {
+					cache.invalidate()
+				}
+			}
+			sendCtx := withNewWriteBoundary(ctx)
 			if source.ChatType == im.ChatTypeDirect {
 				done := make(chan struct{})
 				defer close(done)
-				sendCtx = context.WithValue(ctx, dmRelayClaimKey{a, source.MessageID}, dmRelayClaim{string(raw), done})
+				sendCtx = context.WithValue(sendCtx, dmRelayClaimKey{a, source.MessageID}, dmRelayClaim{string(raw), done})
 			}
 			kind, kErr := strconv.Atoi(source.Extra["octo_channel_type"])
 			if kErr != nil || (kind != 1 && kind != 2 && kind != 5) {
@@ -129,11 +134,11 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 				return a.sendTextReceipt(sendCtx, &source, segments[0], ":reply", false)
 			}
 			if len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&source, scope, false) {
-				authorize := func() error {
-					if event.CheckCompletionEvidence(sendCtx) != nil {
+				authorize := func(checkCtx context.Context) error {
+					if event.CheckCompletionEvidence(checkCtx) != nil {
 						return im.ErrScopeDenied
 					}
-					liveScope, aErr := a.AuthorizeExecution(sendCtx, nil, &source)
+					liveScope, aErr := a.AuthorizeExecution(checkCtx, nil, &source)
 					if aErr != nil || !permitsReply(row.Authority, liveScope) || !a.canOverflowToMarkdownFile(&source, liveScope, false) {
 						return im.ErrScopeDenied
 					}
@@ -143,18 +148,20 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 				switch outcome {
 				case "sent":
 					leadIn := buildOverflowLeadIn(reply.Content, deliveredName, opts)
-					return a.sendTextReceiptWithMention(sendCtx, &source, leadIn, ":reply", false, true)
+					return a.sendTextReceiptWithMention(withNewWriteBoundary(sendCtx), &source, leadIn, ":reply", false, true)
 				case "denied", "unknown":
 					return "", fErr
 				}
 			}
 			var firstID string
 			for i, seg := range segments {
+				segCtx := sendCtx
 				if i > 0 {
 					if err := a.sleepSegmentDelay(sendCtx); err != nil {
 						return firstID, err
 					}
-					liveScope, aErr := a.AuthorizeExecution(sendCtx, nil, &source)
+					segCtx = withNewWriteBoundary(sendCtx)
+					liveScope, aErr := a.AuthorizeExecution(segCtx, nil, &source)
 					if aErr != nil || !permitsReply(row.Authority, liveScope) {
 						return firstID, im.ErrScopeDenied
 					}
@@ -163,7 +170,7 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 				if i > 0 {
 					suffix = fmt.Sprintf(":reply:p%d", i+1)
 				}
-				segID, err := a.sendTextReceiptWithMention(sendCtx, &source, seg, suffix, false, i == 0)
+				segID, err := a.sendTextReceiptWithMention(segCtx, &source, seg, suffix, false, i == 0)
 				if err != nil {
 					return firstID, err
 				}

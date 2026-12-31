@@ -40,8 +40,8 @@ func (a *Adapter) DeliverManualReply(
 	}
 
 	if len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(in, scope, false) {
-		authorize := func() error {
-			_, liveScope, _, _, aErr := a.checkManualReplyTarget(ctx, target)
+		authorize := func(checkCtx context.Context) error {
+			_, liveScope, _, _, aErr := a.checkManualReplyTarget(checkCtx, target)
 			if aErr != nil || !a.canOverflowToMarkdownFile(in, liveScope, false) {
 				return im.ErrOctoDenied
 			}

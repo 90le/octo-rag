@@ -210,7 +210,21 @@ func (s *Service) startChannelConfigSubscriber() {
 
 func (s *Service) channelConfigSubscriberLoop() {
 	pubsub := s.redis.Subscribe(context.Background(), RedisChannelConfig)
-	defer func() { _ = pubsub.Close() }()
+	defer func() {
+		s.configSubActive.Store(false)
+		_ = pubsub.Close()
+	}()
+
+	subCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, subErr := pubsub.Receive(subCtx)
+	cancel()
+	if subErr != nil {
+		if !s.stopped.Load() {
+			logger.Warnf(context.Background(), "[IM] Channel config Pub/Sub confirmation failed, keeping periodic DB checks: %v", subErr)
+		}
+		return
+	}
+	s.configSubActive.Store(true)
 
 	messages := pubsub.Channel()
 	for {
@@ -529,6 +543,7 @@ func (s *Service) wsLeaderRenewLoop(ctx context.Context, channelID, botHash stri
 	key := RedisKeyLeader + channelID
 	ticker := time.NewTicker(wsLeaderRenewInterval)
 	defer ticker.Stop()
+	lastDBCheck := time.Now()
 
 	for {
 		select {
@@ -544,6 +559,14 @@ func (s *Service) wsLeaderRenewLoop(ctx context.Context, channelID, botHash stri
 				s.handleWSLeadershipLoss(channelID)
 				return
 			}
+			// When Redis channel config Pub/Sub is actively subscribed, durable
+			// mutations are pushed immediately across replicas; relax the
+			// periodic DB fallback check to wsLeaderFallbackDBCheckInterval
+			// instead of polling im_channels every 5 seconds.
+			if s.configSubActive.Load() && time.Since(lastDBCheck) < wsLeaderFallbackDBCheckInterval {
+				continue
+			}
+			lastDBCheck = time.Now()
 			// Still the leader — verify the channel is still active. A
 			// delete/disable is served by whichever instance got the HTTP
 			// request; without this check the leader would keep the long

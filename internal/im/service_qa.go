@@ -503,7 +503,14 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	// Newly visible libraries must wait for a new admission.
 	var kbIDs []string
 	if req.scope != nil {
-		current, scopeErr := authorizeExecution(ctx, req.adapter, req.channel, req.msg)
+		if provider, ok := req.adapter.(TurnAuthCacheProvider); ok {
+			if _, has := RelayAuthCacheFromContext(ctx); !has {
+				if cache := provider.NewTurnAuthCache(req.msg); cache != nil {
+					ctx = WithRelayAuthCache(ctx, cache)
+				}
+			}
+		}
+		current, scopeErr := authorizeExecution(withFreshAuthContext(ctx), req.adapter, req.channel, req.msg)
 		if scopeErr != nil || !current.MonotonicallyCovers(req.scope) {
 			if scopeErr == nil {
 				scopeErr = ErrScopeDenied
@@ -917,13 +924,14 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			// context. Derived answers retain the live stop signal.
 			sendCtx = outCtx
 		}
-		if err := authorizeIMPlatformWrite(sendCtx); err != nil {
+		writeCtx := beginPlatformWriteBoundary(sendCtx)
+		if err := authorizeIMPlatformWrite(writeCtx); err != nil {
 			if errors.Is(err, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil {
 				s.withholdIMCompletion(outCtx)
 			}
 			sendErr = ErrScopeDenied
 		} else {
-			sendErr = sendIMFinalReply(sendCtx, req.adapter, req.msg, reply)
+			sendErr = sendIMFinalReply(writeCtx, req.adapter, req.msg, reply)
 			if sendErr != nil && (errors.Is(sendErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil) {
 				s.withholdIMCompletion(outCtx)
 			}

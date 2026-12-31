@@ -179,11 +179,11 @@ func validSignedFileHeader(value string) bool {
 // or a caller-selected recipient. It uses Octo's presigned PUT flow and sends
 // the returned CDN reference afterward.
 func (a *Adapter) SendGeneratedFile(ctx context.Context, in *im.IncomingMessage, name string, data []byte, contentType string) error {
-	return a.sendGeneratedFile(ctx, in, name, data, contentType, func() error {
-		if event.CheckCompletionEvidence(ctx) != nil {
+	return a.sendGeneratedFileCtx(ctx, in, name, data, contentType, func(checkCtx context.Context) error {
+		if event.CheckCompletionEvidence(checkCtx) != nil {
 			return im.ErrScopeDenied
 		}
-		_, err := a.AuthorizeExecution(ctx, nil, in)
+		_, err := a.AuthorizeExecution(checkCtx, nil, in)
 		return err
 	})
 }
@@ -192,14 +192,14 @@ func (a *Adapter) SendGeneratedFile(ctx context.Context, in *im.IncomingMessage,
 func (a *Adapter) SendGeneratedFileWithResult(
 	ctx context.Context, in *im.IncomingMessage, name string, data []byte, contentType string,
 ) (string, error) {
-	authorize := func() error {
-		if event.CheckCompletionEvidence(ctx) != nil {
+	authorize := func(checkCtx context.Context) error {
+		if event.CheckCompletionEvidence(checkCtx) != nil {
 			return im.ErrScopeDenied
 		}
-		_, err := a.AuthorizeExecution(ctx, nil, in)
+		_, err := a.AuthorizeExecution(checkCtx, nil, in)
 		return err
 	}
-	err := a.sendGeneratedFile(ctx, in, name, data, contentType, authorize)
+	err := a.sendGeneratedFileCtx(ctx, in, name, data, contentType, authorize)
 	if err == nil {
 		return name, nil
 	}
@@ -210,7 +210,7 @@ func (a *Adapter) SendGeneratedFileWithResult(
 	if zipErr != nil {
 		return "", a.fileFailure(ctx, in, "zip_failed", nil)
 	}
-	if err = a.sendGeneratedFile(ctx, in, zipName, zipData, "application/zip", authorize); err != nil {
+	if err = a.sendGeneratedFileCtx(ctx, in, zipName, zipData, "application/zip", authorize); err != nil {
 		return "", err
 	}
 	return zipName, nil
@@ -223,11 +223,25 @@ func (a *Adapter) sendGeneratedFile(
 	data []byte,
 	contentType string,
 	authorize func() error,
+) error {
+	return a.sendGeneratedFileCtx(ctx, in, name, data, contentType, func(context.Context) error {
+		return authorize()
+	})
+}
+
+func (a *Adapter) sendGeneratedFileCtx(
+	ctx context.Context,
+	in *im.IncomingMessage,
+	name string,
+	data []byte,
+	contentType string,
+	authorize func(context.Context) error,
 ) (resultErr error) {
 	if in.PrivateOriginalReply() {
 		return im.ErrScopeDenied
 	}
-	if err := im.CheckPlatformWrite(ctx); err != nil {
+	prePresignCtx := withNewWriteBoundary(ctx)
+	if err := im.CheckPlatformWrite(prePresignCtx); err != nil {
 		return a.fileFailure(ctx, in, "scope_denied", err)
 	}
 	plan := originalPlan(ctx)
@@ -235,13 +249,13 @@ func (a *Adapter) sendGeneratedFile(
 	if in == nil || (len(data) == 0 && !pickup) || len(data) > maxGeneratedFileBytes || !validGeneratedFilename(name) {
 		return a.fileFailure(ctx, in, "invalid_file", nil)
 	}
-	if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
+	if err := octobusiness.ValidateReportAuthority(prePresignCtx); err != nil {
 		return a.fileFailure(ctx, in, "report_authority_changed", err)
 	}
-	if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
+	if err := octobusiness.ValidateFileDeliveryAuthority(prePresignCtx); err != nil {
 		return a.fileFailure(ctx, in, "file_authority_changed", err)
 	}
-	if err := authorize(); err != nil {
+	if err := authorize(prePresignCtx); err != nil {
 		return a.fileFailure(ctx, in, "scope_denied", err)
 	}
 	kind, err := strconv.Atoi(in.Extra["octo_channel_type"])
@@ -350,11 +364,12 @@ func (a *Adapter) sendGeneratedFile(
 	var signed filePresign
 	var payload map[string]any
 	if !pickup {
-		err = a.api.request(ctx, http.MethodGet, "/v1/bot/upload/presigned?"+query.Encode(), nil, &signed)
+		err = a.api.request(withForceFresh(prePresignCtx), http.MethodGet, "/v1/bot/upload/presigned?"+query.Encode(), nil, &signed)
 		pickup = plan.unsupported(err)
 	}
 	if pickup {
-		if err = authorize(); err != nil {
+		pickupCtx := withNewWriteBoundary(ctx)
+		if err = authorize(pickupCtx); err != nil {
 			return a.fileFailure(ctx, in, "scope_denied", err)
 		}
 		payload, err = a.originalPickupPayload(ctx, plan, in, fileKey, clientMessageID)
@@ -388,16 +403,17 @@ func (a *Adapter) sendGeneratedFile(
 			return a.fileFailure(ctx, in, "presign_invalid", nil)
 		}
 		// A slow presign request must not allow data to leave after access changes.
-		if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
+		prePutCtx := withNewWriteBoundary(ctx)
+		if err := octobusiness.ValidateReportAuthority(prePutCtx); err != nil {
 			return a.fileFailure(ctx, in, "report_authority_changed", err)
 		}
-		if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
+		if err := octobusiness.ValidateFileDeliveryAuthority(prePutCtx); err != nil {
 			return a.fileFailure(ctx, in, "file_authority_changed", err)
 		}
-		if err = authorize(); err != nil {
+		if err = authorize(prePutCtx); err != nil {
 			return a.fileFailure(ctx, in, "scope_denied", err)
 		}
-		if err := im.CheckPlatformWrite(ctx); err != nil {
+		if err := im.CheckPlatformWrite(prePutCtx); err != nil {
 			return a.fileFailure(ctx, in, "scope_denied", err)
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodPut, signed.UploadURL, bytes.NewReader(data))
@@ -434,13 +450,14 @@ func (a *Adapter) sendGeneratedFile(
 		}
 		// Recheck current access and the exact scope used while generating this file
 		// before disclosing its CDN reference to the original conversation.
-		if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
+		postPutCtx := withNewWriteBoundary(ctx)
+		if err := octobusiness.ValidateReportAuthority(postPutCtx); err != nil {
 			return a.fileFailure(ctx, in, "report_authority_changed", err)
 		}
-		if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
+		if err := octobusiness.ValidateFileDeliveryAuthority(postPutCtx); err != nil {
 			return a.fileFailure(ctx, in, "file_authority_changed", err)
 		}
-		if err = authorize(); err != nil {
+		if err = authorize(postPutCtx); err != nil {
 			return a.fileFailure(ctx, in, "scope_denied", err)
 		}
 		payload = map[string]any{"type": 8, "url": signed.DownloadURL, "name": name, "size": len(data)}
@@ -468,16 +485,17 @@ func (a *Adapter) sendGeneratedFile(
 		return a.fileFailure(ctx, in, code, cause)
 	}
 	// The journal write can be slow; recheck authorization after it, too.
-	if err := octobusiness.ValidateReportAuthority(ctx); err != nil {
+	preSendCtx := withNewWriteBoundary(ctx)
+	if err := octobusiness.ValidateReportAuthority(preSendCtx); err != nil {
 		return abortBeforeSend("report_authority_changed", err)
 	}
-	if err := octobusiness.ValidateFileDeliveryAuthority(ctx); err != nil {
+	if err := octobusiness.ValidateFileDeliveryAuthority(preSendCtx); err != nil {
 		return abortBeforeSend("file_authority_changed", err)
 	}
-	if err = authorize(); err != nil {
+	if err = authorize(preSendCtx); err != nil {
 		return abortBeforeSend("scope_denied", err)
 	}
-	if err := im.CheckPlatformWrite(ctx); err != nil {
+	if err := im.CheckPlatformWrite(preSendCtx); err != nil {
 		return abortBeforeSend("scope_denied", err)
 	}
 	if pickup {
