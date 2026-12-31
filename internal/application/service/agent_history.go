@@ -107,6 +107,9 @@ func LoadAgentHistory(
 		replay       = newHistoryReplay(estimator, 0, retainRetrievalHistory)
 	)
 	replay.policy = historyPolicyFromContext(ctx)
+	if tracker, ok := messageRepo.(scopedHistoryTracker); ok {
+		replay.isScopedTurn = tracker.isScopedHistoryTurn
+	}
 	for len(rows) < agentHistoryMaxRows {
 		page, err := messageRepo.ListMessagesBySessionBeforeCursorForLLM(
 			ctx, sessionID, before, beforeID, agentHistoryPageSize,
@@ -256,6 +259,10 @@ func sortsAtOrBefore(msg, boundary *types.Message) bool {
 		(msg.CreatedAt.Equal(boundary.CreatedAt) && msg.ID <= boundary.ID)
 }
 
+type scopedHistoryTracker interface {
+	isScopedHistoryTurn(messageID string) bool
+}
+
 // historyReplay builds and prices each turn's replayed messages once, however
 // many pages the read takes.
 type historyReplay struct {
@@ -263,6 +270,7 @@ type historyReplay struct {
 	budget                 int
 	retainRetrievalHistory bool
 	policy                 historyPolicy
+	isScopedTurn           func(string) bool
 	built                  map[string][]chat.Message
 	tokens                 map[string]int
 	// full holds stored rows by ID until their turn is replayed.
@@ -322,7 +330,8 @@ func (r *historyReplay) messages(t *agentHistoryTurn) []chat.Message {
 	// this authorized replay instead of persisting a source-less summary.
 	proofScoped := assistant.ExecutionContext.ResultSourceProof != nil &&
 		len(assistant.ExecutionContext.ResultSourceProof.Sources) > 0
-	scoped := len(assistant.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(assistant.AgentSteps) || proofScoped
+	scoped := len(assistant.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(assistant.AgentSteps) ||
+		proofScoped || (r.isScopedTurn != nil && r.isScopedTurn(id))
 	for i := range msgs {
 		msgs[i].NoCheckpoint = scoped
 		msgs[i].TurnID = id
