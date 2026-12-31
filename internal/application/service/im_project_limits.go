@@ -54,6 +54,16 @@ func (m *IMProjectTurnManager) resolveEffectiveProjectLimits(
 	return DeriveIMProjectLimits(tmpfsBytes, policySessionBytes, policyFileBytes)
 }
 
+func (t *IMProjectTurn) tmpfsHeadroomBytes() int64 {
+	var tmpfsBytes int64
+	if t != nil && t.guard != nil && t.guard.backend != nil {
+		if provider, ok := t.guard.backend.(interface{ EffectiveIMWorkspaceTmpfsBytes() int64 }); ok {
+			tmpfsBytes = provider.EffectiveIMWorkspaceTmpfsBytes()
+		}
+	}
+	return sandbox.IMProjectHeadroomBytes(tmpfsBytes)
+}
+
 func effectiveIMProjectLimits(ctx context.Context) (maxProjectBytes, maxFileBytes int64) {
 	return sandbox.EffectiveIMProjectLimits(ctx)
 }

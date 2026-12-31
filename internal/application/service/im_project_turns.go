@@ -1587,8 +1587,17 @@ func (t *IMProjectTurn) deltas(
 		return nil, ErrWorkspaceManifest
 	}
 	maxProj, maxFile := effectiveIMProjectLimits(ctx)
+	snapshotMaxProj := maxProj
+	if len(t.mirrored) > 0 {
+		// Mirrored outputs are optional and may temporarily push the pre-filter
+		// container snapshot above policy session_bytes until reserveMirroredChanges
+		// drops them in favor of working edits. Still bound by tmpfs headroom.
+		if headroom := t.tmpfsHeadroomBytes(); headroom > snapshotMaxProj {
+			snapshotMaxProj = headroom
+		}
+	}
 	if len(snapshot.Files) > sandbox.IMMaxProjectFiles || snapshot.TotalBytes < 0 ||
-		snapshot.TotalBytes > maxProj {
+		snapshot.TotalBytes > snapshotMaxProj {
 		return nil, ErrWorkspaceManifest
 	}
 	used := make(map[string]bool)
@@ -1607,7 +1616,7 @@ func (t *IMProjectTurn) deltas(
 		}
 		if seen[current.Path] || !restorableProjectPath(current.Path) ||
 			current.Size < 0 || current.Size > maxFile ||
-			current.Size > maxProj-total ||
+			current.Size > snapshotMaxProj-total ||
 			strings.Count(current.Path, "/") > sandbox.IMMaxProjectDepth {
 			return nil, ErrWorkspaceManifest
 		}
@@ -1933,11 +1942,12 @@ func (t *IMProjectTurn) reserveMirroredChanges(ctx context.Context, changes []Wo
 
 func (t *IMProjectTurn) matchesWorkingFile(ctx context.Context, sid, name string, wantSize int64, wantDigest string) (matched bool, exists bool) {
 	file := "/workspace/project/" + name
-	size, digest, err := t.guard.StatWorkingProjectFile(ctx, sid, file, sandbox.IMMaxProjectFileBytes)
+	_, maxFile := effectiveIMProjectLimits(ctx)
+	size, digest, err := t.guard.StatWorkingProjectFile(ctx, sid, file, maxFile)
 	if err != nil {
 		// Fall back to bounded read if the backend lacks WorkingProjectFileStatter.
 		if errors.Is(err, types.ErrIMSandboxDenied) {
-			body, readErr := t.guard.ReadWorkingProjectFile(ctx, sid, file, sandbox.IMMaxProjectFileBytes)
+			body, readErr := t.guard.ReadWorkingProjectFile(ctx, sid, file, maxFile)
 			if readErr != nil {
 				return false, false
 			}
