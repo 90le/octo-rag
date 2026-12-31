@@ -16,9 +16,11 @@ const maxRichTextImages = 4
 var _ im.InlineImageProvider = (*Adapter)(nil)
 
 type richTextImage struct {
-	url  string
-	name string
-	size int64
+	url    string
+	name   string
+	size   int64
+	width  int
+	height int
 }
 
 func resolveOctoCDNURL(raw string) (string, error) {
@@ -59,9 +61,11 @@ func parseRichTextImages(payload wire.Payload) ([]richTextImage, error) {
 			continue
 		}
 		var image struct {
-			URL  string `json:"url"`
-			Name string `json:"name"`
-			Size int64  `json:"size"`
+			URL    string `json:"url"`
+			Name   string `json:"name"`
+			Size   int64  `json:"size"`
+			Width  int    `json:"width"`
+			Height int    `json:"height"`
 		}
 		if json.Unmarshal(raw, &image) != nil || image.URL == "" || image.Size < 0 {
 			return nil, errors.New("invalid Octo rich-text image")
@@ -77,7 +81,13 @@ func parseRichTextImages(payload wire.Payload) ([]richTextImage, error) {
 		if image.Name == "" || name == "." || name == "/" {
 			name = "image.png"
 		}
-		images = append(images, richTextImage{url: resolved, name: name, size: image.Size})
+		images = append(images, richTextImage{
+			url:    resolved,
+			name:   name,
+			size:   image.Size,
+			width:  max(0, image.Width),
+			height: max(0, image.Height),
+		})
 	}
 	return images, nil
 }

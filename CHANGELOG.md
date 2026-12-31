@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 新增
+
+- **Octo IM 原生富媒体、WAF 弹性进度卡与服务端消息检索**　新增 `internal/im/octo/rich_media.go` 支持 `type: 14` 富文本（9 KiB JSON 预算、PNG/JPEG/GIF/WebP 宽高解析）与统一产物链路原生 `type: 2` 内联图片（≤ 10 MiB，不支持或超限无缝回退 `type: 8` 文件，严格遵守投递账本）；修复引用 `type: 14` 多图消息丢失第 2～4 张图片及富文本同事原件转发偏移校验，入站多图升级为最多 4 协程有界并发下载并如实汇报部分失败边界。新增 `internal/im/octo/waf.go` 实现 `compact -> display -> typing` 弹性卡片降级（严格区分非官方/HTML WAF 403 与始终 fail-closed 的官方 JSON `err.shared.*` / `err.server.*` 403），进度卡支持小时级 SHA-256 帧指纹去重并将群卡片默认延迟优化为 1.2 秒（可配置）。新增 `internal/im/octo/search.go` 封装服务端只读消息/上下文/文件/媒体检索、目标与空间成员解析及范围绑定工具 `octo_message_search`，保留 64 位整型 ID 精度并按实时 `AuthorizeExecution` 严格隔离会话与租户范围。
+
 ### 改进
 
 - **Octo 收件账本热列拆分与索引化巡检**　通过成对纯新增迁移 PostgreSQL `000197` / SQLite `000113` 为 `octo_message_inbox` 增加运行态热列 `progress_seq`、`ack_digest`、`team_claim_id`、`reply_plan_state` 及复合索引 `idx_octo_inbox_team_claim`、`idx_octo_inbox_ack_digest`、`idx_octo_inbox_progress_seq`（不改写存量数据，兼容旧镜像与历史空列回读）；进度卡 800ms 瞬态编辑改为仅按 `progress_seq` 列级 CAS 递增，消除与 `BindTurnAssistant`、多段计划检查点及转询窗口更新的整包 `input` 写冲突，后台协作租约过期、耗尽重试结算、待确认送达巡检与未关闭进度卡恢复改用索引谓词替代 `input LIKE` 全文扫描。

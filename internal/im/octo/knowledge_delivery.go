@@ -115,7 +115,21 @@ func (a *Adapter) recipientUID(ctx context.Context, in *im.IncomingMessage, labe
 		return in.UserID
 	}
 	var p wire.Payload
-	if json.Unmarshal([]byte(in.Extra["octo_original_payload"]), &p) != nil || p.Type != 1 {
+	if json.Unmarshal([]byte(in.Extra["octo_original_payload"]), &p) != nil {
+		return ""
+	}
+	switch p.Type {
+	case 1:
+	case 14:
+		// For rich-text messages, UTF-16 entity offsets match server-provided
+		// plain text, or text-only blocks without synthetic "[图片]" insertions.
+		if strings.TrimSpace(p.Plain) == "" {
+			images, err := parseRichTextImages(p)
+			if err != nil || len(images) > 0 {
+				return ""
+			}
+		}
+	default:
 		return ""
 	}
 	units := utf16.Encode([]rune(p.Text()))
