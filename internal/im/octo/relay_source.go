@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -22,13 +24,43 @@ import (
 
 const relayRoleDM = "dm"
 
-// The native DM policy probes friendship on every operation. Never carry
-// a prior successful admission across a revocation boundary.
-func relayAuthCacheFor(msg *im.IncomingMessage) *turnAuthCache {
-	if msg.ChatType == im.ChatTypeDirect {
-		return nil
-	}
+var nextAuthBoundaryID atomic.Uint64
+
+// relayAuthCacheFor returns a strictly turn-scoped auth cache for both group
+// and DM turns. Every external write boundary still forces a fresh live check
+// (including live DM friendship revalidation) before emitting any side effect.
+func relayAuthCacheFor(_ *im.IncomingMessage) *turnAuthCache {
 	return newTurnAuthCache()
+}
+
+// NewTurnAuthCache implements im.TurnAuthCacheProvider so ordinary QA turns
+// share the same turn-scoped 15s + singleflight + write-boundary-fresh cache.
+func (a *Adapter) NewTurnAuthCache(msg *im.IncomingMessage) im.RelayAuthCacheCarrier {
+	return turnAuthCacheCtx{cache: relayAuthCacheFor(msg)}
+}
+
+// HasEnabledRelayTargetsForAdapter applies HasEnabledRelayTargets only when
+// adapter is the concrete *Adapter itself, so test wrappers that embed
+// *Adapter and override DiscoverCapabilities are never bypassed.
+func (a *Adapter) HasEnabledRelayTargetsForAdapter(ctx context.Context, adapter im.Adapter) bool {
+	if concrete, ok := adapter.(*Adapter); !ok || concrete != a {
+		return true
+	}
+	return a.HasEnabledRelayTargets(ctx)
+}
+
+// HasEnabledRelayTargets reports whether the adapter's tenant currently has
+// any enabled external relay targets, backed by a mutation-invalidated cache
+// so tenants with 0 relay targets skip redundant DB probes on ordinary QA turns.
+func (a *Adapter) HasEnabledRelayTargets(ctx context.Context) bool {
+	if a == nil || a.db == nil || a.tenantID == 0 {
+		return false
+	}
+	has, err := oi.HasEnabledRelayTargets(ctx, a.db, a.tenantID)
+	if err != nil {
+		return true
+	}
+	return has
 }
 
 const defaultTurnAuthCacheTTL = 15 * time.Second
@@ -37,15 +69,44 @@ type turnAuthCacheCtx struct {
 	cache           *turnAuthCache
 	forceFresh      bool
 	freshTargetOnly bool
+	boundaryID      uint64
 }
 
 func (turnAuthCacheCtx) IsRelayAuthCache() {}
 
+func (c turnAuthCacheCtx) WithWriteBoundary() im.RelayAuthCacheCarrier {
+	if c.cache == nil {
+		return c
+	}
+	return turnAuthCacheCtx{cache: c.cache, boundaryID: nextAuthBoundaryID.Add(1)}
+}
+
+func (c turnAuthCacheCtx) WithFreshAuth() im.RelayAuthCacheCarrier {
+	if c.cache == nil {
+		return c
+	}
+	return turnAuthCacheCtx{cache: c.cache, forceFresh: true}
+}
+
+func (c turnAuthCacheCtx) WithoutFreshAuth() im.RelayAuthCacheCarrier {
+	if c.cache == nil {
+		return c
+	}
+	return turnAuthCacheCtx{cache: c.cache}
+}
+
 type cachedHTTPResponse struct {
-	status    int
-	headers   http.Header
-	body      []byte
-	fetchedAt time.Time
+	status     int
+	headers    http.Header
+	body       []byte
+	fetchedAt  time.Time
+	boundaryID uint64
+}
+
+type cachedDMFriend struct {
+	allowed    bool
+	fetchedAt  time.Time
+	boundaryID uint64
 }
 
 // turnAuthCache is strictly turn-scoped (one qaRequest / ProductRelay call).
@@ -60,16 +121,19 @@ type turnAuthCache struct {
 	ttl time.Duration
 
 	responses map[string]cachedHTTPResponse
+	dmFriends map[string]cachedDMFriend
 
-	hasInspect bool
-	inspectAt  time.Time
-	inspectQ   string
-	inspectR   string
-	inspectErr error
+	hasInspect        bool
+	inspectAt         time.Time
+	inspectBoundaryID uint64
+	inspectQ          string
+	inspectR          string
+	inspectErr        error
 
-	hasRecheck bool
-	recheckAt  time.Time
-	recheckErr error
+	hasRecheck        bool
+	recheckAt         time.Time
+	recheckBoundaryID uint64
+	recheckErr        error
 
 	preflights map[string]preflightEntry
 	grants     map[string]grantEntry
@@ -91,6 +155,7 @@ func newTurnAuthCache() *turnAuthCache {
 		now:        time.Now,
 		ttl:        defaultTurnAuthCacheTTL,
 		responses:  make(map[string]cachedHTTPResponse),
+		dmFriends:  make(map[string]cachedDMFriend),
 		preflights: make(map[string]preflightEntry),
 		grants:     make(map[string]grantEntry),
 	}
@@ -133,11 +198,11 @@ func withFreshTargetOnly(ctx context.Context, c *turnAuthCache) context.Context 
 }
 
 func withoutForceFresh(ctx context.Context) context.Context {
-	cache, _ := turnAuthCacheFromContext(ctx)
+	cache, _, boundaryID := turnAuthCacheFromContextWithBoundary(ctx)
 	if cache == nil {
 		return ctx
 	}
-	return withTurnAuthCache(ctx, cache, false)
+	return im.WithRelayAuthCache(ctx, turnAuthCacheCtx{cache: cache, boundaryID: boundaryID})
 }
 
 func withForceFresh(ctx context.Context) context.Context {
@@ -149,15 +214,72 @@ func withForceFresh(ctx context.Context) context.Context {
 }
 
 func turnAuthCacheFromContext(ctx context.Context) (*turnAuthCache, bool) {
+	cache, fresh, _ := turnAuthCacheFromContextWithBoundary(ctx)
+	return cache, fresh
+}
+
+func turnAuthCacheFromContextWithBoundary(ctx context.Context) (*turnAuthCache, bool, uint64) {
 	carrier, ok := im.RelayAuthCacheFromContext(ctx)
 	if !ok {
-		return nil, false
+		return nil, false, 0
 	}
 	v, ok := carrier.(turnAuthCacheCtx)
 	if !ok || v.cache == nil {
-		return nil, false
+		return nil, false, 0
 	}
-	return v.cache, v.forceFresh
+	return v.cache, v.forceFresh, v.boundaryID
+}
+
+// withNewWriteBoundary opens a brand-new single-write-boundary scope on ctx
+// for both completion evidence and turn auth caching. Any existing turnAuthCache
+// is preserved, or a local turnAuthCache is created if none was attached, so
+// the next auth check executes live once and back-to-back checks within the
+// same external write reuse that fresh response.
+func withNewWriteBoundary(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = event.WithCompletionWriteBoundary(ctx)
+	cache, _, _ := turnAuthCacheFromContextWithBoundary(ctx)
+	if cache == nil {
+		cache = newTurnAuthCache()
+	}
+	return im.WithRelayAuthCache(ctx, turnAuthCacheCtx{
+		cache:      cache,
+		boundaryID: nextAuthBoundaryID.Add(1),
+	})
+}
+
+// ensureWriteBoundary ensures ctx is inside an active write boundary (both
+// completion evidence and auth boundary). If the caller already opened one,
+// it is preserved so the single external write does not repeat live probes.
+func ensureWriteBoundary(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cache, fresh, boundaryID := turnAuthCacheFromContextWithBoundary(ctx)
+	if cache != nil && (boundaryID != 0 || fresh) && event.HasCompletionWriteBoundary(ctx) {
+		return ctx
+	}
+	if !event.HasCompletionWriteBoundary(ctx) {
+		ctx = event.WithCompletionWriteBoundary(ctx)
+	}
+	if cache == nil {
+		cache = newTurnAuthCache()
+	}
+	if boundaryID == 0 && !fresh {
+		ctx = im.WithRelayAuthCache(ctx, turnAuthCacheCtx{
+			cache:      cache,
+			boundaryID: nextAuthBoundaryID.Add(1),
+		})
+	} else {
+		ctx = im.WithRelayAuthCache(ctx, turnAuthCacheCtx{
+			cache:      cache,
+			forceFresh: fresh,
+			boundaryID: boundaryID,
+		})
+	}
+	return ctx
 }
 
 func isFreshTargetOnly(ctx context.Context) bool {
@@ -200,16 +322,91 @@ func (c *turnAuthCache) getHTTPResponse(botKey, method, path string) (cachedHTTP
 	return out, true
 }
 
-func (c *turnAuthCache) setHTTPResponse(botKey, method, path string, status int, headers http.Header, body []byte) {
+func (c *turnAuthCache) getHTTPResponseForBoundary(botKey, method, path string, boundaryID uint64) (cachedHTTPResponse, bool) {
+	if boundaryID == 0 {
+		return cachedHTTPResponse{}, false
+	}
+	key := httpCacheKey(botKey, method, path)
+	c.mu.RLock()
+	entry, ok := c.responses[key]
+	if !ok || entry.boundaryID != boundaryID || c.expired(entry.fetchedAt) {
+		c.mu.RUnlock()
+		return cachedHTTPResponse{}, false
+	}
+	out := cachedHTTPResponse{
+		status:     entry.status,
+		headers:    entry.headers.Clone(),
+		body:       slices.Clone(entry.body),
+		fetchedAt:  entry.fetchedAt,
+		boundaryID: entry.boundaryID,
+	}
+	c.mu.RUnlock()
+	return out, true
+}
+
+func (c *turnAuthCache) setHTTPResponse(botKey, method, path string, status int, headers http.Header, body []byte, boundaryID uint64) {
 	key := httpCacheKey(botKey, method, path)
 	entry := cachedHTTPResponse{
-		status:    status,
-		headers:   headers.Clone(),
-		body:      slices.Clone(body),
-		fetchedAt: c.clock(),
+		status:     status,
+		headers:    headers.Clone(),
+		body:       slices.Clone(body),
+		fetchedAt:  c.clock(),
+		boundaryID: boundaryID,
 	}
 	c.mu.Lock()
 	c.responses[key] = entry
+	c.mu.Unlock()
+}
+
+func dmFriendCacheKey(botKey, uid string) string {
+	return botKey + "\x00dm_friend\x00" + uid
+}
+
+func (c *turnAuthCache) getDMFriend(botKey, uid string) (bool, bool) {
+	key := dmFriendCacheKey(botKey, uid)
+	c.mu.RLock()
+	entry, ok := c.dmFriends[key]
+	expired := !ok || c.expired(entry.fetchedAt)
+	c.mu.RUnlock()
+	if !ok {
+		return false, false
+	}
+	if expired {
+		c.mu.Lock()
+		if cur, exists := c.dmFriends[key]; exists && c.expired(cur.fetchedAt) {
+			delete(c.dmFriends, key)
+		}
+		c.mu.Unlock()
+		return false, false
+	}
+	return entry.allowed, true
+}
+
+func (c *turnAuthCache) getDMFriendForBoundary(botKey, uid string, boundaryID uint64) (bool, bool) {
+	if boundaryID == 0 {
+		return false, false
+	}
+	key := dmFriendCacheKey(botKey, uid)
+	c.mu.RLock()
+	entry, ok := c.dmFriends[key]
+	c.mu.RUnlock()
+	if !ok || entry.boundaryID != boundaryID || c.expired(entry.fetchedAt) {
+		return false, false
+	}
+	return entry.allowed, true
+}
+
+func (c *turnAuthCache) setDMFriend(botKey, uid string, allowed bool, boundaryID uint64) {
+	key := dmFriendCacheKey(botKey, uid)
+	c.mu.Lock()
+	c.dmFriends[key] = cachedDMFriend{allowed: allowed, fetchedAt: c.clock(), boundaryID: boundaryID}
+	c.mu.Unlock()
+}
+
+func (c *turnAuthCache) evictDMFriend(botKey, uid string) {
+	key := dmFriendCacheKey(botKey, uid)
+	c.mu.Lock()
+	delete(c.dmFriends, key)
 	c.mu.Unlock()
 }
 
@@ -266,8 +463,9 @@ func (c *turnAuthCache) evictGrant(grantKey string) {
 func (c *turnAuthCache) invalidate() {
 	c.mu.Lock()
 	clear(c.responses)
-	c.hasInspect, c.inspectAt, c.inspectQ, c.inspectR, c.inspectErr = false, time.Time{}, "", "", nil
-	c.hasRecheck, c.recheckAt, c.recheckErr = false, time.Time{}, nil
+	clear(c.dmFriends)
+	c.hasInspect, c.inspectAt, c.inspectBoundaryID, c.inspectQ, c.inspectR, c.inspectErr = false, time.Time{}, 0, "", "", nil
+	c.hasRecheck, c.recheckAt, c.recheckBoundaryID, c.recheckErr = false, time.Time{}, 0, nil
 	clear(c.preflights)
 	clear(c.grants)
 	c.mu.Unlock()
@@ -370,10 +568,17 @@ func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
 		return "", "", oi.ErrRelayDenied
 	}
 	cache := s.authCache
-	fresh := isForceFresh(ctx)
-	if cache != nil && !fresh {
+	_, fresh, boundaryID := turnAuthCacheFromContextWithBoundary(ctx)
+	// A DM relay claim token (dmRelayClaimKey) is strictly per-caller-context;
+	// never serve or populate a shared inspect cache entry across a claimed
+	// DM receipt boundary so unrelated callers always fail closed.
+	dmClaimed := s.msg != nil && s.msg.ChatType == im.ChatTypeDirect &&
+		ctx.Value(dmRelayClaimKey{s.source, s.original}) != nil
+	if cache != nil && !fresh && !dmClaimed {
 		cache.mu.RLock()
-		if cache.hasInspect && !cache.expired(cache.inspectAt) {
+		hit := cache.hasInspect && !cache.expired(cache.inspectAt) &&
+			(boundaryID == 0 || cache.inspectBoundaryID == boundaryID)
+		if hit {
 			q, r, err := cache.inspectQ, cache.inspectR, cache.inspectErr
 			cache.mu.RUnlock()
 			return q, r, err
@@ -383,12 +588,18 @@ func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
 		type inspectResult struct {
 			q, r string
 		}
-		res, err, _ := cache.sf.Do("inspect", func() (any, error) {
-			q, r, e := s.inspectLive(withTurnAuthCache(ctx, cache, false))
-			if ctx.Err() == nil {
+		sfKey := "inspect"
+		if boundaryID != 0 {
+			sfKey = "inspect-b:" + strconv.FormatUint(boundaryID, 10)
+		}
+		res, err, _ := cache.sf.Do(sfKey, func() (any, error) {
+			callCtx := im.WithRelayAuthCache(ctx, turnAuthCacheCtx{cache: cache, boundaryID: boundaryID})
+			q, r, e := s.inspectLive(callCtx)
+			if ctx.Err() == nil && (s.msg == nil || s.msg.ChatType != im.ChatTypeDirect || e == nil) {
 				cache.mu.Lock()
 				cache.hasInspect = true
 				cache.inspectAt = cache.clock()
+				cache.inspectBoundaryID = boundaryID
 				cache.inspectQ, cache.inspectR, cache.inspectErr = q, r, e
 				cache.mu.Unlock()
 			}
@@ -400,18 +611,24 @@ func (s *relaySource) inspect(ctx context.Context) (string, string, error) {
 		ir := res.(inspectResult)
 		return ir.q, ir.r, nil
 	}
+	callCtx := ctx
 	if cache != nil {
-		ctx = withTurnAuthCache(ctx, cache, true)
+		if dmClaimed {
+			callCtx = im.WithRelayAuthCache(ctx, turnAuthCacheCtx{cache: cache, forceFresh: fresh, boundaryID: boundaryID})
+		} else {
+			callCtx = withTurnAuthCache(ctx, cache, true)
+		}
 	}
-	q, r, err := s.inspectLive(ctx)
-	if cache != nil {
+	q, r, err := s.inspectLive(callCtx)
+	if cache != nil && !dmClaimed {
 		if err == nil {
 			cache.mu.Lock()
 			cache.hasInspect = true
 			cache.inspectAt = cache.clock()
+			cache.inspectBoundaryID = boundaryID
 			cache.inspectQ, cache.inspectR, cache.inspectErr = q, r, nil
 			cache.mu.Unlock()
-		} else if fresh {
+		} else if fresh || boundaryID != 0 {
 			cache.invalidate()
 		}
 	}

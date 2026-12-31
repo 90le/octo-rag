@@ -219,7 +219,7 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			// Verify the native audience before looking up public query grants.
 			var probeErr error
 			decision := p.AudienceDecision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
-				friend, err := octointegration.CheckDMFriendForRevalidation(ctx, a.api.token, msg.UserID, a.api.http)
+				friend, err := a.checkDMFriend(ctx, msg.UserID)
 				probeErr = err
 				return friend, err
 			})
@@ -424,7 +424,74 @@ func appendChildIssueScopes(ctx context.Context, db *gorm.DB, tenant uint64, acc
 	return nil
 }
 
+func (a *Adapter) checkDMFriend(ctx context.Context, uid string) (bool, error) {
+	cache, fresh, boundaryID := turnAuthCacheFromContextWithBoundary(ctx)
+	if cache == nil {
+		return octointegration.CheckDMFriendForRevalidation(ctx, a.api.token, uid, a.api.http)
+	}
+	botKey := a.api.cacheIdentity()
+	if !fresh && boundaryID == 0 {
+		if allowed, ok := cache.getDMFriend(botKey, uid); ok {
+			return allowed, nil
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		res, err, _ := cache.sf.Do("dm_friend:"+dmFriendCacheKey(botKey, uid), func() (any, error) {
+			if allowed, ok := cache.getDMFriend(botKey, uid); ok {
+				return allowed, nil
+			}
+			friend, probeErr := octointegration.CheckDMFriendForRevalidation(ctx, a.api.token, uid, a.api.http)
+			if probeErr != nil || !friend {
+				cache.evictDMFriend(botKey, uid)
+				return friend, probeErr
+			}
+			cache.setDMFriend(botKey, uid, true, 0)
+			return true, nil
+		})
+		if err != nil {
+			return false, err
+		}
+		return res.(bool), nil
+	}
+	if !fresh && boundaryID != 0 {
+		if allowed, ok := cache.getDMFriendForBoundary(botKey, uid, boundaryID); ok {
+			return allowed, nil
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		sfKey := fmt.Sprintf("dm_friend_b:%d:%s", boundaryID, dmFriendCacheKey(botKey, uid))
+		res, err, _ := cache.sf.Do(sfKey, func() (any, error) {
+			if allowed, ok := cache.getDMFriendForBoundary(botKey, uid, boundaryID); ok {
+				return allowed, nil
+			}
+			friend, probeErr := octointegration.CheckDMFriendForRevalidation(ctx, a.api.token, uid, a.api.http)
+			if probeErr != nil || !friend {
+				cache.evictDMFriend(botKey, uid)
+				return friend, probeErr
+			}
+			cache.setDMFriend(botKey, uid, true, boundaryID)
+			return true, nil
+		})
+		if err != nil {
+			return false, err
+		}
+		return res.(bool), nil
+	}
+	friend, err := octointegration.CheckDMFriendForRevalidation(ctx, a.api.token, uid, a.api.http)
+	if err != nil || !friend {
+		cache.evictDMFriend(botKey, uid)
+		return friend, err
+	}
+	cache.setDMFriend(botKey, uid, true, boundaryID)
+	return true, nil
+}
+
 func (a *Adapter) profileDisplayName(ctx context.Context, uid string) string {
+	if name, ok := a.getCachedProfile(uid); ok {
+		return name
+	}
 	var profile struct {
 		UID  string `json:"uid"`
 		Name string `json:"name"`
@@ -433,7 +500,9 @@ func (a *Adapter) profileDisplayName(ctx context.Context, uid string) string {
 	if a.api.request(ctx, http.MethodGet, path, nil, &profile) != nil || profile.UID != uid {
 		return ""
 	}
-	return safeDisplayName(profile.Name)
+	name := safeDisplayName(profile.Name)
+	a.setCachedProfile(uid, name)
+	return name
 }
 
 func flag(value json.RawMessage) bool { return string(value) == "1" || string(value) == "true" }

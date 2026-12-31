@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"strconv"
-	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/im"
@@ -85,16 +83,5 @@ func (a *Adapter) ContextDocuments(ctx context.Context, scope wire.Scope) ([]Sco
 }
 
 func (a *Adapter) readDocument(ctx context.Context, path string, doc ScopeDocument) (ScopeDocument, error) {
-	var result struct {
-		Content *string `json:"content"`
-		Version *int64  `json:"version"`
-	}
-	if err := a.api.request(ctx, http.MethodGet, path, nil, &result); err != nil {
-		return ScopeDocument{}, err
-	}
-	if result.Content == nil || result.Version == nil || *result.Version < 0 || !utf8.ValidString(*result.Content) || len(*result.Content) > 32768 {
-		return ScopeDocument{}, errors.New("invalid Octo scope document")
-	}
-	doc.Content, doc.Version = *result.Content, *result.Version
-	return doc, nil
+	return a.readDocumentCached(ctx, path, doc)
 }

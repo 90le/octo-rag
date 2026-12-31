@@ -57,6 +57,9 @@ const (
 	wsLeaderTTL = 15 * time.Second
 	// wsLeaderRenewInterval is how often the leader renews its lock.
 	wsLeaderRenewInterval = 5 * time.Second
+	// wsLeaderFallbackDBCheckInterval bounds the durable DB reconciliation
+	// cadence in wsLeaderRenewLoop while Redis channel config Pub/Sub is active.
+	wsLeaderFallbackDBCheckInterval = 60 * time.Second
 	// wsLeaderRetryInterval is how often non-leader instances try to acquire the lock.
 	wsLeaderRetryInterval = 10 * time.Second
 	// stopMarkerTTL is the TTL for cross-instance /stop markers in Redis.
@@ -238,10 +241,11 @@ type Service struct {
 	// instanceID uniquely identifies this service instance for leader election.
 	instanceID string
 
-	stopCh         chan struct{}
-	stopOnce       sync.Once
-	subscriberOnce sync.Once
-	stopped        atomic.Bool
+	stopCh          chan struct{}
+	stopOnce        sync.Once
+	subscriberOnce  sync.Once
+	configSubActive atomic.Bool
+	stopped         atomic.Bool
 }
 
 // makeUserKey builds the canonical key used to identify a user's request

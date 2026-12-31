@@ -46,9 +46,25 @@ func (a *Adapter) startProcessingWithInterval(ctx context.Context, in *im.Incomi
 		receiptCancel()
 		first := true
 		delay := interval
+		ticket := newProgressTickTicket(time.Now(), in, a.channelID, false)
 		for {
 			if runCtx.Err() != nil {
 				return
+			}
+			// Typing ticks use the 5s read-only AdmissionTicket (progress_tick_only)
+			// when policy enforcement is active; never accepted for admission, tools,
+			// file uploads, or final reply delivery.
+			if !ticket.validForProgressTick(time.Now(), in, a.channelID) {
+				if a.policy != nil && a.db != nil {
+					checkCtx, checkCancel := context.WithTimeout(runCtx, typingRequestTimeout)
+					_, authErr := a.AuthorizeExecution(checkCtx, nil, in)
+					checkCancel()
+					if authErr != nil {
+						ticket.revoke()
+						return
+					}
+				}
+				ticket = newProgressTickTicket(time.Now(), in, a.channelID, false)
 			}
 			callCtx, callCancel := context.WithTimeout(runCtx, typingRequestTimeout)
 			err := a.api.post(callCtx, "/v1/bot/typing", map[string]any{

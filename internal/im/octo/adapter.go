@@ -32,6 +32,7 @@ const Platform im.Platform = "octo"
 type cachedOctoProfile struct {
 	name      string
 	expiresAt time.Time
+	lastUsed  time.Time
 }
 
 type Adapter struct {
@@ -45,6 +46,11 @@ type Adapter struct {
 	progressOwners         sync.Map // platform card ID -> *progressOwner, only while a worker is alive
 	profileMu              sync.Mutex
 	profileCache           map[string]cachedOctoProfile
+	profileNow             func() time.Time
+	attachmentPoolMu       sync.Mutex
+	attachmentPool         map[string]*http.Transport
+	cardProfile            cardProfileCache
+	scopeDocs              scopeDocCache
 	db                     *gorm.DB
 	channelID              string
 	tenantID               uint64
@@ -394,6 +400,13 @@ func (a *Adapter) SendReply(ctx context.Context, in *im.IncomingMessage, reply *
 }
 
 func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *im.ReplyMessage, cut int) error {
+	if st := octoTurnStateFromContext(ctx); st != nil && st.relayReceipt != nil {
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return err
+		}
+		return a.sendRelayReceipt(ctx, in, reply, cut, st.relayReceipt)
+	}
+	ctx = ensureWriteBoundary(ctx)
 	if err := im.CheckPlatformWrite(ctx); err != nil {
 		return err
 	}
@@ -404,9 +417,6 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		}
 		reply = &im.ReplyMessage{Content: im.PrivateOriginalNotice, IsFinal: true}
 		cut = 0
-	}
-	if st := octoTurnStateFromContext(ctx); st != nil && st.relayReceipt != nil {
-		return a.sendRelayReceipt(ctx, in, reply, cut, st.relayReceipt)
 	}
 	if a.ignoresGroupMessage(in) {
 		return a.ignoreUnmentionedInbox(ctx, in)
@@ -432,6 +442,9 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 	var useSegPlan bool
 	var saved Inbox
 	var savedErr error
+	var verifiedScope *im.ExecutionScope
+	var preloadedContacts []octobusiness.Contact
+	hasPreloadedContacts := false
 	if a.db != nil {
 		savedErr = a.inboxQuery(ctx, in.MessageID).First(&saved).Error
 		if savedErr == nil && saved.State == "reply_pending" {
@@ -454,8 +467,13 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			}
 			return im.ErrScopeDenied
 		}
+		verifiedScope = scope
+		if receiptScope == nil && !private {
+			preloadedContacts = a.loadScopeContacts(ctx, scope)
+			hasPreloadedContacts = true
+		}
 		var err error
-		segPlan, useSegPlan, err = a.buildSegmentPlan(ctx, in, saved, scope, reply.Content, cut, receiptScope == nil, private || receiptScope != nil)
+		segPlan, useSegPlan, err = a.buildSegmentPlan(ctx, in, saved, scope, reply.Content, cut, receiptScope == nil, private || receiptScope != nil, preloadedContacts, hasPreloadedContacts)
 		if err != nil {
 			return err
 		}
@@ -502,7 +520,7 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 		if err := a.sendStatelessSegments(ctx, in, reply.Content, receiptScope == nil); err != nil {
 			return err
 		}
-	} else if err := a.sendText(ctx, in, reply.Content, ":reply", receiptScope == nil); err != nil {
+	} else if _, err := a.sendTextReceiptFull(ctx, in, reply.Content, ":reply", receiptScope == nil, true, true, verifiedScope, preloadedContacts, hasPreloadedContacts); err != nil {
 		if errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil {
 			if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
 				return errors.Join(err, withholdErr)
@@ -561,13 +579,15 @@ func (a *Adapter) sendStatelessSegments(ctx context.Context, in *im.IncomingMess
 		return a.sendText(ctx, in, segments[0], ":reply", contacts)
 	}
 	for i, seg := range segments {
+		segCtx := ctx
 		if i > 0 {
 			if err := a.sleepSegmentDelay(ctx); err != nil {
 				return err
 			}
+			segCtx = withNewWriteBoundary(ctx)
 		}
 		suffix := fmt.Sprintf(":reply:p%d", i+1)
-		if _, err := a.sendTextReceiptWithOptions(ctx, in, seg, suffix, contacts, i == 0, true); err != nil {
+		if _, err := a.sendTextReceiptWithOptions(segCtx, in, seg, suffix, contacts, i == 0, true); err != nil {
 			return err
 		}
 	}
@@ -588,6 +608,18 @@ func (a *Adapter) sendTextReceiptWithMention(ctx context.Context, in *im.Incomin
 }
 
 func (a *Adapter) sendTextReceiptWithOptions(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts, includeMention, recordFailure bool) (string, error) {
+	return a.sendTextReceiptFull(ctx, in, text, suffix, contacts, includeMention, recordFailure, nil, nil, false)
+}
+
+func (a *Adapter) sendTextReceiptFull(
+	ctx context.Context,
+	in *im.IncomingMessage,
+	text, suffix string,
+	contacts, includeMention, recordFailure bool,
+	verifiedScope *im.ExecutionScope,
+	preloadedContacts []octobusiness.Contact,
+	hasPreloadedContacts bool,
+) (string, error) {
 	if err := im.CheckPlatformWrite(ctx); err != nil {
 		return "", err
 	}
@@ -609,7 +641,7 @@ func (a *Adapter) sendTextReceiptWithOptions(ctx context.Context, in *im.Incomin
 
 	payload, text := nativeReplyPayloadWithOptions(in, kind, text, includeMention)
 	if contacts && !in.PrivateOriginalReply() {
-		a.contactEntities(ctx, in, text, payload)
+		a.contactEntitiesWithPreloaded(ctx, in, text, payload, verifiedScope, preloadedContacts, hasPreloadedContacts)
 	}
 	if event.CheckCompletionEvidence(ctx) != nil {
 		if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
