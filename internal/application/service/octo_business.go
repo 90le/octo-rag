@@ -274,3 +274,10 @@ func revalidateManagedDocumentResumeSource(document *types.Knowledge, source typ
 func imProjectDistributionName(file imProjectOpenFile) string {
 	return octocontract.DistributionName(file.Name)
 }
+
+func withOpenKnowledgeFileSourceContext(ctx context.Context, source openKnowledgeFileSource) context.Context {
+	if source == nil {
+		return ctx
+	}
+	return octointegration.WithOpenFileSourceContext(ctx, source)
+}

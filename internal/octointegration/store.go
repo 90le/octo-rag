@@ -86,6 +86,7 @@ type EffectiveUse struct {
 	VerifiedAt    *time.Time `json:"verified_at"`
 }
 
+// Store persists Octo integration scopes, bindings, connections, and open knowledge files.
 type Store struct {
 	db        *gorm.DB
 	openFiles OpenFileSource

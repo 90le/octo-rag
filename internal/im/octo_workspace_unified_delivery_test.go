@@ -1054,7 +1054,7 @@ func (m *multiFileDeliveryFixture) VerifyWorkspaceDelivery(_ context.Context, re
 	return nil
 }
 
-func (m *multiFileDeliveryFixture) BindWorkspaceDeliveryTx(ctx context.Context, tx *gorm.DB, rel, revision, message string, index int, a types.MessageArtifact) error {
+func (m *multiFileDeliveryFixture) BindWorkspaceDeliveryTx(ctx context.Context, _ *gorm.DB, rel, revision, message string, index int, a types.MessageArtifact) error {
 	if err := m.VerifyWorkspaceDelivery(ctx, rel, revision, a.ContentHash); err != nil {
 		return err
 	}

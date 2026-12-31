@@ -18,7 +18,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -71,6 +70,10 @@ type IMProjectTurnRuntime interface {
 	Begin(context.Context, IMProjectTurnStart) (IMProjectTurnSession, error)
 }
 
+type openKnowledgeFileSource interface {
+	GetKnowledgeFile(context.Context, string) (io.ReadCloser, string, error)
+}
+
 // IMProjectTurnManager opens the project already bound to an admitted native
 // IM mapping, restores its prior revision into the controlled project area,
 // and commits only a sealed, validated final snapshot.
@@ -83,12 +86,12 @@ type IMProjectTurnManager struct {
 	fallback        sandbox.Manager
 	policy          WorkspaceSandboxPolicy
 	skills          *TenantSkillService
-	openFiles       octointegration.OpenFileSource
+	openFiles       openKnowledgeFileSource
 }
 
 // WithOpenFileSource wires the tenant knowledge file reader so original-file
 // workspace verification can self-heal and backfill missing resources.content_hash.
-func (m *IMProjectTurnManager) WithOpenFileSource(source octointegration.OpenFileSource) *IMProjectTurnManager {
+func (m *IMProjectTurnManager) WithOpenFileSource(source openKnowledgeFileSource) *IMProjectTurnManager {
 	if m == nil {
 		return nil
 	}
@@ -100,7 +103,7 @@ func (m *IMProjectTurnManager) withOpenFiles(ctx context.Context) context.Contex
 	if m == nil || m.openFiles == nil {
 		return ctx
 	}
-	return octointegration.WithOpenFileSourceContext(ctx, m.openFiles)
+	return withOpenKnowledgeFileSourceContext(ctx, m.openFiles)
 }
 
 // NewIMProjectTurnManager wires the production project turn runtime to the

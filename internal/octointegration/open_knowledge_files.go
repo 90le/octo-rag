@@ -474,7 +474,7 @@ func (s *Store) VerifyOpenOriginalDigest(
 			backfillResourceContentHash(ctx, db, tenant, resource, sum)
 			gotDigest = sum
 		}
-		if strings.ToLower(gotDigest) != strings.ToLower(wantDigest) {
+		if !strings.EqualFold(gotDigest, wantDigest) {
 			return ErrInvalid
 		}
 		docHandle, ok := types.ParseResourcePath(k.FilePath)
