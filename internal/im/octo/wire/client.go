@@ -33,7 +33,7 @@ var (
 
 	// ErrHeartbeatTimeout is returned when a connection fails to receive an
 	// explicit 0x80 PONG before the next ping interval elapses.
-	ErrHeartbeatTimeout = errors.New("Octo heartbeat timeout")
+	ErrHeartbeatTimeout = errors.New("octo heartbeat timeout")
 	// ErrIntakeTimeout is returned when a single inbound dispatch exceeds
 	// wsIntakeDispatchTimeout without completing. No RECVACK is emitted.
 	ErrIntakeTimeout = errors.New("octo inbound intake timed out")
