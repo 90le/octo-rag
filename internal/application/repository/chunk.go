@@ -717,6 +717,24 @@ func (r *chunkRepository) DeleteChunksByKnowledgeID(ctx context.Context, tenantI
 func (r *chunkRepository) PurgeSupersededChunksByKnowledgeID(
 	ctx context.Context, tenantID uint64, knowledgeID string,
 ) (int64, error) {
+	return r.purgeSupersededChunks(ctx, tenantID, knowledgeID, nil)
+}
+
+// PurgeRetiredChunks permanently removes only the specified soft-deleted chunk
+// IDs that have a live active-generation replacement, preventing an older
+// cleanup pass from purging rows whose index removal in a newer pass failed.
+func (r *chunkRepository) PurgeRetiredChunks(
+	ctx context.Context, tenantID uint64, knowledgeID string, candidateIDs []string,
+) (int64, error) {
+	if len(candidateIDs) == 0 {
+		return 0, nil
+	}
+	return r.purgeSupersededChunks(ctx, tenantID, knowledgeID, candidateIDs)
+}
+
+func (r *chunkRepository) purgeSupersededChunks(
+	ctx context.Context, tenantID uint64, knowledgeID string, candidateIDs []string,
+) (int64, error) {
 	var chunkIDs []string
 	var purged int64
 	hasActiveGen := r.hasKnowledgeActiveGenerationColumn(ctx)
@@ -735,8 +753,7 @@ func (r *chunkRepository) PurgeSupersededChunksByKnowledgeID(
 								AND k.deleted_at IS NULL
 						), 0)`
 		}
-		if err := tx.Unscoped().Model(&types.Chunk{}).Where(
-			`chunks.tenant_id = ? AND chunks.knowledge_id = ?
+		baseWhere := `chunks.tenant_id = ? AND chunks.knowledge_id = ?
 				AND chunks.deleted_at IS NOT NULL
 				AND EXISTS (
 					SELECT 1 FROM chunks AS replacement
@@ -745,12 +762,26 @@ func (r *chunkRepository) PurgeSupersededChunksByKnowledgeID(
 						AND replacement.deleted_at IS NULL
 						AND replacement.chunk_index = chunks.chunk_index
 						AND COALESCE(replacement.chunk_type, '') = COALESCE(chunks.chunk_type, '')
-						AND NOT (replacement.parse_generation > 0 AND replacement.is_enabled = ? AND replacement.status = ?)`+genClause+`
+						AND NOT (replacement.parse_generation > 0 AND replacement.is_enabled = ? AND replacement.status = ?)` + genClause + `
 						AND (replacement.parse_generation > chunks.parse_generation OR replacement.created_at >= chunks.deleted_at)
-				)`,
-			tenantID, knowledgeID, false, int(types.ChunkStatusStored),
-		).Pluck("chunks.id", &chunkIDs).Error; err != nil {
-			return err
+				)`
+		if len(candidateIDs) == 0 {
+			if err := tx.Unscoped().Model(&types.Chunk{}).Where(
+				baseWhere, tenantID, knowledgeID, false, int(types.ChunkStatusStored),
+			).Pluck("chunks.id", &chunkIDs).Error; err != nil {
+				return err
+			}
+		} else {
+			for batch := range slices.Chunk(candidateIDs, 500) {
+				var matched []string
+				if err := tx.Unscoped().Model(&types.Chunk{}).Where(
+					baseWhere+" AND chunks.id IN ?",
+					tenantID, knowledgeID, false, int(types.ChunkStatusStored), batch,
+				).Pluck("chunks.id", &matched).Error; err != nil {
+					return err
+				}
+				chunkIDs = append(chunkIDs, matched...)
+			}
 		}
 		if len(chunkIDs) == 0 {
 			return nil

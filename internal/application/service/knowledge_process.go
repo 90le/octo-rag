@@ -405,6 +405,10 @@ type supersededChunkPurger interface {
 	PurgeSupersededChunksByKnowledgeID(context.Context, uint64, string) (int64, error)
 }
 
+type retiredChunkPurger interface {
+	PurgeRetiredChunks(context.Context, uint64, string, []string) (int64, error)
+}
+
 // hasPreviousIndexedContent reports whether knowledge still owns live indexed
 // artifacts from an earlier completed chunking/indexing pass.
 func hasPreviousIndexedContent(knowledge *types.Knowledge) bool {
@@ -2568,7 +2572,13 @@ func (s *knowledgeService) reparseKnowledge(
 			return existing, nil
 		}
 		if isInFlightParseStatus(priorParseStatus) {
-			s.dequeueKnowledgeTasksBeforeAttempt(ctx, existing.ID, reparseAttempt)
+			maxManualVersion := 0
+			if existing.IsManual() {
+				if meta, metaErr := existing.ManualMetadata(); metaErr == nil && meta != nil {
+					maxManualVersion = meta.Version
+				}
+			}
+			s.dequeueKnowledgeTasksBeforeAttempt(ctx, existing.ID, reparseAttempt, maxManualVersion)
 		}
 		if s.currentAttemptSuperseded(ctx, existing.ID) {
 			return existing, nil
@@ -3020,28 +3030,28 @@ func (s *knowledgeService) CancelKnowledgeParse(
 }
 
 type attemptScopedTaskCanceller interface {
-	CancelTasksForKnowledgeBeforeAttempt(ctx context.Context, knowledgeID string, beforeAttempt int) (int, int, error)
+	CancelTasksForKnowledgeBeforeAttempt(ctx context.Context, knowledgeID string, beforeAttempt, maxManualVersion int) (int, int, error)
 }
 
 // dequeueKnowledgeTasks asks the task inspector to remove any queued
 // tasks for this knowledge and signal active workers to stop. Safe to
 // call when the inspector is a no-op (Lite mode).
 func (s *knowledgeService) dequeueKnowledgeTasks(ctx context.Context, knowledgeID string) {
-	s.dequeueKnowledgeTasksBeforeAttempt(ctx, knowledgeID, 0)
+	s.dequeueKnowledgeTasksBeforeAttempt(ctx, knowledgeID, 0, 0)
 }
 
-func (s *knowledgeService) dequeueKnowledgeTasksBeforeAttempt(ctx context.Context, knowledgeID string, beforeAttempt int) {
+func (s *knowledgeService) dequeueKnowledgeTasksBeforeAttempt(ctx context.Context, knowledgeID string, beforeAttempt, maxManualVersion int) {
 	if s.taskInspector == nil || knowledgeID == "" {
 		return
 	}
-	if beforeAttempt > 0 {
+	if beforeAttempt > 0 || maxManualVersion > 0 {
 		if scoped, ok := s.taskInspector.(attemptScopedTaskCanceller); ok {
-			if _, _, err := scoped.CancelTasksForKnowledgeBeforeAttempt(ctx, knowledgeID, beforeAttempt); err != nil {
+			if _, _, err := scoped.CancelTasksForKnowledgeBeforeAttempt(ctx, knowledgeID, beforeAttempt, maxManualVersion); err != nil {
 				logger.Warnf(ctx, "CancelKnowledgeParse: attempt-scoped dequeue best-effort failed for %s: %v", knowledgeID, err)
 			}
 			return
 		}
-		if attemptSuperseded(ctx, s.tracker(), knowledgeID, beforeAttempt) {
+		if beforeAttempt > 0 && attemptSuperseded(ctx, s.tracker(), knowledgeID, beforeAttempt) {
 			return
 		}
 	}

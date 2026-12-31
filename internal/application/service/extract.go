@@ -826,16 +826,18 @@ func (s *DataTableSummaryService) buildChunks(resources *extractionResources, ta
 }
 
 // indexToVectorDB 将chunks索引到向量数据库
-// 思路：批量构建索引信息，统一索引，更新状态
+// 思路：先以禁用状态写入索引，再核对分块与文档代次仍存活后条件启用；若中途被新一代退役则立即清理索引
 func (s *DataTableSummaryService) indexToVectorDB(
 	ctx context.Context,
 	chunks []*types.Chunk,
 	engine *retriever.CompositeRetrieveEngine,
 	embedder embedding.Embedder,
 ) error {
-	// 构建索引信息列表
+	// 构建索引信息列表（初始禁用，避免代切换后将已退役 UUID 暴露到检索）
 	indexInfoList := make([]*types.IndexInfo, 0, len(chunks))
+	chunkIDs := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
+		chunkIDs = append(chunkIDs, chunk.ID)
 		indexInfoList = append(indexInfoList, &types.IndexInfo{
 			Content:         chunk.Content,
 			SourceID:        chunk.ID,
@@ -843,7 +845,7 @@ func (s *DataTableSummaryService) indexToVectorDB(
 			ChunkID:         chunk.ID,
 			KnowledgeID:     chunk.KnowledgeID,
 			KnowledgeBaseID: chunk.KnowledgeBaseID,
-			IsEnabled:       true,
+			IsEnabled:       false,
 		})
 	}
 
@@ -854,9 +856,33 @@ func (s *DataTableSummaryService) indexToVectorDB(
 	}
 	logger.Infof(ctx, "Created %d chunks for data table", len(chunks))
 
-	// 批量索引
+	// 批量索引（禁用态写入）
 	if err := engine.BatchIndex(ctx, embedder, indexInfoList); err != nil {
 		logger.Errorf(ctx, "failed to index chunks: %v", err)
+		return err
+	}
+
+	// 核对文档代次与分块在耗时索引期间未被新一代退役
+	if len(chunks) > 0 && !s.tableChunksStillActive(ctx, chunks, chunkIDs) {
+		dim := 0
+		if embedder != nil {
+			dim = embedder.GetDimensions()
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		if delErr := engine.DeleteByChunkIDList(cleanupCtx, chunkIDs, dim, types.KnowledgeBaseTypeDocument); delErr != nil {
+			logger.Warnf(cleanupCtx, "Failed to delete superseded table summary embeddings: %v", delErr)
+		}
+		cancel()
+		return repository.ErrKnowledgeGenerationConflict
+	}
+
+	// 条件启用已核对存活的派生索引
+	enabledMap := make(map[string]bool, len(chunkIDs))
+	for _, id := range chunkIDs {
+		enabledMap[id] = true
+	}
+	if err := engine.BatchUpdateChunkEnabledStatus(ctx, enabledMap); err != nil {
+		logger.Errorf(ctx, "failed to enable table summary index chunks: %v", err)
 		return err
 	}
 
@@ -870,6 +896,33 @@ func (s *DataTableSummaryService) indexToVectorDB(
 	}
 
 	return nil
+}
+
+func (s *DataTableSummaryService) tableChunksStillActive(ctx context.Context, chunks []*types.Chunk, chunkIDs []string) bool {
+	if len(chunks) == 0 {
+		return true
+	}
+	first := chunks[0]
+	if s.knowledgeService != nil && s.knowledgeService.GetRepository() != nil {
+		latest, err := s.knowledgeService.GetRepository().GetKnowledgeByID(ctx, first.TenantID, first.KnowledgeID)
+		if err != nil || latest == nil || latest.DeletedAt.Valid ||
+			latest.ParseStatus == types.ParseStatusCancelled || latest.ParseStatus == types.ParseStatusDeleting ||
+			latest.ActiveParseGeneration != first.ParseGeneration {
+			return false
+		}
+	}
+	if s.chunkService != nil && s.chunkService.GetRepository() != nil {
+		live, err := s.chunkService.GetRepository().ListChunksByID(ctx, first.TenantID, chunkIDs)
+		if err != nil || len(live) != len(chunkIDs) {
+			return false
+		}
+		for _, c := range live {
+			if c == nil || c.DeletedAt.Valid || !c.IsEnabled || c.ParseGeneration != first.ParseGeneration {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // cleanupOnFailure 索引失败时的清理工作

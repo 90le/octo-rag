@@ -1331,22 +1331,47 @@ func (f *failingDeleteIndex) DeleteByChunkIDList(ctx context.Context, ids []stri
 }
 
 func TestPublishGenerationRollsBackWhenStagedEmbeddingsMissing(t *testing.T) {
-	f := newGenerationFixture(t)
-	f.svc.repo = generationPublisher{
-		KnowledgeRepository: f.svc.repo,
-		before: func() {
-			// Simulate concurrent cleanup wiping staged gen-2 embeddings before commit.
-			require.NoError(t, f.db.Exec("DELETE FROM lite_embeddings WHERE is_enabled = 0").Error)
-		},
+	for _, bound := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bound=%v", bound), func(t *testing.T) {
+			f := newGenerationFixture(t)
+			if bound {
+				storeID := "bound-local-store"
+				f.kb.VectorStoreID = &storeID
+				f.svc.ownership = generationBoundOwnership{}
+				f.svc.retrieveEngine = generationBoundRegistry{RetrieveEngineRegistry: f.svc.retrieveEngine, engine: f.engine}
+			}
+			f.svc.repo = generationPublisher{
+				KnowledgeRepository: f.svc.repo,
+				before: func() {
+					// Simulate concurrent cleanup wiping staged gen-2 embeddings before commit.
+					require.NoError(t, f.db.Exec("DELETE FROM lite_embeddings WHERE is_enabled = 0").Error)
+				},
+			}
+			require.NoError(t, f.svc.processChunks(f.ctx, f.kb, f.k, []types.ParsedChunk{{Content: "missingembed"}}))
+			// Old generation-1 remains 100% live and searchable; staged gen-2 chunks were discarded.
+			doc := f.checkLive(t, 1, oldBody)
+			require.Equal(t, types.ParseStatusFailed, doc.ParseStatus)
+			require.Contains(t, doc.ErrorMessage, "staged knowledge embeddings incomplete")
+			var stagedCount int64
+			require.NoError(t, f.db.Unscoped().Model(&types.Chunk{}).Where("parse_generation = 2").Count(&stagedCount).Error)
+			require.Zero(t, stagedCount)
+		})
 	}
-	require.NoError(t, f.svc.processChunks(f.ctx, f.kb, f.k, []types.ParsedChunk{{Content: "missingembed"}}))
-	// Old generation-1 remains 100% live and searchable; staged gen-2 chunks were discarded.
-	doc := f.checkLive(t, 1, oldBody)
-	require.Equal(t, types.ParseStatusFailed, doc.ParseStatus)
-	require.Contains(t, doc.ErrorMessage, "staged knowledge embeddings incomplete")
-	var stagedCount int64
-	require.NoError(t, f.db.Unscoped().Model(&types.Chunk{}).Where("parse_generation = 2").Count(&stagedCount).Error)
-	require.Zero(t, stagedCount)
+}
+
+type generationBoundOwnership struct{}
+
+func (generationBoundOwnership) StoreOwnedBy(context.Context, string, uint64) (bool, error) {
+	return true, nil
+}
+
+type generationBoundRegistry struct {
+	interfaces.RetrieveEngineRegistry
+	engine interfaces.RetrieveEngineService
+}
+
+func (r generationBoundRegistry) GetOrLoadByStoreID(context.Context, uint64, string) (interfaces.RetrieveEngineService, error) {
+	return r.engine, nil
 }
 
 func TestCleanupRetiredGenerationPreservesUnpurgedIDsOnDeleteFailure(t *testing.T) {
@@ -1382,7 +1407,8 @@ type attemptScopedInspectorStub struct {
 	interfaces.TaskInspector
 	unscopedCalls int
 	scopedCalls   []int
-	onScoped      func(beforeAttempt int)
+	scopedVers    []int
+	onScoped      func(beforeAttempt, maxManualVersion int)
 }
 
 func (s *attemptScopedInspectorStub) CancelTasksForKnowledge(context.Context, string) (int, int, error) {
@@ -1390,10 +1416,11 @@ func (s *attemptScopedInspectorStub) CancelTasksForKnowledge(context.Context, st
 	return 0, 0, nil
 }
 
-func (s *attemptScopedInspectorStub) CancelTasksForKnowledgeBeforeAttempt(_ context.Context, _ string, beforeAttempt int) (int, int, error) {
+func (s *attemptScopedInspectorStub) CancelTasksForKnowledgeBeforeAttempt(_ context.Context, _ string, beforeAttempt, maxManualVersion int) (int, int, error) {
 	s.scopedCalls = append(s.scopedCalls, beforeAttempt)
+	s.scopedVers = append(s.scopedVers, maxManualVersion)
 	if s.onScoped != nil {
-		s.onScoped(beforeAttempt)
+		s.onScoped(beforeAttempt, maxManualVersion)
 	}
 	return 0, 0, nil
 }
@@ -1403,11 +1430,12 @@ func TestReparseConcurrentDequeuePreservesNewerAttemptTask(t *testing.T) {
 	queue := f.manualReparse(t, types.ParseStatusProcessing)
 
 	// Request A claims attempt 1, then before/during dequeue Request B opens
-	// attempt 2. Request A must use attempt-scoped cancel (beforeAttempt=1) and
+	// attempt 2. Request A must use attempt+version-scoped cancel (1, 1) and
 	// exit without enqueueing stale attempt-1 work.
 	inspector := &attemptScopedInspectorStub{
-		onScoped: func(beforeAttempt int) {
+		onScoped: func(beforeAttempt, maxManualVersion int) {
 			require.Equal(t, 1, beforeAttempt)
+			require.Equal(t, 1, maxManualVersion)
 			_, n, err := f.svc.tracker().OpenAttempt(f.ctx, f.k.ID, "")
 			require.NoError(t, err)
 			require.Equal(t, 2, n)
@@ -1419,5 +1447,67 @@ func TestReparseConcurrentDequeuePreservesNewerAttemptTask(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, inspector.unscopedCalls)
 	require.Equal(t, []int{1}, inspector.scopedCalls)
+	require.Equal(t, []int{1}, inspector.scopedVers)
 	require.Empty(t, queue.tasks, "superseded attempt-1 reparse must not enqueue after attempt 2 opened")
+}
+
+func TestCleanupStagedGenerationRetainsChunksWhenEmbeddingDeleteFails(t *testing.T) {
+	f := newGenerationFixture(t)
+	delHook := &failingDeleteIndex{RetrieveEngineService: f.engine.RetrieveEngineService, failNext: true}
+	f.engine.RetrieveEngineService = delHook
+	f.engine.after = func() error { return errors.New("partial batch failure") }
+
+	require.NoError(t, f.svc.processChunks(f.ctx, f.kb, f.k, []types.ParsedChunk{{Content: "failedstage"}}))
+	// Old gen-1 stays live; staged gen-2 chunk was kept disabled (not dropped)
+	// because DeleteByChunkIDList failed, so its UUID remains recoverable.
+	f.checkLive(t, 1, oldBody)
+	var leftoverIDs []string
+	require.NoError(t, f.db.Unscoped().Model(&types.Chunk{}).Where("parse_generation = 2 AND is_enabled = false AND deleted_at IS NULL").Pluck("id", &leftoverIDs).Error)
+	require.Len(t, leftoverIDs, 1)
+
+	// Next successful publish collects the leftover staged chunk in RetiredChunkIDs,
+	// deletes its embedding, and purges it cleanly.
+	f.engine.after = nil
+	delHook.failNext = false
+	var err error
+	f.k, err = f.svc.repo.GetKnowledgeByID(f.ctx, 1, "doc")
+	require.NoError(t, err)
+	require.NoError(t, f.svc.processChunks(f.ctx, f.kb, f.k, []types.ParsedChunk{{Content: "recoveredgen2"}}))
+	require.Contains(t, delHook.deletedIDs, leftoverIDs[0])
+	var remaining int64
+	require.NoError(t, f.db.Unscoped().Model(&types.Chunk{}).Where("id = ?", leftoverIDs[0]).Count(&remaining).Error)
+	require.Zero(t, remaining)
+}
+
+func TestPurgeRetiredChunksScopedOnlyToConfirmedIDs(t *testing.T) {
+	f := newGenerationFixture(t)
+	purger := f.svc.chunkRepo.(retiredChunkPurger)
+
+	// Simulate gen-1 (cleaned) and gen-2 (embedding delete failed, kept for retry)
+	// both soft-deleted while gen-3 is live at chunk_index 0.
+	delHook := &failingDeleteIndex{RetrieveEngineService: f.engine.RetrieveEngineService, failNext: true}
+	f.engine.RetrieveEngineService = delHook
+	live1, err := f.svc.chunkRepo.ListChunksByKnowledgeID(f.ctx, 1, "doc")
+	require.NoError(t, err)
+	gen1ID := live1[0].ID
+
+	require.NoError(t, f.svc.processChunks(f.ctx, f.kb, f.k, []types.ParsedChunk{{Content: "gen2token"}}))
+	live2, err := f.svc.chunkRepo.ListChunksByKnowledgeID(f.ctx, 1, "doc")
+	require.NoError(t, err)
+	gen2ID := live2[0].ID
+
+	f.k, err = f.svc.repo.GetKnowledgeByID(f.ctx, 1, "doc")
+	require.NoError(t, err)
+	require.NoError(t, f.svc.processChunks(f.ctx, f.kb, f.k, []types.ParsedChunk{{Content: "gen3token"}}))
+
+	// A delayed gen-2 cleanup pass purging ONLY gen1ID must NOT remove gen2ID.
+	purged, err := purger.PurgeRetiredChunks(f.ctx, 1, "doc", []string{gen1ID})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, purged)
+
+	var gen1Count, gen2Count int64
+	require.NoError(t, f.db.Unscoped().Model(&types.Chunk{}).Where("id = ?", gen1ID).Count(&gen1Count).Error)
+	require.NoError(t, f.db.Unscoped().Model(&types.Chunk{}).Where("id = ?", gen2ID).Count(&gen2Count).Error)
+	require.Zero(t, gen1Count)
+	require.EqualValues(t, 1, gen2Count, "gen-2 soft-deleted chunk must survive gen-1 scoped purge")
 }

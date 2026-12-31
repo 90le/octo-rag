@@ -206,7 +206,7 @@ func (s *knowledgeService) publishParsedChunks(ctx context.Context, kb *types.Kn
 		s.cleanupStagedGeneration(ctx, g)
 		return err
 	}
-	res, err := s.commitGeneration(ctx, kb, g, &next, hadPreviousContent, previousStorageSize)
+	res, err := s.commitGeneration(ctx, g, &next, hadPreviousContent, previousStorageSize)
 	if err != nil {
 		if errors.Is(err, repository.ErrKnowledgeGenerationConflict) {
 			s.cleanupStagedGeneration(ctx, g)
@@ -480,14 +480,19 @@ func (s *knowledgeService) ownsCommittedGeneration(ctx context.Context, g *stage
 
 func (s *knowledgeService) cleanupStagedGeneration(ctx context.Context, g *stagedGeneration) {
 	k := g.knowledge
+	embeddingsRemoved := true
 	if g.indexedAttempted {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		if err := g.engine.DeleteByChunkIDList(cleanup, g.textIDs, g.model.GetDimensions(), k.Type); err != nil {
+			embeddingsRemoved = false
 			logger.Warnf(cleanup, "Discard staged embeddings for %s: %v", k.ID, err)
 		}
 		cancel()
 	}
-	if len(g.ids) == 0 {
+	// If staged embedding deletion failed, keep the invisible disabled staged
+	// chunk rows in place so the next successful PublishKnowledgeGeneration
+	// collects their UUIDs in RetiredChunkIDs and retries index removal.
+	if !embeddingsRemoved || len(g.ids) == 0 {
 		return
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -598,7 +603,7 @@ func (g *stagedGeneration) enableEmbeddings(ctx context.Context) error {
 	return g.engine.BatchUpdateChunkEnabledStatus(ctx, enabled)
 }
 
-func (s *knowledgeService) commitGeneration(ctx context.Context, kb *types.KnowledgeBase, g *stagedGeneration, next *types.Knowledge, replace bool, previousSize int64) (interfaces.KnowledgeGenerationPublishResult, error) {
+func (s *knowledgeService) commitGeneration(ctx context.Context, g *stagedGeneration, next *types.Knowledge, replace bool, previousSize int64) (interfaces.KnowledgeGenerationPublishResult, error) {
 	k := g.knowledge
 	if publisher, ok := s.repo.(interfaces.KnowledgeGenerationPublisher); ok {
 		params, err := repository.GenerationExpectations(k, attemptFromCtx(ctx))
@@ -608,7 +613,10 @@ func (s *knowledgeService) commitGeneration(ctx context.Context, kb *types.Knowl
 		params.NextGeneration = g.generation
 		params.StagedChunkIDs, params.StagedTextChunkIDs = g.ids, g.textIDs
 		params.Indexed = g.indexedAttempted
-		params.ExpectLocalEmbeddings = g.indexedAttempted && len(g.textIDs) > 0 && kb.VectorStoreID == nil && g.engine != nil && g.engine.UsesLocalSQLStore()
+		// Explicitly bound PG/SQLite vector stores also share the app database
+		// (see internal/container/engine_factory.go), so verify local index
+		// completeness whenever the composite engine uses local SQL storage.
+		params.ExpectLocalEmbeddings = g.indexedAttempted && len(g.textIDs) > 0 && g.engine != nil && g.engine.UsesLocalSQLStore()
 		params.NewStorageSize = next.StorageSize
 		params.ParseStatus, params.SummaryStatus, params.EnableStatus = next.ParseStatus, next.SummaryStatus, next.EnableStatus
 		params.EmbeddingModelID, params.UpdateEmbeddingModelID = next.EmbeddingModelID, replace
@@ -695,11 +703,15 @@ func (s *knowledgeService) cleanupRetiredGeneration(ctx context.Context, kb *typ
 			}
 		}
 	}
-	// Only physically purge soft-deleted retired chunks once their index
-	// entries have been removed; keeping them soft-deleted preserves the
-	// chunk IDs for retry on the next publish or recovery pass.
-	if embeddingsRemoved {
-		if purger, ok := s.chunkRepo.(supersededChunkPurger); ok {
+	// Only physically purge the exact soft-deleted retired chunks whose index
+	// entries were removed in this pass, so a delayed cleanup for an older
+	// generation can never purge rows that a newer cleanup kept for retry.
+	if embeddingsRemoved && len(retired) > 0 {
+		if scopedPurger, ok := s.chunkRepo.(retiredChunkPurger); ok {
+			if _, err := scopedPurger.PurgeRetiredChunks(cleanup, k.TenantID, k.ID, retired); err != nil {
+				logger.Warnf(cleanup, "Purge retired chunks for %s: %v", k.ID, err)
+			}
+		} else if purger, ok := s.chunkRepo.(supersededChunkPurger); ok {
 			if _, err := purger.PurgeSupersededChunksByKnowledgeID(cleanup, k.TenantID, k.ID); err != nil {
 				logger.Warnf(cleanup, "Purge retired chunks for %s: %v", k.ID, err)
 			}

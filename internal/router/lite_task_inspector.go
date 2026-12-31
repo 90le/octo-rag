@@ -114,17 +114,18 @@ func (i *liteTaskInspector) QueuedKnowledgeTasks(
 
 // CancelTasksForKnowledge removes waiting work and signals matching active handlers.
 func (i *liteTaskInspector) CancelTasksForKnowledge(ctx context.Context, knowledgeID string) (int, int, error) {
-	return i.CancelTasksForKnowledgeBeforeAttempt(ctx, knowledgeID, 0)
+	return i.CancelTasksForKnowledgeBeforeAttempt(ctx, knowledgeID, 0, 0)
 }
 
 // CancelTasksForKnowledgeBeforeAttempt removes waiting work and signals matching
-// active handlers while sparing tasks belonging to attempt >= beforeAttempt.
-func (i *liteTaskInspector) CancelTasksForKnowledgeBeforeAttempt(ctx context.Context, knowledgeID string, beforeAttempt int) (int, int, error) {
+// active handlers while sparing tasks belonging to attempt >= beforeAttempt or
+// a newer manual document version > maxManualVersion.
+func (i *liteTaskInspector) CancelTasksForKnowledgeBeforeAttempt(ctx context.Context, knowledgeID string, beforeAttempt, maxManualVersion int) (int, int, error) {
 	if knowledgeID == "" || ctx.Err() != nil {
 		return 0, 0, ctx.Err()
 	}
 	deleted, cancelled := i.exec.cancelMatchingTasks(func(typ string, payload []byte) bool {
-		return matchesKnowledgeBeforeAttempt(typ, payload, knowledgeID, beforeAttempt)
+		return matchesKnowledgeBeforeAttempt(typ, payload, knowledgeID, beforeAttempt, maxManualVersion)
 	})
 	return deleted, cancelled, nil
 }

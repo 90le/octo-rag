@@ -187,6 +187,19 @@ func (e *tableSummaryIndex) BatchIndex(
 	return nil
 }
 
+func (e *tableSummaryIndex) BatchUpdateChunkEnabledStatus(_ context.Context, status map[string]bool) error {
+	for _, info := range e.indexed {
+		if enabled, ok := status[info.ChunkID]; ok {
+			info.IsEnabled = enabled
+		}
+	}
+	return nil
+}
+
+func (e *tableSummaryIndex) DeleteByChunkIDList(_ context.Context, _ []string, _ int, _ string) error {
+	return nil
+}
+
 type tableSummaryRegistry struct {
 	interfaces.RetrieveEngineRegistry
 	index *tableSummaryIndex
