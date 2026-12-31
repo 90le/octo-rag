@@ -84,6 +84,9 @@ func permitsReply(authority string, current *im.ExecutionScope) bool {
 	if (old.AllowFileDelivery && !current.AllowFileDelivery) || (old.AllowOriginalDelivery && !current.AllowOriginalDelivery) {
 		return false
 	}
+	if old.AllowVoiceTranscription && !current.AllowVoiceTranscription {
+		return false
+	}
 	if old.AllowProject && !current.AllowProject {
 		return false
 	}

@@ -53,9 +53,10 @@ type ExecutionScope struct {
 	// Generic file delivery is separate from legacy Markdown delivery.
 	AllowFileDelivery bool `json:"allow_file_delivery,omitempty"`
 	// Independent capabilities participate in session scope fingerprints.
-	AllowSandboxShell  bool `json:"allow_sandbox_shell,omitempty"`
-	AllowSandboxSkills bool `json:"allow_sandbox_skills,omitempty"`
-	AllowProject       bool `json:"allow_project,omitempty"`
+	AllowSandboxShell       bool `json:"allow_sandbox_shell,omitempty"`
+	AllowSandboxSkills      bool `json:"allow_sandbox_skills,omitempty"`
+	AllowProject            bool `json:"allow_project,omitempty"`
+	AllowVoiceTranscription bool `json:"allow_voice_transcription,omitempty"`
 
 	KnowledgeBaseIDs []string
 	Revision         string
@@ -193,6 +194,7 @@ func (s *ExecutionScope) MonotonicallyCovers(admitted *ExecutionScope) bool {
 		(!admitted.AllowSandboxShell || s.AllowSandboxShell) &&
 		(!admitted.AllowSandboxSkills || s.AllowSandboxSkills) &&
 		(!admitted.AllowProject || s.AllowProject) &&
+		(!admitted.AllowVoiceTranscription || s.AllowVoiceTranscription) &&
 		idSliceSubset(admitted.KnowledgeBaseIDs, s.KnowledgeBaseIDs) &&
 		idSliceSubset(admitted.OriginalKnowledgeBaseIDs, s.OriginalKnowledgeBaseIDs) &&
 		idSliceSubset(admitted.ManageKnowledgeBaseIDs, s.ManageKnowledgeBaseIDs) &&

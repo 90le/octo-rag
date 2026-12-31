@@ -71,9 +71,13 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 	}
 	principal := func(current *ExecutionScope) OctoPrincipal {
 		text := req.msg.Content
-		// A mention label is display text only. Removing the exact Bot label
-		// cannot grant a role; confirmation remains tied to the native sender.
-		if commandText, ok := req.msg.Extra["octo_command_text"]; ok {
+		// Transcribed voice audio must never carry privileged command or
+		// confirmation text into business tools.
+		if isVoiceTranscribed(req.msg) {
+			text = ""
+		} else if commandText, ok := req.msg.Extra["octo_command_text"]; ok {
+			// A mention label is display text only. Removing the exact Bot label
+			// cannot grant a role; confirmation remains tied to the native sender.
 			text = commandText
 		} else if req.msg.Extra["octo_addressed"] == "true" {
 			for _, prefix := range []string{"@" + req.channel.Name, "@" + GetStringFromChannel(req.channel, "bot_uid")} {

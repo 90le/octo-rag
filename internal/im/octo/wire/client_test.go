@@ -180,6 +180,7 @@ func startAuthenticatedWSTestServer(t *testing.T, onPeer func(*wsTestPeer, <-cha
 
 		peer := &wsTestPeer{conn: c, key: key, iv: iv}
 		go func() {
+			defer close(acks)
 			buf := []byte{}
 			for {
 				_, raw, rErr := c.ReadMessage()
@@ -416,14 +417,22 @@ func TestWSPerChannelFIFOOrderingAndFailedDispatchNeverAcks(t *testing.T) {
 	if strings.Join(gotOrder, ",") != "2001,2002,2003" {
 		t.Fatalf("per-channel FIFO broken: got %v", gotOrder)
 	}
-	// Drain all received ACKs and ensure 2003 was NEVER acknowledged.
+	// Close the client side so the server reader drains all buffered RECVACK
+	// frames before EOF closes acksCh, then verify 2001/2002 were ACKed and
+	// 2003 was NEVER acknowledged.
+	_ = client.Close()
 	acked := map[uint64]bool{}
+	drainTimer := time.NewTimer(2 * time.Second)
+	defer drainTimer.Stop()
 	for {
 		select {
-		case id := <-acksCh:
+		case id, ok := <-acksCh:
+			if !ok {
+				goto doneDrain
+			}
 			acked[id] = true
-		default:
-			goto doneDrain
+		case <-drainTimer.C:
+			t.Fatalf("timed out waiting for server reader to drain ACKs, got %v", acked)
 		}
 	}
 doneDrain:

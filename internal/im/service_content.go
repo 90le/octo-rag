@@ -496,6 +496,10 @@ func formatQuotedAttachmentNote(quote *QuotedMessage) string {
 				"）。请如实告知用户未能读取该" + label + "，建议用户重新发送或改用文字描述。不要猜测该消息的内容。"
 		}
 	}
+	if quote.AttachmentError != "" {
+		return "用户引用了一条" + label + "消息，但读取失败（" + quote.AttachmentError +
+			"）。请如实告知用户未能读取该" + label + "，建议用户重新发送或改用文字描述。不要猜测该消息的内容。"
+	}
 	return "用户引用了一条" + label + "消息，但你无法查看该内容。请直接告知用户你目前无法处理" + label +
 		"消息，建议用户用文字描述问题。不要猜测该消息的内容。"
 }
@@ -1290,6 +1294,147 @@ func truncateUTF8ByBytes(content string, maxBytes int) string {
 		end--
 	}
 	return content[:end]
+}
+
+// handleIncomingVoiceTranscription transcribes admitted Octo voice messages
+// (direct audio type:4 or quoted voice) ONLY when allow_voice_transcription is
+// explicitly enabled on the channel. Transcribed audio is always marked with
+// octoVoiceTranscribedKey and stripped of octo_command_text so it can never
+// trigger privileged admin or slash commands.
+func (s *Service) handleIncomingVoiceTranscription(
+	ctx context.Context,
+	adapter Adapter,
+	channel *IMChannel,
+	msg *IncomingMessage,
+	scope *ExecutionScope,
+) (bool, error) {
+	if channel == nil || !channel.isOcto() || msg == nil || msg.Platform != platformOcto {
+		return false, nil
+	}
+	if scope == nil || !scope.AllowVoiceTranscription {
+		return false, nil
+	}
+	transcriber, ok := adapter.(VoiceTranscriber)
+	if !ok {
+		return false, nil
+	}
+	if msg.Extra == nil {
+		return false, nil
+	}
+
+	// Direct audio message (type: 4).
+	if strings.EqualFold(strings.TrimSpace(msg.Extra["raw_msgtype"]), "audio") && strings.TrimSpace(msg.Content) == "" {
+		audioURL := strings.TrimSpace(msg.Extra["octo_voice_url"])
+		audioSize, _ := strconv.ParseInt(strings.TrimSpace(msg.Extra["octo_voice_size"]), 10, 64)
+		if audioURL == "" {
+			if err := adapter.SendReply(ctx, msg, &ReplyMessage{
+				Content: "未能获取这条语音的音频地址，无法完成转写。请重试或改用文字发送。",
+				IsFinal: true,
+			}); err != nil {
+				logger.Warnf(ctx, "[IM] Failed to send voice URL missing reply: %v", err)
+			}
+			return true, nil
+		}
+		text, err := transcriber.TranscribeVoice(ctx, msg, audioURL, audioSize)
+		if err != nil {
+			if errors.Is(err, ErrScopeDenied) {
+				return false, ErrScopeDenied
+			}
+			logger.Warnf(ctx, "[IM] Octo voice transcription failed: %v", err)
+			if sendErr := adapter.SendReply(ctx, msg, &ReplyMessage{
+				Content: voiceTranscriptionFailureReply(err),
+				IsFinal: true,
+			}); sendErr != nil {
+				logger.Warnf(ctx, "[IM] Failed to send voice transcription failure reply: %v", sendErr)
+			}
+			return true, nil
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			if sendErr := adapter.SendReply(ctx, msg, &ReplyMessage{
+				Content: "未能从这条语音中识别出文字内容，请重试或改用文字发送。",
+				IsFinal: true,
+			}); sendErr != nil {
+				logger.Warnf(ctx, "[IM] Failed to send empty voice transcript reply: %v", sendErr)
+			}
+			return true, nil
+		}
+		if runes := []rune(text); len(runes) > maxContentLength {
+			text = string(runes[:maxContentLength])
+		}
+		msg.MessageType = MessageTypeText
+		msg.Content = text
+		msg.Extra[OctoQuestionTextKey] = text
+		msg.Extra[octoVoiceTranscribedKey] = "true"
+		// Critical security rule: transcribed audio must never execute commands.
+		delete(msg.Extra, "octo_command_text")
+		delete(msg.Extra, "raw_msgtype")
+	}
+
+	// Quoted voice message (reply.payload.type: 4).
+	if msg.Quote != nil && msg.Quote.NonTextType == "voice" && strings.TrimSpace(msg.Quote.Content) == "" {
+		quotedURL := strings.TrimSpace(msg.Extra["octo_quoted_voice_url"])
+		quotedSize, _ := strconv.ParseInt(strings.TrimSpace(msg.Extra["octo_quoted_voice_size"]), 10, 64)
+		if quotedURL != "" {
+			quote := *msg.Quote
+			msg.Quote = &quote
+			text, err := transcriber.TranscribeVoice(ctx, msg, quotedURL, quotedSize)
+			if err != nil {
+				if errors.Is(err, ErrScopeDenied) {
+					return false, ErrScopeDenied
+				}
+				logger.Warnf(ctx, "[IM] Octo quoted voice transcription failed: %v", err)
+				quote.AttachmentError = voiceQuotedFailureReason(err)
+			} else if trimmed := strings.TrimSpace(text); trimmed == "" {
+				quote.AttachmentError = "未识别出语音文字"
+			} else {
+				if runes := []rune(trimmed); len(runes) > maxQuoteContentLength {
+					trimmed = string(runes[:maxQuoteContentLength])
+				}
+				quote.Content = trimmed
+				if strings.TrimSpace(imQuestionText(msg)) == "" {
+					msg.Content = "请结合我引用的语音内容回答。"
+					msg.Extra[OctoQuestionTextKey] = msg.Content
+					msg.Extra[octoVoiceTranscribedKey] = "true"
+					delete(msg.Extra, "octo_command_text")
+				}
+			}
+		}
+	}
+
+	return false, nil
+}
+
+func voiceTranscriptionFailureReply(err error) string {
+	if err == nil {
+		return "语音转写失败，未能识别这条语音中的文字内容。请重试或改用文字发送。"
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "20 mib") || strings.Contains(lower, "exceeds limit") || strings.Contains(lower, "too large"):
+		return "语音文件超出 20 MiB 大小限制，无法转写。请分段发送或改用文字。"
+	case strings.Contains(lower, "user bot"):
+		return "当前 Bot 类型不支持语音转写（仅支持 User Bot）。请改用文字发送。"
+	case strings.Contains(lower, "untrusted") || strings.Contains(lower, "cdn"):
+		return "语音文件来源地址不受信任，无法转写。请改用文字发送。"
+	default:
+		return "语音转写失败，未能识别这条语音中的文字内容。请重试或改用文字发送。"
+	}
+}
+
+func voiceQuotedFailureReason(err error) string {
+	if err == nil {
+		return "语音转写失败"
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "20 mib") || strings.Contains(lower, "exceeds limit") || strings.Contains(lower, "too large"):
+		return "语音文件超过 20 MiB 大小限制"
+	case strings.Contains(lower, "user bot"):
+		return "当前 Bot 类型不支持语音转写"
+	default:
+		return "语音转写失败"
+	}
 }
 
 // fileMessageQAContent turns a file-only platform event into a valid QA query.

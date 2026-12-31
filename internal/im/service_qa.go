@@ -612,6 +612,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	if early || singleFile {
 		display.start(&ctx, req, team)
 	}
+	sandboxActive := false
 	if grant, ok := types.IMSandboxGrantFromContext(ctx); ok && (grant.AllowShell || grant.AllowSkills || grant.AllowProject) {
 		if sandboxTurn == nil {
 			return
@@ -666,6 +667,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			}
 		}
 		if active {
+			sandboxActive = true
 			*sandboxTurn = ctx
 			if grant.ManagedRequired {
 				// Keep the saved agent and the admission digest immutable. Only the
@@ -816,9 +818,27 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 
 	// Non-streaming fallback: collect full answer then send.
 	question, quote := req.teamQuestion()
+	var steerTurn *activeSteerTurn
+	if req.channel != nil && req.channel.isOcto() && req.channel.octoSendMode() == OctoSendModeSteer &&
+		req.teamFollowup == nil && lead == nil && (team == nil || !team.hasMembers()) &&
+		!hasFiles && !sandboxActive && req.session != nil && req.scope != nil &&
+		len(attachments) == 0 && len(imageURLs) == 0 {
+		var hasChildTasks func() bool
+		if team != nil {
+			hasChildTasks = team.hasMembers
+		}
+		steerTurn = s.registerActiveSteer(req, display.card, hasChildTasks)
+		defer s.unregisterActiveSteer(steerTurn)
+		ctx = withIMTurnState(ctx, func(st *imTurnState) {
+			st.activeSteer = steerTurn
+		})
+	}
 	answer, err := s.runQA(
 		ctx, req.session, question, req.agent, kbIDs, attachments, imageURLs, req.userKey, quote,
 	)
+	if steerTurn != nil {
+		steerTurn.seal()
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return
 	}
@@ -2004,98 +2024,10 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	ctx, cancel := imQAContext(ctx, useAgent)
 	defer cancel()
 
-	var answerMu sync.Mutex
-	var answerBuilder strings.Builder
-	var answerFallback bool
-	eventBus := event.NewEventBus()
-	eventBus.On(event.EventAgentToolCall, func(_ context.Context, evt event.Event) error {
-		if data, ok := evt.Data.(event.AgentToolCallData); ok {
-			markIMSandboxWriteToolCall(ctx, data)
-			markIMSandboxToolUsed(ctx, data.ToolName, data.Arguments)
-			if !agenttools.IsPageButtonTool(data.ToolName) {
-				answerMu.Lock()
-				answerBuilder.Reset()
-				answerFallback = false
-				answerMu.Unlock()
-			}
-		}
-		return nil
-	})
-	eventBus.On(event.EventAgentToolResult, func(_ context.Context, evt event.Event) error {
-		if data, ok := evt.Data.(event.AgentToolResultData); ok {
-			markIMSandboxWriteToolResult(ctx, data)
-		}
-		return nil
-	})
-
-	if st := imTurnStateFromContext(ctx); st != nil {
-		if progress, ok := st.processingProgress.(ProcessingProgress); ok {
-			cfg, planned := TeamProgressConfigFromContext(ctx)
-			show := types.ChannelCollaborationFromContext(ctx) == nil || (planned && cfg.Enabled() && cfg.Policy.ShowTools)
-			watchToolProgress(eventBus, progress, !st.progressToolsHidden && show)
-		}
+	steer := activeSteerFromContext(ctx)
+	if len(attachments) > 0 || len(imageURLs) > 0 {
+		steer.seal()
 	}
-
-	// Thread-safe answer collection
-	var qaErr error
-	var completeSeen bool
-	var mcpAuthServices []imMCPAuthService
-	mcpAuthSeen := make(map[string]bool)
-	done := make(chan struct{})
-	completeDone := make(chan struct{})
-	var closeOnce sync.Once
-	var completeOnce sync.Once
-	closeDone := func() { closeOnce.Do(func() { close(done) }) }
-	defer closeDone()
-	closeComplete := func() { completeOnce.Do(func() { close(completeDone) }) }
-
-	eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
-		data, ok := evt.Data.(event.AgentFinalAnswerData)
-		if !ok {
-			return nil
-		}
-		answerMu.Lock()
-		answerFallback = answerFallback || data.IsFallback
-		answerBuilder.WriteString(data.Content)
-		answerMu.Unlock()
-		if data.Done && !useAgent {
-			closeDone()
-		}
-		return nil
-	})
-
-	eventBus.On(event.EventError, func(_ context.Context, evt event.Event) error {
-		data, ok := evt.Data.(event.ErrorData)
-		if !ok {
-			return nil
-		}
-		answerMu.Lock()
-		if qaErr == nil || qaErr == errAgentExecutionFailed {
-			qaErr = imPipelineError(data.Error)
-		}
-		answerMu.Unlock()
-		if !useAgent {
-			closeDone()
-			closeComplete()
-		}
-		return nil
-	})
-
-	// Collect OAuth services that need out-of-band authorization (IM cannot
-	// resolve the in-conversation prompt); appended to the answer below.
-	eventBus.On(event.EventMCPOAuthRequired, func(_ context.Context, evt event.Event) error {
-		data, ok := evt.Data.(event.MCPOAuthRequiredData)
-		if !ok {
-			return nil
-		}
-		answerMu.Lock()
-		if !mcpAuthSeen[data.ServiceID] {
-			mcpAuthSeen[data.ServiceID] = true
-			mcpAuthServices = append(mcpAuthServices, imMCPAuthService{ID: data.ServiceID, Name: data.ServiceName})
-		}
-		answerMu.Unlock()
-		return nil
-	})
 
 	// Generate a shared RequestID to pair user and assistant messages for history
 	requestID := uuid.New().String()
@@ -2103,6 +2035,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	// Create user message so it appears in conversation history
 	userMsg, err := s.messageService.CreateMessage(ctx, createIMUserMessagePayload(session.ID, query, requestID, attachments))
 	if err != nil {
+		steer.seal()
 		recordIMFailure(ctx, err)
 		return "", fmt.Errorf("create user message: %w", err)
 	}
@@ -2110,11 +2043,13 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	// Create a placeholder assistant message
 	assistantMsg, err := s.messageService.CreateMessage(ctx, createIMAssistantMessagePayload(session.ID, requestID))
 	if err != nil {
+		steer.seal()
 		recordIMFailure(ctx, err)
 		return "", fmt.Errorf("create assistant message: %w", err)
 	}
 	bindTextOutput(ctx, assistantMsg)
 	if err := persistTurnAssistant(ctx, assistantMsg); err != nil {
+		steer.seal()
 		return "", s.failIMReply(ctx, assistantMsg, err)
 	}
 	s.storeInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
@@ -2122,12 +2057,15 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	go s.watchStreamManagerStop(ctx, session.ID, assistantMsg.ID, cancel)
 	projectCtx, projectTurn, projectExecuted, projectErr := s.startIMProjectTurn(ctx, assistantMsg.ID)
 	if projectErr != nil {
+		steer.seal()
 		return "", s.failIMReply(ctx, assistantMsg, projectErr)
 	}
 	if projectExecuted {
+		steer.seal()
 		return "", ErrIMProjectTurnAlreadyExecuted
 	}
 	if projectTurn != nil {
+		steer.seal()
 		ctx = projectCtx
 		ctx = withIMTurnState(ctx, func(s *imTurnState) {
 			s.projectTurnActive = true
@@ -2140,144 +2078,329 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		}()
 	}
 
-	eventBus.On(event.EventAgentReferences, func(eventCtx context.Context, evt event.Event) error {
-		data, ok := evt.Data.(event.AgentReferencesData)
-		if !ok {
-			return nil
-		}
-		var evidenceRefs []*types.SearchResult
-		if imHasKnowledgeReferences(data.References) {
-			answerMu.Lock()
-			refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
-			collectIMKnowledgeReferences(&refs, data.References)
-			assistantMsg.KnowledgeReferences = types.References(refs)
-			evidenceRefs = append([]*types.SearchResult(nil), refs...)
-			answerMu.Unlock()
-		}
-		if len(evidenceRefs) > 0 {
-			s.businessPort().RecordQualityTurn(eventCtx, evidenceRefs, false)
-			captureIMSourceProof(eventCtx, evidenceRefs)
-			guardIMEvidenceBoundary(eventCtx, imSourceProofFromContext(eventCtx), useAgent)
-		}
-		return nil
-	})
+	var (
+		answer            string
+		qaError           error
+		wasFallback       bool
+		finalCompleteSeen bool
+		authServices      []imMCPAuthService
+		finalMsg          *types.Message
+	)
+	currentQuery := query
 
-	eventBus.On(event.EventAgentComplete, func(eventCtx context.Context, evt event.Event) error {
-		data, ok := evt.Data.(event.AgentCompleteData)
-		if !ok {
-			return nil
-		}
-		event.BindCompletionEvidence(eventCtx, data)
-		var evidenceRefs []*types.SearchResult
-		answerMu.Lock()
-		completeSeen = true
-		applyIMCompleteDataToMessage(assistantMsg, data)
-		if !data.Failed && !data.Cancelled && assistantMsg != nil {
-			evidenceRefs = append([]*types.SearchResult(nil), assistantMsg.KnowledgeReferences...)
-		}
-		if data.Cancelled {
-			qaErr = context.Canceled
-		} else if data.Failed && qaErr == nil {
-			qaErr = errAgentExecutionFailed
-		}
-		if answerBuilder.Len() == 0 && strings.TrimSpace(data.FinalAnswer) != "" {
-			answerBuilder.WriteString(data.FinalAnswer)
-		}
-		answerMu.Unlock()
-		if !data.Failed && !data.Cancelled {
-			s.businessPort().RecordQualityTurn(eventCtx, evidenceRefs, false)
-			captureIMSourceProof(eventCtx, evidenceRefs)
-			imSourceProofFromContext(eventCtx).recordProjectProof(data.ProjectSourceProof)
-			guardIMEvidenceBoundary(eventCtx, imSourceProofFromContext(eventCtx), useAgent)
-		}
-		closeComplete()
-		return nil
-	})
+	for {
+		var answerMu sync.Mutex
+		var answerBuilder strings.Builder
+		var answerFallback bool
+		var qaErr error
+		var completeSeen bool
+		var mcpAuthServices []imMCPAuthService
+		mcpAuthSeen := make(map[string]bool)
+		done := make(chan struct{})
+		completeDone := make(chan struct{})
+		genExited := make(chan struct{})
+		var closeOnce sync.Once
+		var completeOnce sync.Once
+		closeDone := func() { closeOnce.Do(func() { close(done) }) }
+		closeComplete := func() { completeOnce.Do(func() { close(completeDone) }) }
 
-	// Run QA async
-	go func() {
-		// Match the streaming path: a returned AgentQA cannot produce more
-		// events, while KnowledgeQA may still be consuming its answer stream.
-		if useAgent {
-			defer closeDone()
-			defer closeComplete()
+		genCtx, genCancel := context.WithCancel(ctx)
+		eventBus := event.NewEventBus()
+		eventBus.On(event.EventAgentToolCall, func(_ context.Context, evt event.Event) error {
+			// Once ANY tool execution starts, the turn is no longer in pure model
+			// generation and must immediately seal against mid-turn steering.
+			steer.seal()
+			if data, ok := evt.Data.(event.AgentToolCallData); ok {
+				markIMSandboxWriteToolCall(ctx, data)
+				markIMSandboxToolUsed(ctx, data.ToolName, data.Arguments)
+				if !agenttools.IsPageButtonTool(data.ToolName) {
+					answerMu.Lock()
+					answerBuilder.Reset()
+					answerFallback = false
+					answerMu.Unlock()
+				}
+			}
+			return nil
+		})
+		eventBus.On(event.EventAgentToolResult, func(_ context.Context, evt event.Event) error {
+			if data, ok := evt.Data.(event.AgentToolResultData); ok {
+				markIMSandboxWriteToolResult(ctx, data)
+			}
+			return nil
+		})
+
+		if st := imTurnStateFromContext(ctx); st != nil {
+			if progress, ok := st.processingProgress.(ProcessingProgress); ok {
+				cfg, planned := TeamProgressConfigFromContext(ctx)
+				show := types.ChannelCollaborationFromContext(ctx) == nil || (planned && cfg.Enabled() && cfg.Policy.ShowTools)
+				watchToolProgress(eventBus, progress, !st.progressToolsHidden && show)
+			}
 		}
-		var err error
-		req := buildIMQARequest(ctx, session, query, assistantMsg.ID, userMsg.ID, customAgent, kbIDs, quote, attachments)
-		addExecutionContext(ctx, req)
-		req.ImageURLs = imageURLs
-		if req.QuotedContext != "" {
-			logger.Debugf(ctx, "[IM] QuotedContext set: length=%d", len(req.QuotedContext))
-		}
-		if gateErr := authorizeOctoTaskSideEffect(ctx); gateErr != nil {
-			err = gateErr
-		} else if useAgent {
-			err = s.sessionService.AgentQA(ctx, req, eventBus)
-		} else {
-			err = s.sessionService.KnowledgeQA(ctx, req, eventBus)
-		}
-		if err != nil {
+
+		eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
+			data, ok := evt.Data.(event.AgentFinalAnswerData)
+			if !ok {
+				return nil
+			}
 			answerMu.Lock()
-			qaErr = fmt.Errorf("QA execution error: %w", err)
+			answerFallback = answerFallback || data.IsFallback
+			answerBuilder.WriteString(data.Content)
 			answerMu.Unlock()
-			closeDone()
+			if data.Done && !useAgent {
+				closeDone()
+			}
+			return nil
+		})
+
+		eventBus.On(event.EventError, func(_ context.Context, evt event.Event) error {
+			data, ok := evt.Data.(event.ErrorData)
+			if !ok {
+				return nil
+			}
+			answerMu.Lock()
+			if qaErr == nil || qaErr == errAgentExecutionFailed {
+				qaErr = imPipelineError(data.Error)
+			}
+			answerMu.Unlock()
+			if !useAgent {
+				closeDone()
+				closeComplete()
+			}
+			return nil
+		})
+
+		// Collect OAuth services that need out-of-band authorization (IM cannot
+		// resolve the in-conversation prompt); appended to the answer below.
+		eventBus.On(event.EventMCPOAuthRequired, func(_ context.Context, evt event.Event) error {
+			data, ok := evt.Data.(event.MCPOAuthRequiredData)
+			if !ok {
+				return nil
+			}
+			answerMu.Lock()
+			if !mcpAuthSeen[data.ServiceID] {
+				mcpAuthSeen[data.ServiceID] = true
+				mcpAuthServices = append(mcpAuthServices, imMCPAuthService{ID: data.ServiceID, Name: data.ServiceName})
+			}
+			answerMu.Unlock()
+			return nil
+		})
+
+		eventBus.On(event.EventAgentReferences, func(eventCtx context.Context, evt event.Event) error {
+			data, ok := evt.Data.(event.AgentReferencesData)
+			if !ok {
+				return nil
+			}
+			if steer != nil && (steer.hasPending() || (genCtx.Err() != nil && ctx.Err() == nil)) {
+				return nil
+			}
+			var evidenceRefs []*types.SearchResult
+			if imHasKnowledgeReferences(data.References) {
+				answerMu.Lock()
+				refs := []*types.SearchResult(assistantMsg.KnowledgeReferences)
+				collectIMKnowledgeReferences(&refs, data.References)
+				assistantMsg.KnowledgeReferences = types.References(refs)
+				evidenceRefs = append([]*types.SearchResult(nil), refs...)
+				answerMu.Unlock()
+			}
+			if len(evidenceRefs) > 0 && (steer == nil || steer.isSealed()) {
+				s.businessPort().RecordQualityTurn(eventCtx, evidenceRefs, false)
+				captureIMSourceProof(eventCtx, evidenceRefs)
+				guardIMEvidenceBoundary(eventCtx, imSourceProofFromContext(eventCtx), useAgent)
+			}
+			return nil
+		})
+
+		eventBus.On(event.EventAgentComplete, func(eventCtx context.Context, evt event.Event) error {
+			data, ok := evt.Data.(event.AgentCompleteData)
+			if !ok {
+				return nil
+			}
+			// If this generation iteration was superseded by an accepted steer
+			// (or has pending follow-ups to merge), do not bind completion
+			// evidence or record quality/source proof on the shared turn context;
+			// doing so would poison the single-bind guard for the steered re-run.
+			// Conversely, for a normal non-steered completion, sealIfIdle seals
+			// the turn atomically before binding completion evidence.
+			if steer != nil && ((genCtx.Err() != nil && ctx.Err() == nil) || !steer.sealIfIdle()) {
+				closeComplete()
+				return nil
+			}
+			event.BindCompletionEvidence(eventCtx, data)
+			var evidenceRefs []*types.SearchResult
+			answerMu.Lock()
+			completeSeen = true
+			applyIMCompleteDataToMessage(assistantMsg, data)
+			if !data.Failed && !data.Cancelled && assistantMsg != nil {
+				evidenceRefs = append([]*types.SearchResult(nil), assistantMsg.KnowledgeReferences...)
+			}
+			if data.Cancelled {
+				qaErr = context.Canceled
+			} else if data.Failed && qaErr == nil {
+				qaErr = errAgentExecutionFailed
+			}
+			if answerBuilder.Len() == 0 && strings.TrimSpace(data.FinalAnswer) != "" {
+				answerBuilder.WriteString(data.FinalAnswer)
+			}
+			answerMu.Unlock()
+			if !data.Failed && !data.Cancelled {
+				s.businessPort().RecordQualityTurn(eventCtx, evidenceRefs, false)
+				captureIMSourceProof(eventCtx, evidenceRefs)
+				imSourceProofFromContext(eventCtx).recordProjectProof(data.ProjectSourceProof)
+				guardIMEvidenceBoundary(eventCtx, imSourceProofFromContext(eventCtx), useAgent)
+			}
 			closeComplete()
-		}
-	}()
+			return nil
+		})
 
-	// Wait for completion or cancellation (e.g., /stop)
-	select {
-	case <-done:
+		if steer != nil {
+			steer.setGenerationCancel(genCancel)
+		}
+
+		// Run QA async
+		iterQuery := currentQuery
+		go func() {
+			defer close(genExited)
+			// Match the streaming path: a returned AgentQA cannot produce more
+			// events, while KnowledgeQA may still be consuming its answer stream.
+			if useAgent {
+				defer closeDone()
+				defer closeComplete()
+			}
+			var runErr error
+			req := buildIMQARequest(genCtx, session, iterQuery, assistantMsg.ID, userMsg.ID, customAgent, kbIDs, quote, attachments)
+			addExecutionContext(ctx, req)
+			req.ImageURLs = imageURLs
+			if req.QuotedContext != "" {
+				logger.Debugf(genCtx, "[IM] QuotedContext set: length=%d", len(req.QuotedContext))
+			}
+			if gateErr := authorizeOctoTaskSideEffect(genCtx); gateErr != nil {
+				runErr = gateErr
+			} else if useAgent {
+				runErr = s.sessionService.AgentQA(genCtx, req, eventBus)
+			} else {
+				runErr = s.sessionService.KnowledgeQA(genCtx, req, eventBus)
+			}
+			if runErr != nil {
+				answerMu.Lock()
+				qaErr = fmt.Errorf("QA execution error: %w", runErr)
+				answerMu.Unlock()
+				closeDone()
+				closeComplete()
+			}
+		}()
+
+		// Wait for completion or cancellation (e.g., /stop or mid-turn steer)
+		doneFired := false
+		select {
+		case <-done:
+			doneFired = true
+		case <-genCtx.Done():
+		}
+		if steer != nil {
+			steer.clearGenerationCancel()
+		}
+
+		// Atomically check if an eligible mid-turn steer was accepted. If none
+		// are pending, sealIfIdle permanently seals the turn before finalization.
+		if steer != nil && ctx.Err() == nil && !steer.sealIfIdle() {
+			genCancel()
+			select {
+			case <-genExited:
+			case <-ctx.Done():
+			}
+			if ctx.Err() == nil {
+				if authErr := steer.reverifyLiveAuth(ctx); authErr != nil {
+					return "", s.failIMReply(ctx, assistantMsg, authErr)
+				}
+				if followups := steer.drainPending(); len(followups) > 0 {
+					currentQuery = mergeSteeredQuery(currentQuery, followups)
+					userMsg.Content = currentQuery
+					if updateErr := s.messageService.UpdateMessage(ctx, userMsg); updateErr != nil {
+						logger.Warnf(ctx, "[IM] Failed to update steered user message reason_code=%s", imLogReason(updateErr))
+					}
+					assistantMsg.Content = ""
+					assistantMsg.KnowledgeReferences = nil
+					assistantMsg.AgentSteps = nil
+					assistantMsg.IsFallback = false
+					continue
+				}
+			}
+		}
+
+		steer.seal()
+
+		if !doneFired || ctx.Err() != nil {
+			genCancel()
+			if errors.Is(taskCtx.Err(), context.DeadlineExceeded) {
+				recordIMFailure(ctx, taskCtx.Err())
+				return "", taskCtx.Err()
+			}
+			// Keep partial text for history, but never mark an interrupted answer successful.
+			answerMu.Lock()
+			cancelled := *assistantMsg
+			cancelled.Content = answerBuilder.String()
+			answerMu.Unlock()
+			cause := ctx.Err()
+			if cause == nil {
+				cause = genCtx.Err()
+			}
+			if authorizeIMSources(taskCtx) != nil {
+				cause = ErrScopeDenied
+			}
+			return "", s.failIMReply(ctx, &cancelled, cause)
+		}
+
 		answerMu.Lock()
 		rootErr := qaErr
 		answerMu.Unlock()
 		if rootErr != nil {
 			recordIMFailure(ctx, rootErr)
 		}
+		// Keep genCtx alive while waiting for delayed EventAgentComplete so an
+		// asynchronous KnowledgeQA producer can finish emitting completion proof.
 		if err := awaitIMCompletionBoundary(ctx, completeDone, session.ID, useAgent, func() bool {
 			answerMu.Lock()
 			defer answerMu.Unlock()
 			return completeSeen
 		}); err != nil {
+			genCancel()
 			answerMu.Lock()
 			cancelled := *assistantMsg
 			answerMu.Unlock()
 			return "", s.failIMReply(ctx, &cancelled, err)
 		}
-	case <-ctx.Done():
+		genCancel()
 		if errors.Is(taskCtx.Err(), context.DeadlineExceeded) {
 			recordIMFailure(ctx, taskCtx.Err())
 			return "", taskCtx.Err()
 		}
-		// Keep partial text for history, but never mark an interrupted answer successful.
-		answerMu.Lock()
-		cancelled := *assistantMsg
-		cancelled.Content = answerBuilder.String()
-		answerMu.Unlock()
-		cause := ctx.Err()
-		if authorizeIMSources(taskCtx) != nil {
-			cause = ErrScopeDenied
-		}
-		return "", s.failIMReply(ctx, &cancelled, cause)
-	}
-	if errors.Is(taskCtx.Err(), context.DeadlineExceeded) {
-		recordIMFailure(ctx, taskCtx.Err())
-		return "", taskCtx.Err()
-	}
 
-	answerMu.Lock()
-	answer := answerBuilder.String()
-	qaError := qaErr
-	if qaError == nil {
-		qaError = ctx.Err()
+		answerMu.Lock()
+		answer = answerBuilder.String()
+		qaError = qaErr
+		if qaError == nil {
+			qaError = ctx.Err()
+		}
+		wasFallback = answerFallback
+		finalCompleteSeen = completeSeen
+		authServices = append([]imMCPAuthService(nil), mcpAuthServices...)
+		snapshot := *assistantMsg
+		finalMsg = &snapshot
+		answerMu.Unlock()
+		break
 	}
-	wasFallback := answerFallback
-	authServices := append([]imMCPAuthService(nil), mcpAuthServices...)
-	snapshot := *assistantMsg
-	finalMsg := &snapshot
-	answerMu.Unlock()
 	if qaError != nil || wasFallback {
 		finalMsg.IsFallback = true
+	}
+
+	// For steered turns where EventAgentReferences arrived before the final
+	// seal (and EventAgentComplete did not already record them), commit
+	// quality/source proof and evidence boundary once on the final iteration.
+	if steer != nil && !finalCompleteSeen && qaError == nil && len(finalMsg.KnowledgeReferences) > 0 {
+		refs := append([]*types.SearchResult(nil), finalMsg.KnowledgeReferences...)
+		s.businessPort().RecordQualityTurn(ctx, refs, false)
+		captureIMSourceProof(ctx, refs)
+		guardIMEvidenceBoundary(ctx, imSourceProofFromContext(ctx), useAgent)
 	}
 
 	if err := authorizeIMSources(ctx); err != nil {

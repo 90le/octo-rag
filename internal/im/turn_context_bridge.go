@@ -72,6 +72,7 @@ type imTurnState struct {
 	turnQuiescence           func(error)
 	processingProgress       any
 	progressToolsHidden      bool
+	activeSteer              *activeSteerTurn
 }
 
 func (s *imTurnState) clone() *imTurnState {

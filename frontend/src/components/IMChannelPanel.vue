@@ -395,7 +395,7 @@
                   <t-switch v-model="formData.credentials.allow_sandbox_shell" :aria-label="tr('shell')" size="small" />
                 </div>
               </div>
-              <div class="setting-row setting-row--last">
+              <div class="setting-row">
                 <div class="setting-info">
                   <label>{{ tr('skills') }}</label>
                   <p class="form-desc">{{ tr('skillsHint') }}</p>
@@ -403,6 +403,31 @@
                 <div class="setting-control">
                   <t-switch v-model="formData.credentials.allow_sandbox_skills" :aria-label="tr('skills')" size="small" />
                 </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label>{{ tr('voiceTranscription') }}</label>
+                  <p class="form-desc">{{ tr('voiceTranscriptionHint') }}</p>
+                </div>
+                <div class="setting-control">
+                  <t-switch v-model="formData.credentials.allow_voice_transcription" :aria-label="tr('voiceTranscription')" size="small" />
+                </div>
+              </div>
+              <div class="form-item setting-row--last">
+                <label class="form-label">{{ tr('sendMode') }}</label>
+                <div class="option-chips">
+                  <button type="button" class="option-chip"
+                    :class="{ 'option-chip--active': (formData.credentials.send_mode || 'queue') === 'queue' }"
+                    @click="formData.credentials.send_mode = 'queue'">
+                    {{ tr('sendModeQueue') }}
+                  </button>
+                  <button type="button" class="option-chip"
+                    :class="{ 'option-chip--active': formData.credentials.send_mode === 'steer' }"
+                    @click="formData.credentials.send_mode = 'steer'">
+                    {{ tr('sendModeSteer') }}
+                  </button>
+                </div>
+                <p class="form-desc">{{ tr('sendModeHint') }}</p>
               </div>
               </details>
             </template>
@@ -1029,7 +1054,7 @@ function onPlatformChange(val: string | number | boolean) {
     formData.value.mode = 'websocket';
     formData.value.output_mode = 'full';
     formData.value.session_mode = 'user';
-    formData.value.credentials = { account_id: '', bot_uid: '', allowed_dm_uids: [], allowed_bot_uids: [], management_bot_uids: [], dm_knowledge_base_ids: [], allow_file_delivery: false, allow_sandbox_shell: false, allow_sandbox_skills: false, auto_recover_on_kick: true, kick_recover_interval_sec: 15 };
+    formData.value.credentials = { account_id: '', bot_uid: '', allowed_dm_uids: [], allowed_bot_uids: [], management_bot_uids: [], dm_knowledge_base_ids: [], allow_file_delivery: false, allow_sandbox_shell: false, allow_sandbox_skills: false, allow_voice_transcription: false, send_mode: 'queue', auto_recover_on_kick: true, kick_recover_interval_sec: 15 };
   } else {
     formData.value.mode = 'websocket';
     formData.value.output_mode = 'stream';
@@ -1152,6 +1177,12 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
     if (typeof formData.value.credentials.kick_recover_interval_sec !== 'number' || !Number.isFinite(formData.value.credentials.kick_recover_interval_sec)) {
       formData.value.credentials.kick_recover_interval_sec = 15;
     }
+    if (typeof formData.value.credentials.allow_voice_transcription !== 'boolean') {
+      formData.value.credentials.allow_voice_transcription = false;
+    }
+    if (formData.value.credentials.send_mode !== 'steer') {
+      formData.value.credentials.send_mode = 'queue';
+    }
     octoPrivateDraft.value = readOctoPrivate(formData.value.credentials, fullChannel.knowledge_base_id);
     octoPrivateBaseline.value = octoDraftSignature();
     octoFormBaseline = octoFormSignature();
@@ -1262,6 +1293,8 @@ async function handleSave() {
       }
       formData.value.credentials.auto_recover_on_kick = formData.value.credentials.auto_recover_on_kick !== false;
       formData.value.credentials.kick_recover_interval_sec = rawInterval;
+      formData.value.credentials.allow_voice_transcription = formData.value.credentials.allow_voice_transcription === true;
+      formData.value.credentials.send_mode = formData.value.credentials.send_mode === 'steer' ? 'steer' : 'queue';
       formData.value.mode = 'websocket';
       formData.value.session_mode = 'user';
       formData.value.output_mode = 'full';

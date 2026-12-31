@@ -132,6 +132,8 @@ func SummarizeIMChannelsForRole(channels []IMChannel, role types.TenantRole) []I
 		public["allow_file_delivery"] = GetExplicitBool(config, "allow_file_delivery")
 		public["allow_sandbox_shell"] = GetExplicitBool(config, "allow_sandbox_shell")
 		public["allow_sandbox_skills"] = GetExplicitBool(config, "allow_sandbox_skills")
+		public["allow_voice_transcription"] = GetExplicitBool(config, "allow_voice_transcription")
+		public["send_mode"] = OctoSendMode(config)
 		if ids, err := managedCandidateIDs(config); err == nil && len(ids) > 0 {
 			public["im_sandbox_candidate_ids"] = ids
 		}
@@ -267,9 +269,12 @@ func (ch *IMChannel) validateSessionMode() error {
 		if _, err := managedCandidateIDs(config); err != nil {
 			return err
 		}
+		if _, err := ReadOctoSendMode(config); err != nil {
+			return err
+		}
 		for _, key := range []string{
 			"allow_generated_files", "allow_file_delivery", "allow_sandbox_shell",
-			"allow_sandbox_skills",
+			"allow_sandbox_skills", "allow_voice_transcription",
 		} {
 			if value, exists := config[key]; exists {
 				if _, ok := value.(bool); !ok {

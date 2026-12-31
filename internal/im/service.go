@@ -233,6 +233,8 @@ type Service struct {
 	inflight          sync.Map // userKey -> *inflightEntry
 	octoTeams         sync.Map // opaque handle -> *octoTeamTurn, live only
 	localTurnLocks    imTurnLocks
+	steerMu           sync.Mutex
+	activeSteers      map[string]*activeSteerTurn
 	sessionProgressMu sync.RWMutex
 	sessionProgress   map[string]SessionQueueProgress
 	sandboxDrains     atomic.Int32

@@ -93,6 +93,7 @@ func NewFactoryWithProductExecutorAndProject(
 		adapter.receiptPolicy = scopedRuntimePolicyWithProject(db, adapter, channel.ID, channel.TenantID, account, connection.Token, true, project)
 		adapter.recoveryPolicy = loadRecoveryPolicy(db, channel.ID, channel.TenantID)
 		adapter.db, adapter.channelID, adapter.tenantID = db, channel.ID, channel.TenantID
+		adapter.verifiedOwner = reg.OwnerUID
 		adapter.productExecutor = executor
 		runCtx, cancel := context.WithCancel(context.Background())
 		runDone := make(chan struct{})
@@ -112,6 +113,7 @@ func NewFactoryWithProductExecutorAndProject(
 			case <-time.After(time.Second):
 			}
 			adapter.startAsyncInboxRecovery(runCtx, routedHandler)
+			go adapter.publishCommandMenu(runCtx)
 			go adapter.runConfirmationEvents(runCtx, routedHandler)
 			go adapter.runConfirmationCardReconciliation(runCtx)
 			go func() {
@@ -247,11 +249,12 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			result := &im.ExecutionScope{
 				TeamPolicy: &team,
 				AccountID:  account, ScopeID: "dm:" + msg.UserID, ScopeName: "私聊",
-				AllowGeneratedFiles: p.Tools.Legacy,
-				AllowFileDelivery:   p.Tools.Files,
-				AllowSandboxShell:   p.Tools.Shell,
-				AllowSandboxSkills:  p.Tools.Skills,
-				Revision:            fmt.Sprint(channel.ID, channel.AgentID, connection.UpdatedAt),
+				AllowGeneratedFiles:     p.Tools.Legacy,
+				AllowFileDelivery:       p.Tools.Files,
+				AllowSandboxShell:       p.Tools.Shell,
+				AllowSandboxSkills:      p.Tools.Skills,
+				AllowVoiceTranscription: im.GetExplicitBool(config, "allow_voice_transcription"),
+				Revision:                fmt.Sprint(channel.ID, channel.AgentID, connection.UpdatedAt),
 			}
 			if project != nil && result.AllowFileDelivery {
 				result.AllowProject = project(ctx, channel.TenantID, channel.ID, channel.AgentID, result.AllowFileDelivery)
@@ -359,7 +362,8 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				config,
 				"allow_sandbox_shell",
 			), AllowSandboxSkills: im.GetExplicitBool(config, "allow_sandbox_skills"),
-			Revision: fmt.Sprint(channel.ID, channel.AgentID, connection.UpdatedAt, stored.ID), SenderName: senderName,
+			AllowVoiceTranscription: im.GetExplicitBool(config, "allow_voice_transcription"),
+			Revision:                fmt.Sprint(channel.ID, channel.AgentID, connection.UpdatedAt, stored.ID), SenderName: senderName,
 		}
 		if project != nil && out.AllowFileDelivery {
 			out.AllowProject = project(ctx, channel.TenantID, channel.ID, channel.AgentID, out.AllowFileDelivery)

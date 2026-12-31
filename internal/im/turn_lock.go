@@ -629,6 +629,7 @@ func (s *Service) waitForIMSandboxQuiescence(ctx context.Context, key string) er
 			}
 		}
 		s.quarantinedTurns.Store(key, true)
+		s.sealActiveSteer(key)
 		// Fail-closed: immediately abort any follow-up turns waiting in this
 		// session's FIFO lane so they never wait behind an unconfirmed seal.
 		if aborted := s.localTurnLocks.abortWaiters(key); aborted > 0 {
