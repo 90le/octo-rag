@@ -700,8 +700,13 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		display.report("attachment")
 	}
 	attachments, imageURLs, downloaded, err := s.prepareIMAttachmentsForSession(ctx, req.session, req.tenant, req.msg, req.adapter)
+	if req.msg.InlineImageNotice != "" {
+		ctx = withIMTurnState(ctx, func(s *imTurnState) {
+			s.executionContext = strings.TrimSpace(s.executionContext + "\n\n" + req.msg.InlineImageNotice)
+		})
+	}
 	if hasFiles {
-		if err != nil || len(attachments) == 0 || (req.msg.Quote != nil && req.msg.Quote.AttachmentError != "") {
+		if err != nil || len(attachments) == 0 || req.msg.InlineImageNotice != "" || (req.msg.Quote != nil && req.msg.Quote.AttachmentError != "") {
 			display.report("attachment:failed")
 		} else {
 			display.report("attachment:done")

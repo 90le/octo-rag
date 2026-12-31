@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 新增
+
+- **Octo IM 原生富媒体、WAF 弹性进度卡与服务端消息检索**　新增 `internal/im/octo/rich_media.go` 支持 `type: 14` 富文本（9 KiB JSON 预算、PNG/JPEG/GIF/WebP 宽高解析）与统一产物链路原生 `type: 2` 内联图片（≤ 10 MiB，不支持或超限无缝回退 `type: 8` 文件，严格遵守投递账本）；修复引用 `type: 14` 多图消息丢失第 2～4 张图片及富文本同事原件转发偏移校验，入站多图升级为最多 4 协程有界并发下载并如实汇报部分失败边界。新增 `internal/im/octo/waf.go` 实现 `compact -> display -> typing` 弹性卡片降级（严格区分非官方/HTML WAF 403 与始终 fail-closed 的官方 JSON `err.shared.*` / `err.server.*` 403），进度卡支持小时级 SHA-256 帧指纹去重并将群卡片默认延迟优化为 1.2 秒（可配置）。新增 `internal/im/octo/search.go` 封装服务端只读消息/上下文/文件/媒体检索、目标与空间成员解析及范围绑定工具 `octo_message_search`，保留 64 位整型 ID 精度并按实时 `AuthorizeExecution` 严格隔离会话与租户范围。
+
 ### 改进
 
 - **Octo IM 连接池与回合级鉴权去重优化**　为 Octo Bot API 与 CDN 附件下载启用独立 HTTP/2 Keep-Alive 连接池（保留无跳转、CDN 域名锁定、SSRF 校验与大小上限）；将回合级 `TurnAuthCache` 扩展至普通问答、多段投递、联系人解析、文件投递与私聊转询，在每次真实外部写入前保留强制实时复核并引入单写边界去重（`CheckCompletionEvidence` 不再跨网络/数据库持锁，单段群问答 `/members` 调用降至 ≤3 次、5 段回复降至 ≤6 次，撤权与关闭文件投递保持零发送 fail-closed）；新增联系人批量解析（`POST /v1/bot/users/batch` + 5 分钟有界档案缓存，自动回退 `/v1/bot/user/info`）、卡片能力 5 分钟缓存（HTTP 400/403 立即失效）、群/子区说明 10 秒缓存、仅限进度卡瞬态编辑与输入态心跳的 5 秒只读 `AdmissionTicket`，以及租户级转询目标存在性缓存与 Pub/Sub 活跃期的 WebSocket 租约低频数据库对账。
