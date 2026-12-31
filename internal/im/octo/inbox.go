@@ -51,6 +51,7 @@ func (a *Adapter) VerifyAndReserveSteer(
 	var followupStored im.IncomingMessage
 	if json.Unmarshal([]byte(followupRow.Input), &followupStored) != nil ||
 		followupStored.MessageID != followup.MessageID ||
+		followupRow.AckDigest != "" ||
 		followupStored.Extra[nativeAckKey] != "" {
 		return nil, errors.New("steer follow-up has invalid or ambiguous receipt")
 	}
@@ -65,6 +66,9 @@ func (a *Adapter) VerifyAndReserveSteer(
 	var targetStored im.IncomingMessage
 	if json.Unmarshal([]byte(targetRow.Input), &targetStored) != nil ||
 		targetStored.MessageID != targetMessageID ||
+		targetRow.AckDigest != "" ||
+		targetRow.TeamClaimID != "" ||
+		targetRow.ReplyPlanState != "" ||
 		targetStored.Extra[nativeAckKey] != "" ||
 		targetStored.Extra[teamClaimKey] != "" ||
 		targetStored.Extra[relayReplyClaim] != "" {
