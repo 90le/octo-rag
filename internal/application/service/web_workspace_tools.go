@@ -245,7 +245,7 @@ func (*webWorkspaceTools) UnifiedWorkspacePaths() bool { return true }
 func (w *webWorkspaceTools) isLegacyPopulated(rel string) bool {
 	first, _, _ := strings.Cut(rel, "/")
 	switch first {
-	case "input", "output", ".skills", webScopeFile:
+	case "input", "output", ".skills", "tmp", webScopeFile:
 		return false
 	}
 	return !strings.HasPrefix(rel, webRestorePrefix) && !w.outputPath(w.layout.Root+"/"+rel) &&
@@ -277,7 +277,7 @@ func (w *webWorkspaceTools) webPath(file string) (string, bool, error) {
 	}
 	first, _, _ := strings.Cut(rel, "/")
 	switch first {
-	case "input", "output", ".skills":
+	case "input", "output", ".skills", "tmp":
 		return "", false, nil
 	case "project":
 		if file == projectRoot {
@@ -815,7 +815,7 @@ func (w *webWorkspaceTools) listWorkspaceFiles(ctx context.Context) ([]sandbox.R
 		ListSessionFilesPruned(context.Context, string, string, func(string) bool) ([]sandbox.RemoteDirEntry, error)
 	}); ok {
 		return store.ListSessionFilesPruned(ctx, w.sid, root, func(dir string) bool {
-			return dir == root+"/input" || dir == root+"/output" || dir == root+"/.skills" ||
+			return dir == root+"/input" || dir == root+"/output" || dir == root+"/.skills" || dir == root+"/tmp" ||
 				dir == w.layout.OutputDir || path.Base(dir) == ".git"
 		})
 	}

@@ -1011,7 +1011,9 @@ func imPersistentTarget(ctx context.Context, file string) bool {
 		return true
 	}
 	d := sessionFiles(ctx)
-	return d != nil && !d.legacy && workspace.IsUnder(file, workspace.Root) && !workspace.IsUnder(file, workspace.InputDir) && !workspace.IsUnder(file, workspace.OutputDir) && !workspace.IsUnder(file, workspace.Root+"/.skills")
+	return d != nil && !d.legacy && workspace.IsUnder(file, workspace.Root) &&
+		!workspace.IsUnder(file, workspace.InputDir) && !workspace.IsUnder(file, workspace.OutputDir) &&
+		!workspace.IsUnder(file, workspace.Root+"/.skills") && !workspace.IsUnder(file, workspace.Root+"/tmp")
 }
 
 func (r imProjectToolReader) StatSessionFile(ctx context.Context, sid, file string) (*sandbox.RemoteStatEntry, error) {
@@ -1599,13 +1601,13 @@ func (t *IMProjectTurn) deltas(
 			key := identity{current.SHA256, current.Size}
 			added[key] = append(added[key], len(changes))
 		}
-		body := append([]byte(nil), data...)
+		body := data
 		changes = append(changes, WorkspaceDelta{
 			FileID: fileID, Path: current.Path, Kind: kind,
 			Size: current.Size, SHA256: current.SHA256,
 			Sources:    append([]types.KnowledgeOriginalRef(nil), provenance.Sources...),
 			SourceRefs: append([]types.WorkspaceSourceRef(nil), provenance.SourceRefs...),
-			Open:       func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(string(body))), nil },
+			Open:       func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil },
 		})
 	}
 	if total != snapshot.TotalBytes {

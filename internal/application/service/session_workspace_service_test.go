@@ -716,6 +716,22 @@ func TestSessionWorkspaceHybridMirrorLateProvenance(t *testing.T) {
 	}
 }
 
+func TestSessionWorkspaceLowerFilePolicy(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	_, err := f.policy.WorkspacePolicySettings(workspacePolicyCtx(7, types.TenantRoleAdmin), 7, "",
+		policyPatch(1, `{"enabled":true,"im":true,"file_bytes":512}`))
+	require.NoError(t, err)
+	ctx, turn, _, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, true), t, f, 1, "report.md")
+	require.Error(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/oversize.md", make([]byte, 513), ""))
+	require.NoError(t, turn.guard.WriteWorkingProjectFile(ctx, a.session, projectRoot+"/report.md", make([]byte, 512), ""))
+	m, changed, err := turn.Finish(ctx)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Len(t, m.Files, 1)
+	require.EqualValues(t, 512, m.Files[0].Size)
+}
+
 func TestSessionWorkspaceDirectQuotaPrefersWorkingFile(t *testing.T) {
 	f := newIMWorkspaceTestFixture(t)
 	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
@@ -1282,12 +1298,13 @@ func (b *sessionListingBackend) ListIMProjectFiles(context.Context, string) ([]s
 	return []sandbox.RemoteDirEntry{
 		{Path: "/workspace/dir/report.md", Type: sandbox.RemoteEntryFile, Size: int64(len(b.body))},
 		{Path: "/workspace/other.txt", Type: sandbox.RemoteEntryFile, Size: int64(len(b.body))},
+		{Path: "/workspace/tmp/qa.log", Type: sandbox.RemoteEntryFile, Size: 1},
 	}, nil
 }
 
 func (b *sessionListingBackend) ListIMSessionFiles(_ context.Context, _, dir string) ([]sandbox.RemoteDirEntry, error) {
 	var entries []sandbox.RemoteDirEntry
-	for _, file := range []string{"/workspace/dir/report.md", "/workspace/output/a", "/workspace/output/b", "/workspace/other.txt", "/workspace/input/example", "/workspace/.skills/hidden"} {
+	for _, file := range []string{"/workspace/dir/report.md", "/workspace/output/a", "/workspace/output/b", "/workspace/other.txt", "/workspace/input/example", "/workspace/.skills/hidden", "/workspace/tmp/qa.log"} {
 		if strings.HasPrefix(file, dir+"/") {
 			entries = append(entries, sandbox.RemoteDirEntry{Path: file, Type: sandbox.RemoteEntryFile, Size: int64(len(b.body))})
 		}
@@ -1343,7 +1360,16 @@ func TestSessionWorkspaceRestorePathAndHybridListing(t *testing.T) {
 		require.NoError(t, err)
 		expected := []sandbox.RemoteDirEntry{{Path: "/workspace/dir", Name: "dir", Type: sandbox.RemoteEntryDir}}
 		if hybrid {
-			expected = append(expected, sandbox.RemoteDirEntry{Name: "input", Path: "/workspace/input", Type: sandbox.RemoteEntryDir}, sandbox.RemoteDirEntry{Name: "output", Path: "/workspace/output", Type: sandbox.RemoteEntryDir}, sandbox.RemoteDirEntry{Name: "other.txt", Path: "/workspace/other.txt", Type: sandbox.RemoteEntryFile, Size: int64(len("shell"))})
+			expected = append(expected,
+				sandbox.RemoteDirEntry{Name: "input", Path: "/workspace/input", Type: sandbox.RemoteEntryDir},
+				sandbox.RemoteDirEntry{Name: "output", Path: "/workspace/output", Type: sandbox.RemoteEntryDir},
+				sandbox.RemoteDirEntry{Name: "other.txt", Path: "/workspace/other.txt", Type: sandbox.RemoteEntryFile, Size: int64(len("shell"))},
+				sandbox.RemoteDirEntry{Name: "tmp", Path: "/workspace/tmp", Type: sandbox.RemoteEntryDir},
+			)
+			scratch, err := reader.ListSessionFiles(ctx, a.session, "/workspace/tmp")
+			require.NoError(t, err)
+			require.Len(t, scratch, 1)
+			require.Equal(t, "/workspace/tmp/qa.log", scratch[0].Path)
 		}
 		require.ElementsMatch(t, expected, root)
 	}
@@ -2074,7 +2100,12 @@ func TestSessionWorkspaceUnifiedLimits(t *testing.T) {
 	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
 	ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(a.ctx, true), t, f, 1, "large.md")
 	writer := tools.NewWriteSandboxFileTool(turn.guard, 0)
-	for _, rel := range []string{"input/x", ".skills/x", "project/input/x", "project/project/x", "project/output/x", ".git/x", "output/../x", "project/../x"} {
+	legacy := &WorkspaceManifest{}
+	legacy.Files = []WorkspaceFile{{Path: "tmp/old.log"}}
+	require.True(t, hasLegacyReservedProjectPath(legacy))
+	require.False(t, imPersistentTarget(ctx, "/workspace/tmp/qa.log"))
+	require.True(t, imPersistentTarget(ctx, "/workspace/docs/tmp/qa.log"))
+	for _, rel := range []string{"tmp/x", "project/tmp/x", "input/x", ".skills/x", "project/input/x", "project/project/x", "project/output/x", ".git/x", "output/../x", "project/../x"} {
 		out, err := writer.Execute(ctx, []byte(fmt.Sprintf(`{"path":%q,"content":"no"}`, rel)))
 		require.NoError(t, err)
 		require.False(t, out.Success, rel)

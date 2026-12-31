@@ -443,6 +443,41 @@ func TestIMInspectRejectsUnsafeContainerAndRevokedPolicy(t *testing.T) {
 	require.Error(t, verifyIMDockerContainer(c, img, binding, key, id, policy))
 }
 
+func TestIMProjectListingExcludesScratch(t *testing.T) {
+	require.Contains(t, imListingExclusions(SessionWorkspaceRoot, true, false), "tmp")
+	require.NotContains(t, imListingExclusions(SessionWorkspaceRoot, false, false), "tmp")
+	require.NotContains(t, imListingExclusions(SessionWorkspaceRoot, true, true), "tmp")
+	require.Empty(t, imListingExclusions(SessionWorkspaceRoot+"/docs", true, false))
+}
+
+func TestIMQuiesceRotatesLegacyTmpfsContainer(t *testing.T) {
+	f, ctx, id := imCommandFixture(t)
+	// Simulate a pre-upgrade container bound with the legacy 256 MiB /workspace tmpfs.
+	f.engine.inspect[id].HostConfig.Tmpfs[SessionWorkspaceRoot] = imLegacyWorkspaceTmpfs
+	// Direct execution or same-policy quiesce must still reject the legacy tmpfs.
+	_, err := f.mgr.EnsureIMSession(ctx, f.key.SessionID, false)
+	require.ErrorContains(t, err, "bounded temporary filesystems")
+	_, err = f.mgr.QuiesceIMSession(f.ctx, f.key.SessionID, func(context.Context) error { return nil })
+	require.ErrorContains(t, err, "bounded temporary filesystems")
+	// Advancing the turn policy allows QuiesceIMSession to verify, stop, and rotate it.
+	nextPolicy := strings.Repeat("c", 64)
+	f.mgr.lifecycle.createRequest.Metadata[remoteMetadataIMPolicy] = nextPolicy
+	nextPolicyCtx := types.WithIMSandboxPolicy(f.ctx, nextPolicy)
+	prepared, err := f.mgr.PrepareIMBinding(nextPolicyCtx, f.key.SessionID, true)
+	require.NoError(t, err)
+	rotatedID, err := f.mgr.QuiesceIMSession(prepared, f.key.SessionID, func(context.Context) error { return nil })
+	require.NoError(t, err)
+	require.Empty(t, rotatedID)
+	require.Contains(t, f.engine.stopped, id)
+	require.Contains(t, f.engine.removed, id)
+	// Next work lazily creates a fresh container with the 512 MiB /workspace tmpfs.
+	f.engine.createdID = "container-2"
+	freshID, err := f.mgr.EnsureIMSession(prepared, f.key.SessionID, true)
+	require.NoError(t, err)
+	require.NotEqual(t, id, freshID)
+	require.Equal(t, imWorkspaceTmpfs, f.engine.inspect[freshID].HostConfig.Tmpfs[SessionWorkspaceRoot])
+}
+
 func TestIMOutputBudgetRejectsExcess(t *testing.T) {
 	data := bytes.Repeat([]byte("x"), 101)
 	r := &imBudgetReader{inner: bytes.NewReader(data), remaining: 100}
@@ -454,7 +489,14 @@ func TestIMOutputBudgetRejectsExcess(t *testing.T) {
 	require.Len(t, got, 100)
 	_, err = WithIMDockerOutputLimit(context.Background(), 0)
 	require.Error(t, err)
-	_, err = WithIMDockerOutputLimit(context.Background(), 50<<20)
+	require.Equal(t, 100<<20, IMMaxProjectFileBytes)
+	require.Equal(t, 384<<20, IMMaxProjectBytes)
+	require.Equal(t, 20<<20, IMMaxAttachmentBytes)
+	require.Contains(t, imWorkspaceTmpfs, "size=536870912,")
+	require.Contains(t, imTmpTmpfs, "size=268435456,")
+	_, err = WithIMDockerOutputLimit(context.Background(), (110<<20)+1)
+	require.Error(t, err)
+	_, err = WithIMDockerOutputLimit(context.Background(), 110<<20)
 	require.NoError(t, err)
 	fake := newFakeDockerEngine()
 	_, err = (&imLimitedDockerEngine{dockerEngineAPI: fake}).ImagePull(

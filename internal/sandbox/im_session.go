@@ -251,6 +251,17 @@ func verifyIMDockerContainer(
 	key SessionSandboxKey,
 	imageID, policy string,
 ) error {
+	return verifyIMDockerContainerWithLegacyTmpfs(c, img, binding, key, imageID, policy, false)
+}
+
+func verifyIMDockerContainerWithLegacyTmpfs(
+	c container.InspectResponse,
+	img image.InspectResponse,
+	binding SessionSandboxBinding,
+	key SessionSandboxKey,
+	imageID, policy string,
+	allowLegacyTmpfs bool,
+) error {
 	deny := func(reason string) error { return fmt.Errorf("octo sandbox: unsafe container: %s", reason) }
 	if !imImageID.MatchString(imageID) || img.ID != imageID || img.Config == nil || len(img.Config.Volumes) != 0 ||
 		c.ID != binding.SandboxID || c.Image != imageID || c.Config == nil || c.HostConfig == nil {
@@ -277,7 +288,9 @@ func verifyIMDockerContainer(
 		len(h.PortBindings) != 0 {
 		return deny("network, host namespace, devices or mounts")
 	}
-	if !h.ReadonlyRootfs || len(h.Tmpfs) != 2 || h.Tmpfs[SessionWorkspaceRoot] != imWorkspaceTmpfs ||
+	workspaceTmpfs := h.Tmpfs[SessionWorkspaceRoot]
+	tmpfsAllowed := workspaceTmpfs == imWorkspaceTmpfs || (allowLegacyTmpfs && workspaceTmpfs == imLegacyWorkspaceTmpfs)
+	if !h.ReadonlyRootfs || len(h.Tmpfs) != 2 || !tmpfsAllowed ||
 		h.Tmpfs["/tmp"] != imTmpTmpfs ||
 		h.ShmSize != 64<<20 {
 		return deny("read-only root or bounded temporary filesystems")
@@ -467,7 +480,7 @@ func (m *SessionBoundManager) execIMRequest(
 	request.User = DefaultSandboxExecUser
 	outputLimit := int64(IMMaxOutputBytes / 2)
 	if request.MaxOutputBytes > 0 {
-		if request.MaxOutputBytes > 50<<20 {
+		if request.MaxOutputBytes > IMMaxDockerOutputBytes {
 			return nil, errors.New("octo sandbox: requested output limit is too large")
 		}
 		outputLimit = request.MaxOutputBytes
@@ -593,7 +606,10 @@ func (m *SessionBoundManager) QuiesceIMSession(
 		}
 		// Prove ownership and the complete IM envelope BEFORE stopping. A
 		// matching ordinary Docker session is not authority to touch it.
-		if err = m.verifyIMContainer(locked, session, key, current, current.policy); err != nil {
+		// Allow stopping and rotating a pre-upgrade 256 MiB workspace tmpfs
+		// container only when its policy differs from the active turn policy.
+		allowLegacyTmpfs := current.policy != types.IMSandboxPolicyFromContext(locked)
+		if err = m.verifyIMContainerWithLegacyTmpfs(locked, session, key, current, current.policy, allowLegacyTmpfs); err != nil {
 			return err
 		}
 		if err = m.stopIMContainer(locked, current.actual); err != nil {
@@ -745,7 +761,7 @@ func (m *SessionBoundManager) ListIMSessionFiles(ctx context.Context, sessionID,
 }
 
 // ListIMProjectFiles lists the unified project view without walking
-// transient input and output trees. Legacy projects use their own root.
+// transient input, output and scratch trees. Legacy projects use their own root.
 func (m *SessionBoundManager) ListIMProjectFiles(ctx context.Context, sessionID string) ([]RemoteDirEntry, error) {
 	return m.listIMSessionFiles(ctx, sessionID, SessionWorkspaceRoot, true)
 }
@@ -766,7 +782,7 @@ func imListingExclusions(clean string, projectOnly, legacy bool) []string {
 		return []string{".skills", ".git"}
 	}
 	if projectOnly {
-		return []string{".skills", ".git", "input", "output", "project"}
+		return []string{".skills", ".git", "input", "output", "project", "tmp"}
 	}
 	return []string{".skills", ".git", "project"}
 }

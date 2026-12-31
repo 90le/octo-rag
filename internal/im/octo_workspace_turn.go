@@ -842,6 +842,10 @@ func (s *Service) finishIMProjectTurn(
 	}
 	// Only a sealed member proves that a large output actually survived
 	// mirroring, including when capacity forced an optional mirror to drop.
+	sessionID := ""
+	if msg != nil {
+		sessionID = msg.SessionID
+	}
 	savedLarge := map[string]string{}
 	if manifest != nil && changed {
 		changes, ok := turn.(interface {
@@ -853,7 +857,7 @@ func (s *Service) finishIMProjectTurn(
 			}
 			savedLarge[file.Path] = file.SHA256
 			if !ok || changes.WorkspaceFileChanged(file) || mirrored[file.Path] == file.SHA256 {
-				answer = appendIMProjectAnswer(answer, safeIMOutputName(file.Path)+"　"+workspaceLimitNotice(file.Size))
+				answer = appendIMProjectAnswer(answer, safeIMOutputName(file.Path)+"　"+workspaceLimitNotice(file.Size, sessionID))
 			}
 		}
 	}
@@ -864,7 +868,7 @@ func (s *Service) finishIMProjectTurn(
 		}
 		if !changed && manifest == nil && headOnly && hasBase && base.HasBaseFile(out.FileName, out.ContentHash) {
 			savedLarge[out.FileName] = out.ContentHash
-			answer = appendIMProjectAnswer(answer, safeIMOutputName(out.FileName)+"　"+workspaceLimitNotice(out.FileSize))
+			answer = appendIMProjectAnswer(answer, safeIMOutputName(out.FileName)+"　"+workspaceLimitNotice(out.FileSize, sessionID))
 		}
 		if savedLarge[out.FileName] != out.ContentHash {
 			answer = appendIMProjectAnswer(answer, fmt.Sprintf("成品（%.1f MiB）超过 IM 单附件 20 MiB 上限，未发送且工作区归档未确认。请拆分或压缩。", float64(out.FileSize)/(1<<20)))
@@ -1235,38 +1239,10 @@ func (s *Service) imProjectArtifactSelector(ctx context.Context, t *imArtifactTu
 	if principal, ok := port.PrincipalFromContext(ctx); ok {
 		text = principal.MessageText
 	}
-	return t.snapshot.WithDeliveryUsage(budget.files, budget.bytes), func(relative string, ambiguous bool) appservice.IMArtifactSelection {
-		name := path.Base(relative)
-		if key := fold(name); handledNames[key] || budget.seen[key] {
-			return appservice.IMArtifactAlreadyHandled
-		}
-		explicit := types.MentionsArtifactName(text, relative)
-		if ambiguous && !strings.Contains(relative, "/") {
-			explicit = types.MentionsArtifactName(text, "./"+relative)
-		}
-		if imTemporaryArtifact(relative) {
-			if strings.Contains(relative, "/") {
-				if !explicit {
-					return appservice.IMArtifactNotSelected
-				}
-			} else if !types.MentionsArtifactName(text, "./"+relative) {
-				return appservice.IMArtifactNotSelected
-			}
-		}
-		if ambiguous && !explicit {
-			return appservice.IMArtifactNotSelected
-		}
-		if explicit || (!ambiguous && types.MentionsArtifactName(text, name)) {
-			return appservice.IMArtifactCurrentTurn
-		}
-		if ambiguous || imTemporaryArtifact(relative) {
-			return appservice.IMArtifactNotSelected
-		}
-		if types.HasNamedArtifact(text) && !types.IsOpenEndedMultiFileRequest(text) {
-			return appservice.IMArtifactNotSelected
-		}
-		return appservice.IMArtifactCurrentTurn
-	}
+	return t.snapshot.WithDeliveryUsage(budget.files, budget.bytes), imArtifactSelector(text, func(name string) bool {
+		key := fold(name)
+		return handledNames[key] || budget.seen[key]
+	})
 }
 
 // stageIMProjectOutputs reads selected sandbox outputs into memory before the

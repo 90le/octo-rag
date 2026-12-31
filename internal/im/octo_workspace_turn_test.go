@@ -550,6 +550,91 @@ func TestIMProjectIndependentOutputResend(t *testing.T) {
 	require.Len(t, f.transport.sent, 2)
 }
 
+func TestArtifactNonProjectFormatSelection(t *testing.T) {
+	for prompt, want := range map[string][]string{
+		"帮我生成一份公司介绍PPT发我":       {"deck.html"},
+		"帮我生成流程图发我":             {"deck.html"},
+		"请生成 PDF 文件并发送给我":       nil,
+		"生成 deck.html、表格等文件发给我": {"deck.html", "summary.csv"},
+	} {
+		t.Run(prompt, func(t *testing.T) {
+			scope := &ExecutionScope{AccountID: "a", ScopeID: "s", Revision: "r", KnowledgeBaseIDs: []string{"kb"}, AllowFileDelivery: true}
+			adapter := &artifactTestAdapter{scopeTestAdapter: &scopeTestAdapter{scope: scope}}
+			req := &qaRequest{
+				msg:     &IncomingMessage{UserID: "u", MessageID: "m", Content: prompt, ChatType: ChatTypeGroup, Extra: map[string]string{}},
+				channel: &IMChannel{TenantID: 7, Platform: "octo"}, channelID: "channel",
+				session: &types.Session{ID: "session", TenantID: 7}, agent: &types.CustomAgent{TenantID: 7}, adapter: adapter, scope: scope,
+			}
+			files := map[string][]byte{"deck.html": []byte("<html>deck</html>"), "summary.csv": []byte("a,b"), "draft.html": []byte("draft")}
+			collector := &fakeIMArtifactCollector{}
+			for _, name := range []string{"deck.html", "summary.csv", "draft.html"} {
+				file := makeTestArtifact(name, files[name])
+				if name == "draft.html" {
+					file.SourcePath = "/workspace/output/tmp/draft.html"
+				}
+				collector.artifacts = append(collector.artifacts, file)
+			}
+			s := wireTestOctoService(&Service{artifactCollector: collector, defaultFileSvc: &memoryIMArtifactFiles{files: files}})
+			ctx := s.beginIMArtifactTurn(imArtifactTestGrant(s.businessContext(t.Context(), req, scope)), req)
+			s.finishIMArtifactTurn(ctx, &types.Message{ID: "answer"}, "已生成文件。")
+			require.Equal(t, 1, collector.collects)
+			require.Equal(t, want, adapter.sent)
+		})
+	}
+}
+
+func TestOctoWorkspacePresentationSelection(t *testing.T) {
+	for prompt, want := range map[string][]string{
+		"帮我创建一份12页介绍PPT":        {"deck.ppt", "deck.pptx", "deck.pdf", "deck.html", "deck.htm"},
+		"生成 pptx 格式的演示文稿":       {"deck.pptx"},
+		"make a PDF slide deck": {"deck.pdf"},
+	} {
+		t.Run(prompt, func(t *testing.T) {
+			ctx, f, _, _, _ := workspaceDeliveryFor(t, prompt)
+			st := imTurnStateFromContext(ctx)
+			_, selectFile := f.service.imProjectArtifactSelector(ctx, st.artifactTurn, st.projectOutputStage)
+			var selected []string
+			for _, name := range []string{"deck.ppt", "deck.pptx", "deck.pdf", "deck.html", "deck.htm", "notes.txt", "data.csv", "data.json"} {
+				if selectFile(name, false) == appservice.IMArtifactCurrentTurn {
+					selected = append(selected, name)
+				}
+			}
+			require.Equal(t, want, selected)
+		})
+	}
+}
+
+func TestOctoWorkspaceLargeFileLink(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://example.org/octo/")
+	ctx, f, turn, msg, tool := unifiedDeliveryContext(t)
+	link := "https://example.org/octo/platform/chat/" + msg.SessionID
+	turn.old = make([]byte, 21<<20)
+	result, err := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md","workspace_revision":"revision-1"}`))
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Contains(t, result.Error, link)
+	turn.current = turn.old
+	result, err = tool.Execute(ctx, json.RawMessage(`{"workspace_path":"notes.md"}`))
+	require.NoError(t, err)
+	require.NotContains(t, result.Error, link)
+	require.NotContains(t, result.Error, "已保存")
+	require.Empty(t, f.transport.sent)
+
+	turn.finishReceipt.Files = []appservice.WorkspaceFile{{Path: "notes.md", Size: 21 << 20}}
+	_, answer, err := f.service.finishIMProjectTurn(ctx, turn, msg, "done")
+	require.NoError(t, err)
+	require.Contains(t, answer, link)
+	require.Contains(t, answer, "已保存")
+	require.Empty(t, f.transport.sent)
+	require.NotContains(t, workspaceLimitNotice(21<<20, ""), "https://")
+	for _, origin := range []string{"", "http://example.org", "https://example.org/?q=x", "https://user@example.org", "bad"} {
+		t.Setenv("FRONTEND_BASE_URL", origin)
+		notice := workspaceLimitNotice(21<<20, msg.SessionID)
+		require.NotContains(t, notice, "://")
+		require.Contains(t, notice, "登录网页版")
+	}
+}
+
 func TestIMProjectAutomaticQuestionDoesNotAddNotice(t *testing.T) {
 	log := &projectOrderLog{}
 	session := &fakeProjectTurnSession{log: log, noChange: true}

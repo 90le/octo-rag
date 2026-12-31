@@ -91,9 +91,9 @@
 
 原生 v2 IM 会话获得项目授权后，首次进入项目轮次自动绑定项目，工作文件直接保存在 `/workspace/` 下，可跨轮使用。默认本地存储和本租户已启用的命名 `local` 后端均须有可访问的存储根目录。即使共用目录，项目恢复、提交、旧版重发和暂存清理也按后端隔离。对象存储、已停用或跨租户的后端，以及根目录尚未初始化或不可访问的本地存储，均不授予自动项目能力，普通问答照常进行。已有项目无法核实存储时拒绝打开。只有带原生创建标记的新映射才会自动建项目。历史映射保留已核验的项目绑定。明确要求只在沙箱操作、不保存或不要持久化时，本轮不恢复、不提交项目。
 
-文件按需恢复。仅用 `read_file`、`list_sandbox_files`、`write_sandbox_file` 和 `edit_sandbox_file` 操作项目文件不启动 Docker。首次需要容器执行 Shell 或 Skill 时，才把基版与本轮暂存文件恢复到容器。普通项目直接使用 `/workspace/notes.md` 等路径。后端在一个发布周期内静默兼容历史会话和技能使用的 `/workspace/project/` 前缀。已有保留前缀文件的旧项目仍使用独立的 `/workspace/project/`，Shell 和 Skill 也须把工作文件放在那里。只有内容发生变化才提交新修订。
+文件按需恢复。仅用 `read_file`、`list_sandbox_files`、`write_sandbox_file` 和 `edit_sandbox_file` 操作项目文件不启动 Docker。首次需要容器执行 Shell 或 Skill 时，才把基版与本轮暂存文件恢复到容器。普通项目直接使用 `/workspace/notes.md` 等路径。后端在一个发布周期内静默兼容历史会话和技能使用的 `/workspace/project/` 前缀。已有保留前缀文件的旧项目仍使用独立的 `/workspace/project/`，Shell 和 Skill 也须把工作文件放在那里。只有内容发生变化才提交新修订。`/workspace` 和 `/tmp` 的 tmpfs 分别为 512 MiB 和 256 MiB。`/workspace/tmp/` 与 `/tmp/` 只存临时文件，不计入项目快照。
 
-用户明确要求发送时，主智能体可调用 `deliver_artifact(workspace_path="/workspace/notes.md")`。发送历史文件须先用 `list_sandbox_files(path="/workspace/notes.md", include_versions=true)` 查询并指定准确的 `workspace_revision`。仅保存、查看或在会话中总结不会授权外发。旧技能仍可把成品写到 `/workspace/output/`，已选成品按文件名归档。工作区每个文件最多 32 MiB、合计 128 MiB，模型直读最多 8 MiB。IM 附件单个最多 20 MiB、每轮共用 40 MiB。超过 20 MiB 的可归档文件不占用附件额度。提交或基版核验通过后，系统才登记附件并按原会话投递，逐件记录回执。
+用户明确要求发送时，主智能体可调用 `deliver_artifact(workspace_path="/workspace/notes.md")`。发送历史文件须先用 `list_sandbox_files(path="/workspace/notes.md", include_versions=true)` 查询并指定准确的 `workspace_revision`。仅保存、查看或在会话中总结不会授权外发。旧技能仍可把成品写到 `/workspace/output/`，已选成品按文件名归档。通用 PPT 请求支持离线 `.html` 或 `.htm` 演示稿，显式投递与项目自动收集均尊重指定的 PPTX 或 PDF 格式。工作区遵循持久化策略，单文件最多 100 MiB、活动项目合计最多 384 MiB，模型直读最多 8 MiB。IM 附件单个最多 20 MiB、每轮共用 40 MiB。超过 20 MiB 的可归档文件不占用附件额度，确认保存后可登录网页版会话工作区下载。提交或基版核验通过后，系统才登记附件并按原会话投递，逐件记录回执。
 
 Shell 权限和 Skill 暂存标记均不授予项目能力。禁止发附件、私密原件回复、保存不发时均不自动外发报告或成品。协作目标禁止文件时不登记或发送，计划修订后不投递共享沙箱文件。首轮仅保存成品且无项目基版时，可回复「重发文件」或用口语取回。列出及发送前均复核身份、原轮次记录和来源权限。
 

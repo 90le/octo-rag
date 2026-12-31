@@ -39,7 +39,7 @@ export default {
       configList: 'Sandboxes',
       runtimeScope: 'Web and Octo IM runtimes',
       webRuntime: 'Web sessions use the configured Docker image, network mode (bridge / none), custom environment variables and resource limits.',
-      imRuntime: 'Octo IM always uses the immutable, server-audited image (OCTO_IM_SANDBOX_CLEAN_IMAGE_ID), network=none and a read-only root filesystem. No environment variables from the workspace are injected. Hard limits are 2 CPUs / 3 GiB / 384 PIDs / 120s. Lower limits still apply.',
+      imRuntime: 'Octo IM always uses the immutable, server-audited image (OCTO_IM_SANDBOX_CLEAN_IMAGE_ID), network=none and a read-only root filesystem. No environment variables from the workspace are injected. Hard limits are 2 CPUs / 3 GiB / 384 PIDs / up to 600s per command (120s default). Lower limits still apply.',
       persistence: {
         description: 'Set file retention, storage quotas and recovery permissions for Web and Octo IM.',
         namedDescription: 'Apply stricter workspace limits to this sandbox.',
@@ -57,7 +57,7 @@ export default {
         deniedBy: 'Blocked by {source}',
         noChanges: 'Change at least one setting to preview.',
         missingReason: 'Enter a reason for the change.',
-        hardCaps: 'Octo IM runtime limits apply even if the policy allows more. Active workspace ≤ {activeBytes}, working file ≤ {fileBytes}, model read_file ≤ {readBytes}, IM attachment ≤ {attachmentBytes}.',
+        hardCaps: 'Octo IM follows the saved workspace persistence policy. Container storage limits each active project to {activeBytes} and each file to {fileBytes}. Direct IM attachments are limited to {attachmentBytes} each. Download larger saved files from the session workspace on the web.',
         title: 'Workspace persistence policy',
         named: 'Workspace and persistence',
         notice: 'Persistence keeps session files and version history across turns. Leave a field blank to inherit its default. Set a quota to 0 to disable it. Users, groups, threads and workspaces always remain isolated.',

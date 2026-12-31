@@ -3,9 +3,11 @@ package im
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -463,10 +465,13 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 		return denied, ErrScopeDenied
 	}
 	if len(data) > sandbox.IMMaxAttachmentBytes {
-		notice := fmt.Sprintf("文件当前为 %.1f MiB，超过 IM 渠道单附件 20 MiB 上限，未暂存投递请求。请拆分或压缩至 20 MiB 以内后再发送。", float64(len(data))/(1<<20))
-		if revision == "" {
-			notice += "本轮提交成功后，可在会话工作区继续编辑。"
+		// Only a verified historical revision or an exact match with the
+		// pinned base is already durable. New content must wait for Finish.
+		base, ok := t.workspace.(interface{ HasBaseFile(string, string) bool })
+		if revision != "" || ok && base.HasBaseFile(rel, fmt.Sprintf("%x", sha256.Sum256(data))) {
+			return OctoSessionArtifactResult{Message: workspaceLimitNotice(int64(len(data)), g.SessionID)}, nil
 		}
+		notice := fmt.Sprintf("文件当前为 %.1f MiB，超过 IM 渠道单附件 20 MiB 上限，未暂存投递请求。本轮提交成功后可从会话工作区下载，或拆分、压缩后再发送。", float64(len(data))/(1<<20))
 		return OctoSessionArtifactResult{Message: notice}, nil
 	}
 	name := path.Base(rel)
@@ -479,6 +484,10 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 	return OctoSessionArtifactResult{Accepted: true, Message: fmt.Sprintf("已暂存 %s 的投递请求，工作区提交并复核后才会发送，请等待回执。", name)}, nil
 }
 
-func workspaceLimitNotice(size int64) string {
-	return fmt.Sprintf("文件已保存在会话工作区（%.1f MiB），超过 IM 渠道单附件 20 MiB 上限，未发送。请拆分或压缩至 20 MiB 以内后再发送。", float64(size)/(1<<20))
+func workspaceLimitNotice(size int64, sessionID string) string {
+	notice := fmt.Sprintf("文件已保存在会话工作区（%.1f MiB），超过 IM 渠道单附件 20 MiB 上限，未发送。请登录网页版，在会话工作区下载，或拆分、压缩后再发送。", float64(size)/(1<<20))
+	if origin := pickupOrigin(); origin != "" && sessionID != "" {
+		notice += "\n" + origin + "/platform/chat/" + url.PathEscape(sessionID)
+	}
+	return notice
 }

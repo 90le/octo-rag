@@ -1204,7 +1204,7 @@ func (c *DockerRemoteClient) ReadFileBounded(
 	ctx context.Context, handle RemoteSandboxHandle, filePath string, limit int64,
 ) ([]byte, error) {
 	clean, err := dockerCleanPath("ReadFileBounded", filePath)
-	if err != nil || limit <= 0 || limit > 50<<20 {
+	if err != nil || limit <= 0 || limit > IMMaxDockerOutputBytes {
 		return nil, errors.New("invalid bounded sandbox file read")
 	}
 	const script = `import os,stat,sys

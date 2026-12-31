@@ -9,6 +9,8 @@ import { DOMParser, type Node, type Element } from '@xmldom/xmldom'
 import { Alert, Checkbox, Input, Select, Option, Tag } from 'tdesign-vue-next'
 import { fixture } from '../../test-utils/vueFixture'
 import zhCN from '../../i18n/locales/zh-CN/settings.ts'
+import zhTW from '../../i18n/locales/zh-TW/settings.ts'
+import enUS from '../../i18n/locales/en-US/settings.ts'
 import * as policy from './workspacePolicy.ts'
 import {
   changes, policyURL, toDraft, samePolicyScope, policyFailure,
@@ -162,7 +164,16 @@ test('display prefers exact binary multiples before rounding non-multiples', () 
     [GiB + GiB / 2 + 1, '1.5 GiB'],
   ] as const) assert.equal(formatBytesHuman(bytes), label)
   assert.deepEqual(Object.values(IM_WORKSPACE_HARD_CAPS).map(formatBytesHuman),
-    ['128 MiB', '32 MiB', '8 MiB', '20 MiB'])
+    ['384 MiB', '100 MiB', '20 MiB'])
+})
+
+test('IM persistence and command limits agree across locales', () => {
+  for (const { settings } of [zhCN, zhTW, enUS]) {
+    const { imRuntime, persistence } = settings.sandbox
+    assert.match(imRuntime, /600.*120/)
+    assert.doesNotMatch(persistence.hardCaps, /read_file|readBytes/)
+    assert.deepEqual(persistence.hardCaps.match(/\{\w+\}/g), ['{activeBytes}', '{fileBytes}', '{attachmentBytes}'])
+  }
 })
 
 test('editing uses default units for unset and zero quotas and exact units for saved values', () => {

@@ -1420,7 +1420,7 @@ func TestWebWorkspaceCapacityScanOrder(t *testing.T) {
 	grow := WorkspaceFile{Path: "b", Size: maxFile}
 	for _, order := range [][]WorkspaceFile{{grow, shrink}, {shrink, grow}} {
 		tree := &WorkspaceManifest{}
-		tree.Files = []WorkspaceFile{{Path: "a", Size: maxFile}, {Path: "b", Size: maxFile - 100}, {Path: "c", Size: maxFile}, {Path: "d", Size: maxFile}, {Path: "other", Size: 100}}
+		tree.Files = []WorkspaceFile{{Path: "a", Size: maxFile}, {Path: "b", Size: maxFile - 100}, {Path: "c", Size: maxFile}, {Path: "d", Size: sandbox.IMMaxProjectBytes - 3*maxFile}, {Path: "other", Size: 100}}
 		require.NoError(t, validateProjectCapacity(tree.Files))
 		for _, edit := range order {
 			require.NoError(t, stageWebFile(tree, edit))
@@ -1430,6 +1430,24 @@ func TestWebWorkspaceCapacityScanOrder(t *testing.T) {
 		require.NoError(t, stageWebFile(tree, WorkspaceFile{Path: "extra", Size: 1}))
 		require.ErrorIs(t, validateProjectCapacity(tree.Files), sandbox.ErrIMProjectCapacity)
 	}
+}
+
+func TestWebWorkspaceIgnoresTmpScratchDir(t *testing.T) {
+	w := &webWorkspaceTools{layout: sandbox.RemoteWorkspaceLayout()}
+	require.False(t, w.isLegacyPopulated("tmp/qa.log"))
+	require.True(t, w.isLegacyPopulated("docs/tmp/note.md"))
+	rel, persistent, err := w.webPath("/workspace/tmp/qa.log")
+	require.NoError(t, err)
+	require.False(t, persistent)
+	require.Empty(t, rel)
+	rel, persistent, err = w.webPath("/workspace/tmp")
+	require.NoError(t, err)
+	require.False(t, persistent)
+	require.Empty(t, rel)
+	rel, persistent, err = w.webPath("/workspace/report.md")
+	require.NoError(t, err)
+	require.True(t, persistent)
+	require.Equal(t, "report.md", rel)
 }
 
 type pinnedWebShell struct {

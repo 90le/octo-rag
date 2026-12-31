@@ -289,6 +289,12 @@ func (m *SessionBoundManager) inspectIMContainer(ctx context.Context, key Sessio
 }
 
 func (m *SessionBoundManager) verifyIMContainer(ctx context.Context, session, key SessionSandboxKey, item *imContainer, policy string) error {
+	return m.verifyIMContainerWithLegacyTmpfs(ctx, session, key, item, policy, false)
+}
+
+func (m *SessionBoundManager) verifyIMContainerWithLegacyTmpfs(
+	ctx context.Context, session, key SessionSandboxKey, item *imContainer, policy string, allowLegacyTmpfs bool,
+) error {
 	if item.policy == "" || item.policy != policy || item.binding.TemplateID != m.config.DockerImage {
 		return types.ErrIMSandboxDenied
 	}
@@ -296,7 +302,7 @@ func (m *SessionBoundManager) verifyIMContainer(ctx context.Context, session, ke
 	if err != nil {
 		return fmt.Errorf("octo sandbox: inspect clean image: %w", err)
 	}
-	if err = verifyIMDockerContainer(item.actual, img.InspectResponse, item.binding, key, m.config.DockerImage, policy); err != nil {
+	if err = verifyIMDockerContainerWithLegacyTmpfs(item.actual, img.InspectResponse, item.binding, key, m.config.DockerImage, policy, allowLegacyTmpfs); err != nil {
 		return err
 	}
 	if m.imDiskVerifier != nil {

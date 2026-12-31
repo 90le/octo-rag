@@ -523,6 +523,7 @@ func TestTextFileDeliveryUsesConversationSelection(t *testing.T) {
 	for _, chat := range []string{"dm", "group"} {
 		for _, tc := range []struct{ prompt, name string }{
 			{"随便写", "summary.md"},
+			{"生成 report.md、表格等文件发给我", "summary.txt"},
 			{"把上述内容创建为 md 文件", "summary.md"},
 			{"把 app.go 的说明创建为 md 文件", "app-guide.md"},
 			{"把app.go中的示例写成 md 文件", "examples.md"},
@@ -701,6 +702,65 @@ func TestGroupNaturalTextFileRequest(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, update.Success, update.Error)
 	require.Equal(t, []string{"report.txt", "other.txt", "report.txt"}, sent)
+}
+
+func TestMatchesRequestedArtifactTypeDeliverables(t *testing.T) {
+	for _, tc := range []struct {
+		prompt     string
+		extensions []string
+	}{
+		{"帮我写一份带图表和表格的数据分析报告发给我", []string{"docx", "pdf", "md", "html", "htm", "pptx", "png"}},
+		{"生成一份含表格的汇报材料", []string{"docx", "pdf", "md", "html", "htm", "pptx"}},
+		{"帮我画一个系统架构流程图发我", []string{"svg", "png", "html", "htm", "drawio", "pdf", "md", "mmd"}},
+		{"画个思维导图", []string{"jpeg", "jpg", "webp", "gif", "html", "mmd"}},
+		{"帮我写一个前端项目代码打包发给我", []string{"zip", "ts", "tsx", "vue", "py"}},
+		{"写一个脚本代码发我", []string{"zip", "ts", "tsx", "vue", "py", "jsx", "rs", "rb", "php", "toml", "md", "txt", "tar", "gz", "tgz"}},
+	} {
+		for _, ext := range tc.extensions {
+			require.True(t, MatchesRequestedArtifactType(tc.prompt, "result."+ext), "%s: %s", tc.prompt, ext)
+		}
+	}
+	for _, prompt := range []string{"PNG 流程图", "jpg 图表", "图片", "Excel 图表报告", "xlsx 表格报告", "电子表格汇报", "数据表分析报告", "CSV 表格报告", "PDF 图表报告"} {
+		require.False(t, MatchesRequestedArtifactType(prompt, "result.html"), prompt)
+	}
+	for _, prompt := range []string{
+		"把架构、安全、案例等内容生成 pptx 演示文稿发给我",
+		"根据 Q1、Q2 等数据生成 PDF 发给我",
+		"把风险等级表导出成 Excel 发我",
+		"等一下把 report.pdf 发我",
+		"fetch report.pdf and send it",
+		"把产品说明、参数等内容写成 report.md 发我",
+	} {
+		require.False(t, types.IsOpenEndedMultiFileRequest(prompt), prompt)
+	}
+	for _, prompt := range []string{
+		"包括不限于等15种文件类型",
+		"帮我生成报告、表格等文件发给我",
+		"generate report, charts, etc.",
+	} {
+		require.True(t, types.IsOpenEndedMultiFileRequest(prompt), prompt)
+	}
+}
+
+func TestMatchesRequestedArtifactTypePresentation(t *testing.T) {
+	for _, prompt := range []string{
+		"帮我创建一份详细的公司介绍PPT，12页。", "做一份演示文稿", "make a 12-slide deck", "make a presentation",
+	} {
+		for _, name := range []string{"company-intro.html", "deck.htm", "intro.ppt", "intro.pptx", "intro.pdf"} {
+			require.True(t, MatchesRequestedArtifactType(prompt, name), "%s: %s", prompt, name)
+		}
+		for _, name := range []string{"notes.txt", "data.csv", "data.json"} {
+			require.False(t, MatchesRequestedArtifactType(prompt, name), "%s: %s", prompt, name)
+		}
+	}
+	for prompt, want := range map[string]string{
+		"请生成 pptx 文件": ".pptx", "生成 .pptx": ".pptx", "请生成 pptx 格式的演示文稿": ".pptx",
+		"生成 PDF 文件": ".pdf", "make a PDF slide deck": ".pdf",
+	} {
+		for _, ext := range []string{".ppt", ".pptx", ".pdf", ".html", ".htm", ".csv"} {
+			require.Equal(t, ext == want, MatchesRequestedArtifactType(prompt, "intro"+ext), "%s: %s", prompt, ext)
+		}
+	}
 }
 
 func TestMatchesRequestedArtifactTypeSupportsHTMLAndMultiFormat(t *testing.T) {

@@ -293,6 +293,9 @@ func checkWorkspaceSend(p shared.Principal, file string, legacy bool) error {
 	if saveOnly {
 		return shared.ArgumentError("The user requested saving files without sending.")
 	}
+	if types.IsOpenEndedMultiFileRequest(p.MessageText) {
+		return nil
+	}
 	rel, alias := strings.CutPrefix(file, "/workspace/project/")
 	if !alias {
 		rel = strings.TrimPrefix(file, "/workspace/")

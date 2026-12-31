@@ -616,7 +616,7 @@ export default {
       configList: '沙箱清單',
       runtimeScope: 'Web 與 Octo IM 的執行環境',
       webRuntime: 'Web 會話使用此處設定的 Docker 映像、網路模式（bridge / none）、自訂環境變數與資源上限。',
-      imRuntime: 'Octo IM 一律使用伺服器審核的不可變映像（OCTO_IM_SANDBOX_CLEAN_IMAGE_ID），強制 network=none、根檔案系統唯讀，不注入工作空間的自訂環境變數。硬性上限為 2 CPU / 3 GiB / 384 PIDs / 120 秒，較低的限制仍有效。',
+      imRuntime: 'Octo IM 一律使用伺服器審核的不可變映像（OCTO_IM_SANDBOX_CLEAN_IMAGE_ID），強制 network=none、根檔案系統唯讀，不注入工作空間的自訂環境變數。硬性上限為 2 CPU / 3 GiB / 384 PIDs，單次最長 600 秒（預設 120 秒），較低的限制仍有效。',
       persistence: {
         description: '設定 Web 與 Octo IM 的檔案保留、容量及還原權限。',
         namedDescription: '為此沙箱收緊工作空間的持久化策略。',
@@ -634,7 +634,7 @@ export default {
         deniedBy: '關閉原因：{source}',
         noChanges: '請先修改至少一項設定。',
         missingReason: '請填寫修改理由。',
-        hardCaps: 'Octo IM 執行時的硬性上限：使用中的工作區 ≤ {activeBytes}，工作檔案 ≤ {fileBytes}，模型 read_file ≤ {readBytes}，IM 附件 ≤ {attachmentBytes}。',
+        hardCaps: 'Octo IM 遵循已儲存的工作區持久化原則。受容器暫存空間限制，使用中的專案最多 {activeBytes}，單一檔案最多 {fileBytes}。IM 直接傳送的附件每個最多 {attachmentBytes}，較大的檔案儲存後可在網頁版對話工作區下載。',
         title: '工作區持久化策略',
         named: '工作區與持久化',
         notice: '工作區持久化可跨輪保留會話檔案與版本記錄。留空沿用預設值，0 停用對應額度。使用者、群組、子區與工作空間一律隔離。',
