@@ -34,13 +34,27 @@ type IMSandboxGrant struct {
 	Revalidate        func(context.Context) error
 }
 
-// IMSandboxAgentDigest identifies the Agent configuration a clean workspace
-// may be reused with. Model selection and reasoning affect inference, not the
-// workspace's access. Keep every other field in the digest by default.
+// IMSandboxAgentDigest identifies the security-relevant Agent configuration a
+// clean workspace may be reused with. Inference, prompt and presentation
+// settings take effect on the next turn without invalidating an active sandbox.
+// Keep every capability, sandbox, skill, collaboration and scope field in the digest.
 func IMSandboxAgentDigest(cfg CustomAgentConfig) (string, error) {
 	cfg.ModelID = ""
+	cfg.DeepTaskModelID = ""
+	cfg.RerankModelID = ""
+	cfg.Temperature = 0
+	cfg.MaxCompletionTokens = 0
 	cfg.ReasoningEffort = ""
 	cfg.Thinking = nil
+	cfg.CitationEnabled = nil
+	cfg.MaxIterations = 0
+	cfg.LLMCallTimeout = 0
+	cfg.SystemPrompt = ""
+	cfg.SystemPromptID = ""
+	cfg.ContextTemplate = ""
+	cfg.ContextTemplateID = ""
+	cfg.AgentType = ""
+	cfg.DepartmentTag = nil
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return "", err

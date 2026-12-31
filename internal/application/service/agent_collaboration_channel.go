@@ -643,6 +643,9 @@ func carryWorkerSandbox(dst, src context.Context) context.Context {
 	if digest, ok := imSkillFingerprintFromContext(src); ok {
 		dst = withIMSkillFingerprint(dst, digest)
 	}
+	if admitted, ok := imAdmittedSkillsFromContext(src); ok {
+		dst = withIMAdmittedSkills(dst, admitted)
+	}
 	if verify, ok := imSkillRevalidatorFromContext(src); ok {
 		dst = withIMSkillRevalidator(dst, verify)
 	}

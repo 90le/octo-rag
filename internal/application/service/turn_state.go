@@ -32,6 +32,8 @@ type serviceTurnState struct {
 	imSandboxFreshTurn         bool
 	imSkillFingerprint         [32]byte
 	hasIMSkillFingerprint      bool
+	imAdmittedSkills           []imSkillIdentity
+	hasIMAdmittedSkills        bool
 	imSkillRevalidator         imSkillRevalidator
 	managedTurn                *managedTurn
 	skillTurnGuard             skillTurnGuard
@@ -69,6 +71,9 @@ func (s *serviceTurnState) clone() *serviceTurnState {
 		copied.imProjectSourceEvidence.Originals = slices.Clone(s.imProjectSourceEvidence.Originals)
 		copied.imProjectSourceEvidence.References = slices.Clone(s.imProjectSourceEvidence.References)
 		copied.imProjectSourceEvidence.ResumeSources = slices.Clone(s.imProjectSourceEvidence.ResumeSources)
+	}
+	if s.hasIMAdmittedSkills {
+		copied.imAdmittedSkills = slices.Clone(s.imAdmittedSkills)
 	}
 	if s.hasChildSearchScope {
 		copied.childSearchScope.owners = maps.Clone(s.childSearchScope.owners)
@@ -176,6 +181,20 @@ func imSkillFingerprintFromContext(ctx context.Context) ([32]byte, bool) {
 		return s.imSkillFingerprint, true
 	}
 	return [32]byte{}, false
+}
+
+func withIMAdmittedSkills(ctx context.Context, skills []imSkillIdentity) context.Context {
+	return withServiceTurnState(ctx, func(s *serviceTurnState) {
+		s.imAdmittedSkills = slices.Clone(skills)
+		s.hasIMAdmittedSkills = true
+	})
+}
+
+func imAdmittedSkillsFromContext(ctx context.Context) ([]imSkillIdentity, bool) {
+	if s := serviceTurnStateFromContext(ctx); s != nil && s.hasIMAdmittedSkills {
+		return slices.Clone(s.imAdmittedSkills), true
+	}
+	return nil, false
 }
 
 func imSkillRevalidatorFromContext(ctx context.Context) (imSkillRevalidator, bool) {

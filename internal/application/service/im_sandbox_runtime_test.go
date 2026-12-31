@@ -780,3 +780,152 @@ func TestIMRevocationDuringExecutionCancelsAndSuppressesOutput(t *testing.T) {
 	require.Nil(t, data, "file data read across revocation must not be returned")
 	require.Equal(t, int32(1), reader.stops.Load(), "revocation at the return boundary also stops the bound container")
 }
+
+func TestIMSkillRevalidationMonotonicNextTurnEffect(t *testing.T) {
+	retentionBefore := 7
+	retentionAfter := 14
+	cfg := &types.TenantSandboxConfig{
+		SandboxType:                   "docker",
+		DefaultTimeoutSec:             300,
+		TerminalIdleDisconnectSec:     900,
+		SkillRollout:                  "next_turn",
+		AllocationMode:                "session",
+		UserSandboxEmptyRetentionDays: &retentionBefore,
+		Docker: &types.DockerSandboxConfig{
+			Image:          "office:latest",
+			Host:           "unix:///var/run/docker.sock",
+			NetworkMode:    "none",
+			IdleTTLSeconds: 600,
+		},
+	}
+	cfg.SkillImage = &types.SkillImageConfig{
+		SnapshotID:       "snap-1",
+		OwnerFingerprint: sandbox.SkillOwnerFingerprint(cfg),
+	}
+	rows := []*types.TenantSkillEntity{
+		{
+			ID:                  "sk-ppt",
+			TenantID:            7,
+			SandboxConfigID:     "cfg",
+			CatalogID:           "cat-ppt",
+			Name:                "deck-ppt",
+			Version:             "1.10.0",
+			Enabled:             true,
+			Status:              types.SkillStatusReady,
+			BundleSHA256:        strings.Repeat("a", 64),
+			InstalledSnapshotID: "snap-1",
+			Instructions:        "original instructions v1",
+		},
+	}
+	repo := &imSkillRepoFixture{rows: rows}
+	svc := &sessionService{
+		tenantSkillRepo: repo,
+		sandboxConfigRepo: &imConfigRepoFixture{
+			cfg: &types.TenantSandboxConfigEntity{ID: "cfg", TenantID: 7, Config: cfg},
+		},
+	}
+	grant := types.IMSandboxGrant{
+		SessionID:           "s-1",
+		TenantID:            7,
+		ConfigID:            "cfg",
+		AgentID:             "agent-1",
+		AllowSkills:         true,
+		SkillsSelectionMode: "all",
+		Revalidate:          func(context.Context) error { return nil },
+	}
+	runtimeConfig := &types.AgentConfig{SkillsEnabled: true}
+	liveCtx, err := svc.withIMSkillsCheck(types.WithIMSandboxGrant(context.Background(), grant), runtimeConfig)
+	require.NoError(t, err)
+	require.True(t, runtimeConfig.SkillsEnabled)
+	require.Len(t, runtimeConfig.TenantSkills, 1)
+	require.Equal(t, "deck-ppt", runtimeConfig.TenantSkills[0].Name)
+	checker, ok := imSkillRevalidatorFromContext(liveCtx)
+	require.True(t, ok)
+
+	// 1. Operational sandbox knobs do not change the security fingerprint.
+	fpBefore, err := (validatedIMPin{grant: grant, config: cfg}).fingerprint()
+	require.NoError(t, err)
+	tuned := *cfg
+	tuned.DefaultTimeoutSec = 600
+	tuned.TerminalIdleDisconnectSec = 1800
+	tuned.SkillRollout = "new_session"
+	tuned.AllocationMode = ""
+	tuned.UserSandboxEmptyRetentionDays = &retentionAfter
+	tunedDocker := *cfg.Docker
+	tunedDocker.IdleTTLSeconds = 1200
+	tuned.Docker = &tunedDocker
+	fpAfter, err := (validatedIMPin{grant: grant, config: &tuned}).fingerprint()
+	require.NoError(t, err)
+	require.Equal(t, fpBefore, fpAfter)
+
+	// Security-relevant sandbox changes still alter the fingerprint.
+	unsafe := tuned
+	unsafeDocker := *tuned.Docker
+	unsafeDocker.NetworkMode = "bridge"
+	unsafe.Docker = &unsafeDocker
+	fpUnsafe, err := (validatedIMPin{grant: grant, config: &unsafe}).fingerprint()
+	require.NoError(t, err)
+	require.NotEqual(t, fpBefore, fpUnsafe)
+
+	// 2. Editing an admitted Skill's instructions must NOT abort an in-flight turn.
+	repo.rows[0].Instructions = "updated instructions v2 — batch edit rules"
+	require.NoError(t, checker(liveCtx, validatedIMPin{grant: grant, config: &tuned}))
+
+	// 3. Enabling another unrelated Skill (widening) must NOT abort an in-flight turn,
+	// and re-entering withIMSkillsCheck must NOT leak the newly added Skill into cfg.
+	repo.rows = append(repo.rows, &types.TenantSkillEntity{
+		ID:                  "sk-excel",
+		TenantID:            7,
+		SandboxConfigID:     "cfg",
+		CatalogID:           "cat-excel",
+		Name:                "excel-pro",
+		Version:             "1.0.0",
+		Enabled:             true,
+		Status:              types.SkillStatusReady,
+		BundleSHA256:        strings.Repeat("b", 64),
+		InstalledSnapshotID: "snap-1",
+		Instructions:        "excel instructions",
+	})
+	require.NoError(t, checker(liveCtx, validatedIMPin{grant: grant, config: &tuned}))
+	secondCfg := &types.AgentConfig{SkillsEnabled: true}
+	_, err = svc.withIMSkillsCheck(liveCtx, secondCfg)
+	require.NoError(t, err)
+	require.True(t, secondCfg.SkillsEnabled)
+	require.Len(t, secondCfg.TenantSkills, 1)
+	require.Equal(t, "deck-ppt", secondCfg.TenantSkills[0].Name)
+
+	// Empty admitted set must also stay frozen when a Skill is later enabled mid-turn.
+	emptyRepo := &imSkillRepoFixture{}
+	emptySvc := &sessionService{
+		tenantSkillRepo:   emptyRepo,
+		sandboxConfigRepo: svc.sandboxConfigRepo,
+	}
+	emptyCfgFirst := &types.AgentConfig{SkillsEnabled: true}
+	emptyCtx, err := emptySvc.withIMSkillsCheck(types.WithIMSandboxGrant(context.Background(), grant), emptyCfgFirst)
+	require.NoError(t, err)
+	require.False(t, emptyCfgFirst.SkillsEnabled)
+	require.Empty(t, emptyCfgFirst.TenantSkills)
+	emptyRepo.rows = append(emptyRepo.rows, repo.rows[1])
+	emptyCfgSecond := &types.AgentConfig{SkillsEnabled: true}
+	_, err = emptySvc.withIMSkillsCheck(emptyCtx, emptyCfgSecond)
+	require.NoError(t, err)
+	require.False(t, emptyCfgSecond.SkillsEnabled)
+	require.Empty(t, emptyCfgSecond.TenantSkills)
+
+	// 4. Security revocations on an admitted Skill MUST immediately fail closed with ErrIMSandboxDenied.
+	repo.rows[0].Enabled = false
+	err = checker(liveCtx, validatedIMPin{grant: grant, config: &tuned})
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	repo.rows[0].Enabled = true
+
+	repo.rows[0].BundleSHA256 = strings.Repeat("f", 64)
+	err = checker(liveCtx, validatedIMPin{grant: grant, config: &tuned})
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	repo.rows[0].BundleSHA256 = strings.Repeat("a", 64)
+
+	repo.rows[0].InstalledSnapshotID = "snap-2"
+	err = checker(liveCtx, validatedIMPin{grant: grant, config: &tuned})
+	require.ErrorIs(t, err, types.ErrIMSandboxDenied)
+	repo.rows[0].InstalledSnapshotID = "snap-1"
+	require.NoError(t, checker(liveCtx, validatedIMPin{grant: grant, config: &tuned}))
+}

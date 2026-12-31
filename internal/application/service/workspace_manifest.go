@@ -24,10 +24,19 @@ var (
 	ErrWorkspaceConflict = errors.New("workspace revision conflict")
 	// ErrWorkspaceUnavailable deliberately hides existence, authorization and storage details.
 	ErrWorkspaceUnavailable = errors.New("workspace revision unavailable")
+	// ErrWorkspaceSourceProvenance marks a workspace revision or commit rejection
+	// caused by revoked or invalid knowledge source evidence rather than a
+	// sandbox runtime outage. Always joined with ErrWorkspaceUnavailable for
+	// backwards compatibility with callers checking ErrWorkspaceUnavailable.
+	ErrWorkspaceSourceProvenance = errors.New("workspace source provenance rejected")
 	// ErrWorkspaceManifest denotes invalid or incomplete server-prepared content.
 	ErrWorkspaceManifest = errors.New("invalid workspace manifest")
 	workspaceHash        = regexp.MustCompile("^[a-f0-9]{64}$")
 )
+
+func errWorkspaceProvenance() error {
+	return errors.Join(ErrWorkspaceUnavailable, ErrWorkspaceSourceProvenance)
+}
 
 // WorkspaceScope must come from the trusted session mapping. Generation changes
 // on rebinding, account changes, forks or session recreation, never a filename.

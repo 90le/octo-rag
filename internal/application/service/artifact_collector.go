@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"path"
 	"path/filepath"
@@ -540,9 +541,12 @@ func (c *ArtifactCollector) ValidateIM(ctx context.Context, snapshot *IMArtifact
 		return errors.New("im artifact snapshot unavailable")
 	}
 	grant, err := ValidateIMSandboxPin(ctx, c.pinner, snapshot.sessionID, allowCreate)
-	if err != nil || grant.ConfigID != snapshot.configID || grant.TenantID != snapshot.configTenantID ||
+	if err != nil {
+		return fmt.Errorf("im artifact grant changed: %w", err)
+	}
+	if grant.ConfigID != snapshot.configID || grant.TenantID != snapshot.configTenantID ||
 		grant.TenantID != snapshot.sessionTenantID {
-		return errors.New("im artifact grant changed")
+		return fmt.Errorf("im artifact grant changed: %w", types.ErrIMSandboxDenied)
 	}
 	return nil
 }
@@ -848,7 +852,7 @@ func (c *ArtifactCollector) collect(
 		logger.Warnf(ctx, "[ArtifactCollector] list sandbox files failed: session=%s dir=%s err=%v",
 			sessionID, outputDir, err)
 		if filter != nil {
-			return nil, errors.New("im artifact listing failed")
+			return nil, fmt.Errorf("im artifact listing failed: %w", err)
 		}
 		return nil, nil
 	}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
@@ -153,11 +154,18 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 	if !ok {
 		return imProjectProvenance{}, nil
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+	}
 	if t == nil || t.manager == nil || t.manager.db == nil {
 		return imProjectProvenance{}, ErrWorkspaceUnavailable
 	}
 	if evidence.ResumeSourcesErr != nil {
-		return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, evidence.ResumeSourcesErr)
+		if errors.Is(evidence.ResumeSourcesErr, context.Canceled) || errors.Is(evidence.ResumeSourcesErr, context.DeadlineExceeded) {
+			return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, evidence.ResumeSourcesErr)
+		}
+		logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=resume_proof_err")
+		return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, ErrWorkspaceSourceProvenance, evidence.ResumeSourcesErr)
 	}
 	if len(evidence.Originals) > 0 || len(evidence.References) > 0 || strings.TrimSpace(evidence.QualityJSON) != "" {
 		openOriginals, _ := types.IMOriginalsFromContext(ctx)
@@ -165,7 +173,15 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 			ctx, t.manager.db, t.scope.TenantID, openOriginals,
 			evidence.References, evidence.QualityJSON,
 		); err != nil {
-			return imProjectProvenance{}, ErrWorkspaceUnavailable
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				if ctx.Err() != nil {
+					return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+				}
+				return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, err)
+			}
+			logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=verify_evidence refs=%d originals=%d has_quality=%t",
+				len(evidence.References), len(evidence.Originals), strings.TrimSpace(evidence.QualityJSON) != "")
+			return imProjectProvenance{}, errWorkspaceProvenance()
 		}
 	}
 	if len(evidence.ResumeSources) > 0 {
@@ -173,24 +189,37 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 		// server validator rebuilds the current managed-document view or
 		// re-reads the current resource bytes/ProofDigest, so a proof that
 		// became stale between preflight and seal is rejected before Save.
-		if evidence.ValidateResumeSources == nil ||
-			evidence.ValidateResumeSources(ctx, evidence.ResumeSources) != nil {
-			return imProjectProvenance{}, ErrWorkspaceUnavailable
+		if evidence.ValidateResumeSources == nil {
+			logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=validate_resume_sources count=%d", len(evidence.ResumeSources))
+			return imProjectProvenance{}, errWorkspaceProvenance()
+		}
+		if validateErr := evidence.ValidateResumeSources(ctx, evidence.ResumeSources); validateErr != nil {
+			if ctx.Err() != nil || errors.Is(validateErr, context.Canceled) || errors.Is(validateErr, context.DeadlineExceeded) {
+				if ctx.Err() != nil {
+					return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+				}
+				return imProjectProvenance{}, errors.Join(ErrWorkspaceUnavailable, validateErr)
+			}
+			logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=validate_resume_sources count=%d", len(evidence.ResumeSources))
+			return imProjectProvenance{}, errWorkspaceProvenance()
 		}
 	}
 	for _, ref := range evidence.Originals {
 		if !types.HasOriginalInput(ctx, ref) {
-			return imProjectProvenance{}, ErrWorkspaceUnavailable
+			logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=original_input kb=%s doc=%s", ref.KnowledgeBaseID, ref.KnowledgeID)
+			return imProjectProvenance{}, errWorkspaceProvenance()
 		}
 	}
 	refs, err := workspaceSourceRefsFromEvidence(ctx, t.manager.db, t.scope, evidence.References, evidence.QualityJSON)
 	if err != nil {
+		logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=evidence_refs refs=%d", len(evidence.References))
 		return imProjectProvenance{}, err
 	}
 	var files interfaces.FileService
 	if len(evidence.ResumeSources) > 0 {
 		resolved, resolveErr := t.manager.resolveFiles(ctx, t.scope.TenantID)
 		if resolveErr != nil || resolved == nil {
+			logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=resolve_files")
 			return imProjectProvenance{}, ErrWorkspaceUnavailable
 		}
 		files = resolved
@@ -199,6 +228,7 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 		ctx, t.manager.db, files, t.scope, evidence.ResumeSources, evidence.Originals, true,
 	)
 	if err != nil {
+		logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=resume_refs count=%d", len(evidence.ResumeSources))
 		return imProjectProvenance{}, err
 	}
 	originals := append([]types.KnowledgeOriginalRef(nil), evidence.Originals...)
@@ -373,7 +403,9 @@ func workspaceSourceRefsFromEvidence(
 	unique := map[types.WorkspaceSourceRef]bool{}
 	add := func(ref types.WorkspaceSourceRef) error {
 		if validateWorkspaceSourceRef(scope, ref) != nil {
-			return ErrWorkspaceUnavailable
+			logger.Warnf(ctx, "[IMProjectSource] evidence ref rejected stage=validate_ref kind=%s kb=%s slug=%s",
+				ref.Kind, ref.KnowledgeBaseID, ref.WikiSlug)
+			return errWorkspaceProvenance()
 		}
 		if err := VerifyWorkspaceSource(ctx, db, scope, ref); err != nil {
 			return err
@@ -556,10 +588,15 @@ func workspaceSourceRefsFromResumeSources(
 	var refs []types.WorkspaceSourceRef
 	seen := make(map[types.WorkspaceSourceRef]bool)
 	addRef := func(ref types.WorkspaceSourceRef) error {
+		if ctx.Err() != nil {
+			return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+		}
 		if validateWorkspaceSourceRef(scope, ref) != nil ||
-			!types.HasIMKnowledgeScope(ctx) || !types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) ||
-			VerifyWorkspaceSource(ctx, db.WithContext(ctx), scope, ref) != nil {
-			return ErrWorkspaceUnavailable
+			!types.HasIMKnowledgeScope(ctx) || !types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) {
+			return errWorkspaceProvenance()
+		}
+		if err := VerifyWorkspaceSource(ctx, db.WithContext(ctx), scope, ref); err != nil {
+			return err
 		}
 		if !seen[ref] {
 			seen[ref] = true

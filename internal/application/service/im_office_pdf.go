@@ -21,7 +21,7 @@ func (s *TenantSkillService) RenderPublishedPDF(ctx context.Context, a *types.Cu
 	if !ok {
 		return nil, types.ErrIMSandboxDenied
 	}
-	id, receipt, err := s.matchIMOffice(ctx, a, allowed, "", false, nil)
+	id, receipt, err := s.matchIMOffice(ctx, a, allowed, "", false, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +30,7 @@ func (s *TenantSkillService) RenderPublishedPDF(ctx context.Context, a *types.Cu
 		if err != nil || digest != ref.SourceSHA256 {
 			return types.ErrIMSandboxDenied
 		}
-		selected, current, err := s.matchIMOffice(call, a, allowed, id, false, nil)
+		selected, current, err := s.matchIMOffice(call, a, allowed, id, false, nil, nil)
 		if err != nil || selected != id || receipt.revision != current.revision || receipt.Image != current.Image || !current.Checks["render-v1"] {
 			return types.ErrIMSandboxDenied
 		}

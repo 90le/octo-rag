@@ -76,7 +76,7 @@ func (s *TenantSkillService) officeMatches(ctx context.Context, row *types.Tenan
 		age >= 0 && age < time.Hour
 }
 
-func (s *TenantSkillService) compatibleIMSkills(ctx context.Context, a *types.CustomAgent, cfg *types.TenantSandboxConfigEntity, receipt officeReceipt, permissions []skillGrant, fingerprint *[32]byte) (bool, error) {
+func (s *TenantSkillService) compatibleIMSkills(ctx context.Context, a *types.CustomAgent, cfg *types.TenantSandboxConfigEntity, receipt officeReceipt, permissions []skillGrant, fingerprint *[32]byte, admitted *[]imSkillIdentity) (bool, error) {
 	// Use exactly the same approved snapshot projection as the execution layer.
 	session := sessionService{tenantSkillRepo: s.skills}
 	rows, err := session.approvedIMSkillsForConfig(ctx, types.IMSandboxGrant{TenantID: a.TenantID, ConfigID: cfg.ID, AgentID: a.ID, ManagedRequired: true}, a.Config.SkillsSelectionMode, a.Config.SelectedSkills, cfg.Config)
@@ -111,11 +111,18 @@ func (s *TenantSkillService) compatibleIMSkills(ctx context.Context, a *types.Cu
 			return false, nil
 		}
 	}
+	if admitted != nil {
+		ids, idErr := imSkillIdentities(rows)
+		if idErr != nil {
+			return false, idErr
+		}
+		*admitted = ids
+	}
 	*fingerprint, err = imSkillFingerprint(rows)
 	return err == nil, err
 }
 
-func (s *TenantSkillService) matchIMOffice(ctx context.Context, a *types.CustomAgent, allowed []string, pinned string, skills bool, fingerprint *[32]byte) (string, officeReceipt, error) {
+func (s *TenantSkillService) matchIMOffice(ctx context.Context, a *types.CustomAgent, allowed []string, pinned string, skills bool, fingerprint *[32]byte, admitted *[]imSkillIdentity) (string, officeReceipt, error) {
 	var zero officeReceipt
 	tenant, _ := types.TenantIDFromContext(ctx)
 	if s == nil || s.configs == nil || s.sandboxPolicy == nil || tenant == 0 || a == nil || a.TenantID != tenant || a.IsBuiltin || types.IsBuiltinAgentID(a.ID) || a.ID == "" || !a.IsAgentMode() || !a.Config.EntryEnabled() ||
@@ -160,7 +167,7 @@ func (s *TenantSkillService) matchIMOffice(ctx context.Context, a *types.CustomA
 			continue
 		}
 		if skills {
-			ok, err = s.compatibleIMSkills(ctx, a, row, receipt, permissions, fingerprint)
+			ok, err = s.compatibleIMSkills(ctx, a, row, receipt, permissions, fingerprint, admitted)
 			if err != nil {
 				return "", zero, types.ErrIMSandboxDenied
 			}
@@ -176,8 +183,37 @@ func (s *TenantSkillService) matchIMOffice(ctx context.Context, a *types.CustomA
 // PreviewIMEnvironment reports prerequisite readiness only. No pin or session
 // is created and a preview is never accepted as execution authorization.
 func (s *TenantSkillService) PreviewIMEnvironment(ctx context.Context, a *types.CustomAgent, allowed []string, skills bool) bool {
-	_, _, err := s.matchIMOffice(ctx, a, allowed, "", skills, new([32]byte))
+	_, _, err := s.matchIMOffice(ctx, a, allowed, "", skills, new([32]byte), nil)
 	return err == nil
+}
+
+// officeReceiptMonotonicallyCovers verifies that a live office probe receipt
+// still covers every check, capability and admitted Skill archive verified when
+// the turn began, while allowing fresher healthy probe timestamps.
+func officeReceiptMonotonicallyCovers(receipt, live officeReceipt, admitted []imSkillIdentity, allowSkills bool) bool {
+	if live.revision != receipt.revision || live.checkedAt.Before(receipt.checkedAt) ||
+		live.Image != receipt.Image || live.Platform != receipt.Platform {
+		return false
+	}
+	for k, passed := range receipt.Checks {
+		if passed && !live.Checks[k] {
+			return false
+		}
+	}
+	for k, want := range receipt.Capabilities {
+		got, exists := live.Capabilities[k]
+		if !exists || got != want {
+			return false
+		}
+	}
+	if allowSkills {
+		for _, id := range admitted {
+			if id.Digest == "" || !live.installed[id.Digest] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // SelectIMEnvironment narrows a live grant. The existing fenced session
@@ -204,7 +240,8 @@ func (s *TenantSkillService) SelectIMEnvironment(ctx context.Context, pinner *Se
 		return nil, types.ErrIMSandboxDenied
 	}
 	var fingerprint [32]byte
-	id, receipt, err := s.matchIMOffice(ctx, &agent, allowed, pin.ConfigID, grant.AllowSkills, &fingerprint)
+	var admitted []imSkillIdentity
+	id, receipt, err := s.matchIMOffice(ctx, &agent, allowed, pin.ConfigID, grant.AllowSkills, &fingerprint, &admitted)
 	if err != nil {
 		return nil, types.ErrIMSandboxDenied
 	}
@@ -220,7 +257,11 @@ func (s *TenantSkillService) SelectIMEnvironment(ctx context.Context, pinner *Se
 			return types.ErrIMSandboxDenied
 		}
 		live, ok := s.officeMatches(call, row)
-		if !ok || live.revision != receipt.revision || live.checkedAt != receipt.checkedAt || sandbox.EnsureDockerBackendAllowed(sandbox.SandboxTypeDocker) != nil {
+		// Allow a newer healthy probe receipt for the same revision/image/platform
+		// only if it monotonically preserves every check, capability and admitted
+		// Skill archive verified at turn start.
+		if !ok || !officeReceiptMonotonicallyCovers(receipt, live, admitted, grant.AllowSkills) ||
+			sandbox.EnsureDockerBackendAllowed(sandbox.SandboxTypeDocker) != nil {
 			return types.ErrIMSandboxDenied
 		}
 		return nil
@@ -228,6 +269,7 @@ func (s *TenantSkillService) SelectIMEnvironment(ctx context.Context, pinner *Se
 	bound := types.WithIMSandboxGrant(ctx, grant)
 	if grant.AllowSkills {
 		bound = withIMSkillFingerprint(bound, fingerprint)
+		bound = withIMAdmittedSkills(bound, admitted)
 	}
 	if _, err := ValidateIMSandboxPin(bound, pinner, session, true); err != nil {
 		return nil, types.ErrIMSandboxDenied
