@@ -138,6 +138,30 @@ func TestVerifyIMSourceEvidenceLiveCitations(t *testing.T) {
 	}
 }
 
+func TestVerifyIMSourceEvidenceLiveOriginal(t *testing.T) {
+	db := evidenceDB(t)
+	require.NoError(t, db.Exec("CREATE TABLE knowledge_bases(id TEXT,tenant_id INTEGER,type TEXT,is_temporary BOOLEAN,deleted_at DATETIME); INSERT INTO knowledge_bases VALUES ('kb',1,'document',FALSE,NULL)").Error)
+	require.NoError(t, db.Exec("UPDATE knowledges SET file_path=''").Error)
+	var doc types.Knowledge
+	require.NoError(t, db.Take(&doc).Error)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("guide")))
+	check := func(hash string) error {
+		return VerifyIMSourceEvidence(t.Context(), db, shared.SourceEvidenceCheck{
+			TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, OpenOriginals: types.IMOriginalsLiveMode, RequireSources: true,
+			References: types.References{{
+				ID: types.DocumentResultSourceID(doc.ID), KnowledgeID: doc.ID, KnowledgeBaseID: "kb",
+				ResultDocumentVersion: types.KnowledgeDistributionFingerprint(&doc), ResultDocumentDigest: hash, ResultDocumentPages: "1",
+			}},
+		})
+	}
+	require.NoError(t, check(digest))
+	require.ErrorIs(t, check(strings.Repeat("0", 64)), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, db.Exec(`UPDATE knowledges SET metadata='{"status":"draft","content":"guide","version":1}'`).Error)
+	require.ErrorIs(t, check(digest), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, db.Exec("UPDATE knowledges SET metadata=?,deleted_at=CURRENT_TIMESTAMP", doc.Metadata).Error)
+	require.ErrorIs(t, check(digest), shared.ErrSourceEvidenceDenied)
+}
+
 func TestVerifyIMSourceEvidenceOriginalRequiresExactProof(t *testing.T) {
 	db := evidenceDB(t)
 	var doc types.Knowledge

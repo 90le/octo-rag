@@ -269,11 +269,23 @@ test('OctoPrivateAccess counts the effective union without editing DM bindings',
   assert.equal(policy.knowledge_base_ids.length, 0)
   policy.knowledge_base_ids.push('explicit')
   assert.equal(vm.effectiveKnowledgeCount, 2)
-  preview.effective_open_knowledge_ids = ['open', 'public']
+  preview.effective_open_knowledge_ids = ['obsolete']
   assert.equal(vm.effectiveKnowledgeCount, 2)
   assert.deepEqual(policy.knowledge_base_ids, ['explicit'])
+  preview.effective_public_knowledge_ids.push('explicit')
+  assert.equal(vm.effectiveKnowledgeCount, 2)
   preview.effective_open_knowledge_ids = undefined
   preview.effective_public_knowledge_ids = []
   policy.knowledge_base_ids = []
   assert.equal(vm.effectiveKnowledgeCount, 0)
+})
+
+test('IM visibility is configured on the knowledge base without a separate channel drawer', () => {
+  const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  assert.doesNotMatch(source('./OctoWorkspace.vue'), /OctoOpenKnowledge/)
+  assert.doesNotMatch(source('../../components/OctoPrivateAccess.vue'), /effective_open_knowledge_ids/)
+  const settings = source('../knowledge/settings/KBShareSettings.vue')
+  assert.deepEqual([...settings.matchAll(/<t-radio value="([^"]+)"/g)].map(m => m[1]), ['restricted', 'tenant_public'])
+  assert.match(settings, /share.imRestrictedHint/)
+  assert.match(settings, /share.imTenantPublicHint/)
 })

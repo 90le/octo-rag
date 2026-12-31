@@ -1,7 +1,6 @@
 package octo
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -24,38 +23,77 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOpenKnowledgeRequiresVerifiedAudience(t *testing.T) {
-	scope := &octointegration.OpenScope{
-		Channel:      octointegration.OpenChannel{BotUID: "bot", EmployeeUIDs: []string{"alice", "bob"}, Private: true},
-		KnowledgeIDs: []string{"open"}, Revision: "v1",
+func TestOriginalAudienceAndManageOnlyScope(t *testing.T) {
+	parent := completeMembers{
+		{UID: "alice", Robot: json.RawMessage("0")},
+		{UID: "bob", Robot: json.RawMessage("false")},
+		{UID: "bot", Robot: json.RawMessage("1")},
+		{UID: "other", Robot: json.RawMessage("true")},
+		{UID: "unknown"},
 	}
-	human := groupMember{UID: "alice", Robot: json.RawMessage("0")}
-	robot := groupMember{UID: "bot", Robot: json.RawMessage("1")}
-	require.True(t, openAudience(scope, "alice", nil))
-	require.False(t, openAudience(scope, "friend", nil))
-	require.True(t, openAudience(scope, "alice", []groupMember{human, robot}))
-	for name, others := range map[string][]groupMember{
-		"external":  {{UID: "guest", Robot: json.RawMessage("0")}},
-		"unknown":   {{UID: "bob"}},
-		"bot":       {{UID: "bob", Robot: json.RawMessage("true")}},
-		"duplicate": {human},
-	} {
-		t.Run(name, func(t *testing.T) {
-			require.False(t, openAudience(scope, "alice", append(others, human)))
-		})
+	require.Equal(t, []string{"alice", "bob"}, originalAudience("bot", parent, parent, false))
+	child := completeMembers{{UID: "alice"}, {UID: "bob", Robot: json.RawMessage("1")}, {UID: "other"}, {UID: "bot"}, {UID: "absent"}}
+	require.Equal(t, []string{"alice"}, originalAudience("bot", parent, child, true))
+
+	scope := &im.ExecutionScope{Revision: "r", CanManageScope: true, AllowOriginalDelivery: true, OpenOriginals: "old"}
+	applyResolvedScope(scope, types.ResolveIMEffectiveScope(types.IMEffectiveScopeInput{ManageIDs: []string{"manage"}}), nil, false)
+	got, err := scope.ValidateAndClone()
+	require.NoError(t, err)
+	require.Nil(t, got.KnowledgeBaseIDs)
+	require.Nil(t, got.OriginalKnowledgeBaseIDs)
+	require.Empty(t, got.OpenOriginals)
+	require.False(t, got.AllowOriginalDelivery)
+	require.Equal(t, []string{"manage"}, got.ManageKnowledgeBaseIDs)
+}
+
+func TestOriginalAudienceRejectsConflictsAndDeduplicates(t *testing.T) {
+	human := groupMember{UID: "a", Robot: json.RawMessage("0")}
+	bot := groupMember{UID: "a", Robot: json.RawMessage("1")}
+	missing := groupMember{UID: "a"}
+	for _, conflict := range [][]groupMember{{bot, human}, {human, bot}, {missing, human}} {
+		require.Empty(t, originalAudience("bot", conflict, []groupMember{human}, false))
+		require.Empty(t, originalAudience("bot", conflict, []groupMember{missing}, true))
+		require.Empty(t, originalAudience("bot", []groupMember{human}, conflict, false))
 	}
-	require.False(t, openAudience(scope, "bob", []groupMember{human, robot}))
-	result := &im.ExecutionScope{KnowledgeBaseIDs: []string{"previous"}, Revision: "old"}
-	applyOpen(result, scope)
-	require.Equal(t, []string{"open"}, result.KnowledgeBaseIDs)
-	require.Equal(t, []string{"open"}, result.OriginalKnowledgeBaseIDs)
-	result.KnowledgeBaseIDs[0] = "query"
-	require.Equal(t, []string{"open"}, result.OriginalKnowledgeBaseIDs)
-	require.Equal(t, "old:open:v1", result.Revision)
-	require.Equal(t, "v1", result.OpenOriginals)
-	require.False(t, result.AllowFileDelivery)
-	require.False(t, result.AllowSandboxShell)
-	require.Empty(t, result.ManageKnowledgeBaseIDs)
+	parent := []groupMember{human, human}
+	require.Equal(t, []string{"a"}, originalAudience("bot", parent, parent, false))
+	require.Equal(t, []string{"a"}, originalAudience("bot", parent, []groupMember{missing, human, missing}, true))
+	for _, child := range [][]groupMember{{missing, bot}, {bot, missing}, {human, bot}, {bot, human}} {
+		require.Empty(t, originalAudience("bot", parent, child, true))
+	}
+}
+
+func TestOpenKnowledgeNativeMemberEnvelope(t *testing.T) {
+	db, a, group := nativeAdmissionFixture(t, &atomic.Bool{}, &atomic.Bool{})
+	child := group
+	child.ID, child.SubareaID = "thread", "123"
+	require.NoError(t, db.Create(&child).Error)
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='one'").Error)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Next-Page", "next")
+		switch r.URL.Path {
+		case "/v1/bot/groups/group/members":
+			_, _ = io.WriteString(w, `{"data":[{"uid":"alice","robot":0},{"uid":"other","robot":0}]}`)
+		case "/v1/bot/groups/group/threads/123/members":
+			_, _ = io.WriteString(w, `{"data":[{"uid":"alice"}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	a.api.base = server.URL
+	msg := &im.IncomingMessage{Platform: Platform, ChatType: im.ChatTypeGroup, UserID: "alice", ChatID: "group", Extra: map[string]string{"octo_group_id": "group", "octo_channel_id": "group", "octo_addressed": "true"}}
+	got, err := a.AuthorizeExecution(t.Context(), nil, msg)
+	require.NoError(t, err)
+	require.Equal(t, []string{"alice", "other"}, got.OriginalAudience)
+	msg.ChatID = "group____123"
+	msg.Extra["octo_channel_id"], msg.Extra["octo_subarea_id"] = msg.ChatID, "123"
+	got, err = a.AuthorizeExecution(t.Context(), nil, msg)
+	require.NoError(t, err)
+	require.Equal(t, []string{"alice"}, got.OriginalAudience)
+	msg.UserID = "other"
+	_, err = a.AuthorizeExecution(t.Context(), nil, msg)
+	require.ErrorIs(t, err, im.ErrScopeDenied)
 }
 
 func TestOpenKnowledgeRejectsPartialMemberProbe(t *testing.T) {
@@ -177,6 +215,17 @@ func TestOpenKnowledgeNativeAdmission(t *testing.T) {
 			got, err := adapter.AuthorizeExecution(ctx, nil, in)
 			require.NoError(t, err)
 			require.Equal(t, want, got.KnowledgeBaseIDs)
+			require.Equal(t, want, got.OriginalKnowledgeBaseIDs)
+			require.Equal(t, types.IMOriginalsLiveMode, got.OpenOriginals)
+			require.True(t, got.AllowOriginalDelivery)
+			require.False(t, got.AllowFileDelivery || got.AllowSandboxShell || got.AllowSandboxSkills)
+			if in == dm {
+				validated, err := got.ValidateAndClone()
+				require.NoError(t, err)
+				require.Equal(t, im.ExecutionScopeFingerprint(got), im.ExecutionScopeFingerprint(validated))
+			} else {
+				require.Equal(t, []string{"alice"}, got.OriginalAudience)
+			}
 			if in == msg {
 				require.True(t, got.CanManageScope, "group admin still needs a separate KB maintenance grant")
 			}
@@ -227,87 +276,44 @@ func TestOpenKnowledgeNativeAdmission(t *testing.T) {
 	})
 	store := octointegration.NewStore(db)
 	input := octointegration.OpenKnowledgeConfig{ConfirmFullFiles: true, Channels: []octointegration.OpenChannel{{ChannelID: "channel", AgentID: "agent", AccountID: "account", BotUID: "bot", EmployeeUIDs: []string{"alice"}, ScopeIDs: []string{"room"}, Private: true}}}
-	var previous string
-	for _, ids := range [][]string{{"one"}, {"one", "two"}, {"two"}} {
-		input.KnowledgeBaseIDs = ids
-		preview, e := store.OpenConfiguration(ctx, 1, &input, false, nil)
-		require.NoError(t, e)
-		input.PreviewToken = preview.PreviewToken
-		saved, e := store.OpenConfiguration(ctx, 1, &input, true, nil)
-		require.NoError(t, e)
-		input.Revision = saved.Revision
-		for _, m := range []*im.IncomingMessage{dm, msg} {
-			got, e := adapter.AuthorizeExecution(ctx, nil, m)
-			require.NoError(t, e)
-			require.Equal(t, ids, got.KnowledgeBaseIDs)
-			require.Empty(t, got.ManageKnowledgeBaseIDs)
-			require.False(t, got.AllowFileDelivery)
-			if m == dm {
-				require.NotEqual(t, previous, im.ExecutionScopeFingerprint(got))
-				previous = im.ExecutionScopeFingerprint(got)
-			}
-		}
+	input.KnowledgeBaseIDs = []string{"two"}
+	preview, err := store.OpenConfiguration(ctx, 1, &input, false, nil)
+	require.NoError(t, err)
+	input.PreviewToken = preview.PreviewToken
+	_, err = store.OpenConfiguration(ctx, 1, &input, true, nil)
+	require.NoError(t, err)
+	for _, m := range []*im.IncomingMessage{dm, msg} {
+		_, err = adapter.AuthorizeExecution(ctx, nil, m)
+		require.ErrorIs(t, err, im.ErrScopeDenied, "legacy snapshot alone cannot authorize a turn")
 	}
-	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='one'").Error)
-	for _, in := range []*im.IncomingMessage{dm, msg} {
-		got, err := adapter.AuthorizeExecution(ctx, nil, in)
-		require.NoError(t, err)
-		require.Equal(t, []string{"one", "two"}, got.KnowledgeBaseIDs)
-		require.Empty(t, got.ManageKnowledgeBaseIDs)
-	}
-	t.Run("public query does not grant an approved but unselected original", func(t *testing.T) {
-		require.NoError(t, db.Exec(`UPDATE custom_agents SET config='{"kb_selection_mode":"selected","knowledge_bases":["one"]}'`).Error)
-		require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='two'").Error)
-		input.KnowledgeBaseIDs = []string{"one", "two"}
-		input.Channels[0].AllowOriginalDelivery = true
-		preview, err := store.OpenConfiguration(ctx, 1, &input, false, nil)
-		require.NoError(t, err)
-		input.PreviewToken = preview.PreviewToken
-		saved, err := store.OpenConfiguration(ctx, 1, &input, true, nil)
-		require.NoError(t, err)
-		adapter.db, adapter.tenantID = db, 1
-		for _, id := range input.KnowledgeBaseIDs {
-			require.NoError(t, db.Exec("INSERT INTO octo_open_knowledge_files VALUES (1,?,?,?,'fixture.pdf','digest','v1','resource')", saved.Revision, id, "doc-"+id).Error)
-		}
-		// A permissive test digest isolates the independent source and uniqueness checks.
-		call := types.WithIMOriginalCheck(ctx, func(context.Context, string, string, string) (string, error) { return "digest", nil })
-		for _, in := range []*im.IncomingMessage{dm, msg} {
-			got, e := adapter.AuthorizeExecution(ctx, nil, in)
-			require.NoError(t, e)
-			require.True(t, got.AllowOriginalDelivery)
-			require.Equal(t, []string{"one", "two"}, got.KnowledgeBaseIDs)
-			require.Equal(t, []string{"one"}, got.OriginalKnowledgeBaseIDs)
-			const text = "把fixture.pdf原件发到这里"
-			order, ok := parseOriginalOrder(text, "fixture.pdf", in == dm)
-			require.True(t, ok)
-			for _, id := range input.KnowledgeBaseIDs {
-				ref := types.KnowledgeOriginalRef{TenantID: 1, PolicyRevision: saved.Revision, KnowledgeBaseID: id, KnowledgeID: "doc-" + id, ResourceID: "resource", Name: "fixture.pdf", Kind: "original", SHA256: "digest", SourceSHA256: "digest", SourceRevision: "v1"}
-				err := adapter.verifyOriginalOrder(call, in, in, text, order, ref)
-				if id == "one" {
-					require.NoError(t, err)
-				} else {
-					require.ErrorIs(t, err, im.ErrScopeDenied)
-				}
-			}
-		}
-	})
 	outsider.Store(true)
-	_, err := adapter.AuthorizeExecution(ctx, nil, msg)
-	require.ErrorIs(t, err, im.ErrScopeDenied)
 	dm.UserID = "other"
-	_, err = adapter.AuthorizeExecution(ctx, nil, dm)
-	require.ErrorIs(t, err, im.ErrScopeDenied)
-}
-
-func TestOpenKnowledgeSubareaRoster(t *testing.T) {
-	scope := &octointegration.OpenScope{Channel: octointegration.OpenChannel{EmployeeUIDs: []string{"employee", "elsewhere"}, BotUID: "bot"}}
-	parent := []groupMember{{UID: "employee", Robot: json.RawMessage("false")}, {UID: "bot", Robot: json.RawMessage("true")}}
-	require.True(t, validOpenThread(scope, parent, []groupMember{{UID: "employee"}, {UID: "bot"}}))
-	for _, bad := range [][]groupMember{
-		nil, {{UID: "employee"}, {UID: "elsewhere"}}, {{UID: "employee"}, {UID: "outside"}}, {{UID: "employee"}, {UID: "employee"}}, {{UID: "employee", Robot: json.RawMessage("true")}}, {{UID: "bot", Robot: json.RawMessage("false")}},
-	} {
-		require.False(t, validOpenThread(scope, parent, bad))
+	require.NoError(t, db.Exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='one'").Error)
+	for _, m := range []*im.IncomingMessage{dm, msg} {
+		got, err := adapter.AuthorizeExecution(ctx, nil, m)
+		require.NoError(t, err)
+		require.Equal(t, []string{"one"}, got.KnowledgeBaseIDs)
+		require.Equal(t, got.KnowledgeBaseIDs, got.OriginalKnowledgeBaseIDs)
+		require.True(t, got.AllowOriginalDelivery)
+		if m == msg {
+			require.Equal(t, []string{"alice", "other"}, got.OriginalAudience)
+		}
 	}
+	require.NoError(t, db.Exec(`UPDATE im_channels SET credentials=json_set(credentials, '$.dm_tools',json('{"allow_file_delivery":false,"allow_sandbox_shell":true,"allow_sandbox_skills":true,"allow_generated_files":false}'))`).Error)
+	got, err := adapter.AuthorizeExecution(ctx, nil, dm)
+	require.NoError(t, err)
+	require.True(t, got.AllowSandboxShell && got.AllowSandboxSkills)
+	require.False(t, got.AllowOriginalDelivery)
+	got, err = adapter.AuthorizeExecution(ctx, nil, msg)
+	require.NoError(t, err)
+	require.True(t, got.AllowOriginalDelivery)
+	require.NoError(t, db.Exec("UPDATE im_channels SET credentials=json_set(credentials,'$.allow_file_delivery',json('false'))").Error)
+	fresh, err := adapter.AuthorizeExecution(ctx, nil, msg)
+	require.NoError(t, err)
+	require.False(t, fresh.AllowOriginalDelivery)
+	require.Equal(t, got.OriginalKnowledgeBaseIDs, fresh.OriginalKnowledgeBaseIDs)
+	require.False(t, fresh.MonotonicallyCovers(got))
+	require.False(t, permitsReply(encodeAuthority(got), fresh))
 }
 
 // TestIMScopeParity exercises the actual preview, native policy and store against
@@ -334,8 +340,7 @@ func TestIMScopeParity(t *testing.T) {
 	thread.ChatID = "group____123"
 	thread.Extra = map[string]string{"octo_channel_id": thread.ChatID, "octo_group_id": "group", "octo_subarea_id": "123", "octo_addressed": "true"}
 	scopes := []string{group.ID, child.ID}
-	var revision string
-	check := func(name string, explicit, public, originals, managed, want, storeWant []string) {
+	check := func(name string, explicit, public, managed, want []string) {
 		t.Helper()
 		t.Run(name, func(t *testing.T) {
 			var channel im.IMChannel
@@ -344,11 +349,8 @@ func TestIMScopeParity(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, explicit, preview.Policy.KnowledgeIDs)
 			require.Equal(t, public, preview.EffectivePublicIDs)
-			require.Equal(t, originals, preview.EffectiveOpenIDs)
+			require.Empty(t, preview.EffectiveOpenIDs)
 			selected := preview.Policy.KnowledgeIDs
-			if revision != "" {
-				selected = preview.EffectiveOpenIDs
-			}
 			effective := append(append([]string{}, selected...), preview.EffectivePublicIDs...)
 			slices.Sort(effective)
 			require.Equal(t, want, slices.Compact(effective))
@@ -364,7 +366,7 @@ func TestIMScopeParity(t *testing.T) {
 			for _, id := range scopes {
 				ids, err := store.QueryKnowledgeBaseIDs(ctx, 1, id)
 				require.NoError(t, err)
-				require.Equal(t, storeWant, ids)
+				require.Equal(t, want, ids)
 			}
 			for _, msg := range []*im.IncomingMessage{dm, room, &thread} {
 				got, err := adapter.AuthorizeExecution(ctx, nil, msg)
@@ -374,13 +376,10 @@ func TestIMScopeParity(t *testing.T) {
 				}
 				require.NoError(t, err)
 				require.Equal(t, want, got.KnowledgeBaseIDs)
-				require.Equal(t, originals, got.OriginalKnowledgeBaseIDs)
-				require.Equal(t, revision, got.OpenOriginals)
-				if revision != "" {
-					require.Contains(t, got.Revision, ":open:"+revision)
-				}
+				require.Equal(t, want, got.OriginalKnowledgeBaseIDs)
+				require.Equal(t, types.IMOriginalsLiveMode, got.OpenOriginals)
 				if msg == dm {
-					require.Nil(t, got.ManageKnowledgeBaseIDs)
+					require.Empty(t, got.ManageKnowledgeBaseIDs)
 				} else {
 					require.Equal(t, managed, got.ManageKnowledgeBaseIDs)
 				}
@@ -388,34 +387,31 @@ func TestIMScopeParity(t *testing.T) {
 		})
 	}
 	empty, one, two, both := []string{}, []string{"one"}, []string{"two"}, []string{"one", "two"}
-	check("excluded public only", empty, empty, nil, empty, empty, empty)
+	check("excluded public only", empty, empty, empty, empty)
 	exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='one'")
-	check("public only", empty, one, nil, empty, one, one)
+	check("public only", empty, one, empty, one)
 	exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='one'")
-	check("public revoked", empty, empty, nil, empty, empty, empty)
+	check("public revoked", empty, empty, empty, empty)
 	exec(`UPDATE im_channels SET credentials=json_set(credentials,'$.dm_knowledge_base_ids',json('["two"]'))`)
 	for _, id := range scopes {
 		require.NoError(t, db.Create(&octointegration.Binding{TenantID: 1, ScopeID: id, KnowledgeBaseID: "two"}).Error)
 	}
-	check("restricted only", two, empty, nil, empty, two, two)
+	check("restricted only", two, empty, empty, two)
 	exec("UPDATE knowledge_bases SET im_visibility='tenant_public' WHERE id='one'")
-	check("restricted and public", two, one, nil, empty, both, both)
+	check("restricted and public", two, one, empty, both)
 	input := octointegration.OpenKnowledgeConfig{KnowledgeBaseIDs: two, ConfirmFullFiles: true, Channels: []octointegration.OpenChannel{{ChannelID: "channel", AgentID: "agent", AccountID: "account", BotUID: "bot", EmployeeUIDs: []string{"alice"}, ScopeIDs: scopes, Private: true}}}
 	preview, err := store.OpenConfiguration(ctx, 1, &input, false, nil)
 	require.NoError(t, err)
 	input.PreviewToken = preview.PreviewToken
-	saved, err := store.OpenConfiguration(ctx, 1, &input, true, nil)
+	_, err = store.OpenConfiguration(ctx, 1, &input, true, nil)
 	require.NoError(t, err)
-	revision = saved.Revision
-	check("open and public", two, one, two, empty, both, both)
+	check("open and public", two, one, empty, both)
 	for _, id := range scopes {
 		require.NoError(t, db.Create(&octointegration.KnowledgeManagementGrant{TenantID: 1, ScopeID: id, KnowledgeBaseID: "manage"}).Error)
 	}
-	check("open with separate maintenance", two, one, two, []string{"manage"}, both, both)
-	// The store exposes bindings plus public grants; only channel admission
-	// knows the open selection, which must replace a different explicit binding.
+	check("open with separate maintenance", two, one, []string{"manage"}, both)
 	exec("UPDATE octo_scope_bindings SET knowledge_base_id='one'")
 	exec(`UPDATE im_channels SET credentials=json_set(credentials,'$.dm_knowledge_base_ids',json('["one"]'))`)
 	exec("UPDATE knowledge_bases SET im_visibility='restricted' WHERE id='one'")
-	check("open replaces binding after revocation", one, empty, two, []string{"manage"}, two, one)
+	check("legacy selection cannot replace binding", one, empty, []string{"manage"}, one)
 }

@@ -3,6 +3,7 @@ package octo
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -121,6 +122,16 @@ func (a *Adapter) finishConfirmationCard(ctx context.Context, card confirmationC
 	scope, err := a.AuthorizeExecution(callCtx, nil, &msg)
 	allowed := err == nil && scope != nil && scope.AccountID == proposal.AccountID &&
 		scope.ScopeID == proposal.ScopeID && permitsReply(source.Authority, scope)
+	if !allowed && proposal.Action == "unbind" && proposal.Status == "completed" &&
+		err == nil && scope != nil && scope.CanManageScope && scope.AccountID == proposal.AccountID &&
+		scope.ScopeID == proposal.ScopeID && proposal.KnowledgeBaseID != "" &&
+		slices.Contains(scope.ManageKnowledgeBaseIDs, proposal.KnowledgeBaseID) {
+		// Reconciliation loads the proposal message, not the confirmation.
+		// Limit the completed-operation proof to this card edit.
+		receipt := *scope
+		receipt.CompletedUnbindKB = proposal.KnowledgeBaseID
+		allowed = permitsReply(source.Authority, &receipt)
+	}
 	if !allowed && proposal.Action == "delete_kb" && proposal.Status == "completed" {
 		// The existing deletion receipt independently verifies the tombstone,
 		// current native member and scope even if deletion removed the last KB.

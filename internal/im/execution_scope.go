@@ -29,8 +29,10 @@ func addExecutionContext(ctx context.Context, request *types.QARequest) {
 // ExecutionScope is produced by trusted adapter code, never decoded from message
 // text or a callback's self-reported roles. Empty KBs deny execution explicitly.
 type ExecutionScope struct {
-	AllowOriginalDelivery     bool     `json:"allow_original_delivery,omitempty"`
-	OriginalAudience          []string `json:"-"`
+	AllowOriginalDelivery bool     `json:"allow_original_delivery,omitempty"`
+	OriginalAudience      []string `json:"-"`
+	// CompletedUnbindKB is a native receipt proof, never a knowledge grant.
+	CompletedUnbindKB         string   `json:"-"`
 	OriginalKnowledgeBaseIDs  []string `json:"original_knowledge_base_ids,omitempty"`
 	OpenOriginals             string   `json:"open_originals,omitempty"`
 	ReadIssueKnowledgeBaseIDs []string
@@ -165,6 +167,10 @@ func (s *ExecutionScope) ValidateAndClone() (*ExecutionScope, error) {
 	out := *s
 	out.KnowledgeBaseIDs = append([]string(nil), types.MergeSortedUniqueIDs(s.KnowledgeBaseIDs)...)
 	out.OriginalKnowledgeBaseIDs = append([]string(nil), types.MergeSortedUniqueIDs(s.OriginalKnowledgeBaseIDs)...)
+	if types.IsIMOriginalsLiveMode(s.OpenOriginals) &&
+		(len(out.KnowledgeBaseIDs) == 0 || !slices.Equal(out.KnowledgeBaseIDs, out.OriginalKnowledgeBaseIDs)) {
+		return nil, ErrScopeDenied
+	}
 	for _, id := range out.OriginalKnowledgeBaseIDs {
 		if _, ok := slices.BinarySearch(out.KnowledgeBaseIDs, id); !ok || strings.TrimSpace(s.OpenOriginals) == "" {
 			return nil, ErrScopeDenied

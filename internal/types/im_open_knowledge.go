@@ -6,6 +6,12 @@ import (
 	"slices"
 )
 
+// IMOriginalsLiveMode selects the currently published document instead of a release snapshot.
+const IMOriginalsLiveMode = "live"
+
+// IsIMOriginalsLiveMode reports whether revision uses live published-document verification.
+func IsIMOriginalsLiveMode(revision string) bool { return revision == IMOriginalsLiveMode }
+
 // WithIMOriginals records the approved release. Empty means text only.
 func WithIMOriginals(ctx context.Context, revision string) context.Context {
 	return withIMTurnAuthority(ctx, func(a *imTurnAuthority) { a.hasOpenOriginals = true; a.openOriginalsRevision = revision })

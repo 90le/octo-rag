@@ -15,8 +15,8 @@
       />
     </template>
     <template v-else>
-    <p class="intro">这里展示本知识库在各群和子区的实际查询范围，以及分别授予的维护权限。工作区管理员在此配置跨区域关系；获授权的群管理者可在本群向小丘提案，并由本人确认本区知识库变更。</p>
-    <t-alert theme="info">子区继承主群时无需重复绑定。维护授权不随查询范围继承；解除查询绑定也不会删除资料或撤销已有维护授权。</t-alert>
+    <p class="intro">{{ t('octoWorkspace.openKnowledge.usesIntro') }}</p>
+    <t-alert theme="info">{{ t('octoWorkspace.openKnowledge.usesHint') }}</t-alert>
     <t-alert v-if="tenantPublic" theme="info">{{ t('octoWorkspace.openKnowledge.publicUses') }}</t-alert>
     <t-loading :loading="loading">
       <p v-if="error" role="alert">{{ error }} <t-button variant="text" @click="load">重试</t-button></p>
@@ -51,7 +51,7 @@
       <t-button variant="outline" :disabled="loading || !scopes.length" @click="batchOpen = true">批量修改区域权限</t-button>
     </div>
     <label>增加查询区域<t-select v-model="selectedScope" :options="options" filterable clearable placeholder="选择群或子区" /></label>
-    <p class="hint">可为正在继承主群的子区建立独立绑定。这里只增加查询权限；维护授权请到区域设置中单独调整。</p>
+    <p class="hint">{{ t('octoWorkspace.openKnowledge.bindHint') }}</p>
     <t-button :loading="saving" :disabled="!selectedScope || loading || Boolean(error)" @click="add">绑定到所选区域</t-button>
     <p><router-link :to="{ name: 'octoGroups' }">接入新的群／子区</router-link></p>
     <p><router-link :to="{ name: 'knowledgeContacts', params: { kbId } }">管理此知识库的联系人</router-link></p>
@@ -119,12 +119,11 @@ function unbindImpact(row: EffectiveScopeUse): string {
     const children = affectedInheritedUses(row, rows.value)
     if (children.length) {
       const shown = children.slice(0, 3).map(child => child.display_name).join('、')
-      const remaining = children.length > 3 ? '等' : ''
-      return '解除主群的直接绑定后，' + shown + remaining + '共 ' + children.length + ' 个子区将失去继承查询；其他独立绑定与维护授权保留。'
+      return t('octoWorkspace.openKnowledge.unbindChildren', { names: shown, count: children.length })
     }
   }
-  if (directChildFallsBackToParent(row, rows.value, scopes.value)) return '解除这个子区的直接绑定后，它仍可继承主群查询。本区的维护授权和知识资料保留。'
-  return '仅解除本区域的直接查询绑定；本区域将不能通过此绑定查询。独立维护授权和知识资料保留。'
+  if (directChildFallsBackToParent(row, rows.value, scopes.value)) return t('octoWorkspace.openKnowledge.unbindInherited')
+  return t('octoWorkspace.openKnowledge.unbindArea')
 }
 
 async function open() { visible.value = true; await load() }

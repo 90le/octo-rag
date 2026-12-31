@@ -23,7 +23,7 @@ func TenantPublicIMKnowledgeBasesQuery(ctx context.Context, db *gorm.DB, tenantI
 		Where("tenant_id = ? AND im_visibility = ? AND is_temporary = FALSE AND deleted_at IS NULL", tenantID, KBIMVisibilityTenantPublic)
 }
 
-// TenantPublicIMKnowledgeBaseIDs lists query-only grants after native admission.
+// TenantPublicIMKnowledgeBaseIDs lists query and original grants after native admission.
 func TenantPublicIMKnowledgeBaseIDs(ctx context.Context, db *gorm.DB, tenantID uint64) ([]string, error) {
 	ids := []string{}
 	if db == nil {
@@ -52,7 +52,7 @@ type IMEffectiveScopeInput struct {
 	ManageIDs      []string
 }
 
-// IMEffectiveScope keeps query, original and maintenance rights independent.
+// IMEffectiveScope keeps maintenance independent of query and original access.
 type IMEffectiveScope struct {
 	QueryKnowledgeBaseIDs    []string
 	OriginalKnowledgeBaseIDs []string
@@ -61,8 +61,8 @@ type IMEffectiveScope struct {
 	OpenKnowledgeBaseIDs     []string
 }
 
-// ResolveIMEffectiveScope replaces bindings with the open selection when present.
-// Public grants never confer original or maintenance rights.
+// ResolveIMEffectiveScope includes legacy selections without displacing bindings.
+// Keep independent slices so narrowing a downstream query cannot mutate the original grant.
 func ResolveIMEffectiveScope(in IMEffectiveScopeInput) IMEffectiveScope {
 	out := IMEffectiveScope{
 		PublicKnowledgeBaseIDs: MergeSortedUniqueIDs(in.PublicQueryIDs),
@@ -70,11 +70,11 @@ func ResolveIMEffectiveScope(in IMEffectiveScopeInput) IMEffectiveScope {
 	}
 	selected := in.BoundQueryIDs
 	if in.HasOpenScope {
-		selected = MergeSortedUniqueIDs(in.OpenQueryIDs)
-		out.OpenKnowledgeBaseIDs = slices.Clone(selected)
-		out.OriginalKnowledgeBaseIDs = slices.Clone(selected)
+		out.OpenKnowledgeBaseIDs = MergeSortedUniqueIDs(in.OpenQueryIDs)
+		selected = MergeSortedUniqueIDs(in.BoundQueryIDs, out.OpenKnowledgeBaseIDs)
 	}
 	out.QueryKnowledgeBaseIDs = MergeSortedUniqueIDs(selected, out.PublicKnowledgeBaseIDs)
+	out.OriginalKnowledgeBaseIDs = slices.Clone(out.QueryKnowledgeBaseIDs)
 	return out
 }
 

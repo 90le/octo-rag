@@ -216,13 +216,6 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			if err != nil {
 				return nil, im.ErrScopeDenied
 			}
-			open, err := octointegration.NewStore(db).ResolveOpenScope(ctx, connection, channel.ID, channel.AgentID, a.uid, "", true)
-			if err != nil {
-				return nil, policyLookupError(err)
-			}
-			if open != nil && !openAudience(open, msg.UserID, nil) {
-				return nil, im.ErrScopeDenied
-			}
 			// Verify the native audience before looking up public query grants.
 			var probeErr error
 			decision := p.AudienceDecision(msg.UserID, connection.VerifiedOwnerUID(a.uid), func() (bool, error) {
@@ -236,12 +229,12 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				}
 				return nil, policyLookupError(probeErr)
 			}
-			resolved, err := types.ResolveIMEffectiveScopeFromDB(ctx, db, tenant, scopeInput(p.KnowledgeIDs, nil, open))
+			resolved, err := types.ResolveIMEffectiveScopeFromDB(ctx, db, tenant, types.IMEffectiveScopeInput{BoundQueryIDs: p.KnowledgeIDs})
 			if err != nil {
 				return nil, policyLookupError(err)
 			}
 			ids := resolved.QueryKnowledgeBaseIDs
-			if open == nil && len(ids) == 0 {
+			if len(ids) == 0 {
 				return nil, im.ErrScopeDenied
 			}
 			var count int64
@@ -263,10 +256,8 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			if project != nil && result.AllowFileDelivery {
 				result.AllowProject = project(ctx, channel.TenantID, channel.ID, channel.AgentID, result.AllowFileDelivery)
 			}
-			applyResolvedScope(result, resolved, open)
-			// Direct messages have no management grants, including in raw scope fingerprints.
-			result.ManageKnowledgeBaseIDs = nil
-			result.AllowOriginalDelivery = open != nil && open.Channel.AllowOriginalDelivery && !octointegration.OriginalDeliveryBlocked(config, true)
+			applyResolvedScope(result, resolved, config, true)
+			result.ManageKnowledgeBaseIDs = nil // Match the canonical scope fingerprint for DMs.
 			if !recheck {
 				result.SenderName = a.profileDisplayName(ctx, msg.UserID)
 			}
@@ -291,21 +282,10 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 			!stored.MemberQuestionsEnabled {
 			return nil, im.ErrScopeDenied
 		}
-		open, err := octointegration.NewStore(db).ResolveOpenScope(ctx, connection, channel.ID, channel.AgentID, a.uid, stored.ID, false)
-		if err != nil {
-			return nil, policyLookupError(err)
-		}
 		var members []groupMember
-		var memberOutput any = &members
-		if open != nil {
-			memberOutput = (*completeMembers)(&members)
-		}
 		path := "/v1/bot/groups/" + scope.Group
-		if err := a.api.request(ctx, http.MethodGet, path+"/members", nil, memberOutput); err != nil {
+		if err := a.api.request(ctx, http.MethodGet, path+"/members", nil, &members); err != nil {
 			return nil, membershipFailure(err, recheck)
-		}
-		if open != nil && !openAudience(open, msg.UserID, members) {
-			return nil, im.ErrScopeDenied
 		}
 		admitted := false
 		canManage := false
@@ -331,15 +311,8 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		audience := members
 		if scope.Subarea != "" {
 			var childMembers []groupMember
-			var childOutput any = &childMembers
-			if open != nil {
-				childOutput = (*completeMembers)(&childMembers)
-			}
-			if err := a.api.request(ctx, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, childOutput); err != nil {
+			if err := a.api.request(ctx, http.MethodGet, path+"/threads/"+scope.Subarea+"/members", nil, &childMembers); err != nil {
 				return nil, membershipFailure(err, recheck)
-			}
-			if open != nil && !validOpenThread(open, members, childMembers) {
-				return nil, im.ErrScopeDenied
 			}
 			found := false
 			audience = childMembers
@@ -367,11 +340,11 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		for _, binding := range bindings {
 			bound = append(bound, binding.KnowledgeBaseID)
 		}
-		resolved, err := types.ResolveIMEffectiveScopeFromDB(ctx, db, tenant, scopeInput(bound, managed, open))
+		resolved, err := types.ResolveIMEffectiveScopeFromDB(ctx, db, tenant, types.IMEffectiveScopeInput{BoundQueryIDs: bound, ManageIDs: managed})
 		if err != nil {
 			return nil, policyLookupError(err)
 		}
-		if open == nil && len(resolved.QueryKnowledgeBaseIDs) == 0 && len(resolved.ManageKnowledgeBaseIDs) == 0 && !allowEmptyKnowledge {
+		if len(resolved.QueryKnowledgeBaseIDs) == 0 && len(resolved.ManageKnowledgeBaseIDs) == 0 && !allowEmptyKnowledge {
 			return nil, im.ErrScopeDenied
 		}
 		// Names and metadata refresh timestamps are not permission changes.
@@ -391,15 +364,13 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		if project != nil && out.AllowFileDelivery {
 			out.AllowProject = project(ctx, channel.TenantID, channel.ID, channel.AgentID, out.AllowFileDelivery)
 		}
-		applyResolvedScope(out, resolved, open)
-		if open != nil {
-			for _, member := range audience {
-				if member.UID != a.uid {
-					out.OriginalAudience = append(out.OriginalAudience, member.UID)
-				}
-			}
+		applyResolvedScope(out, resolved, config, false)
+		if len(out.OriginalKnowledgeBaseIDs) > 0 {
+			out.OriginalAudience = originalAudience(a.uid, members, audience, scope.Subarea != "")
 		}
-		out.AllowOriginalDelivery = open != nil && open.Channel.AllowOriginalDelivery && !octointegration.OriginalDeliveryBlocked(config, false)
+		if canManage {
+			out.CompletedUnbindKB = completedUnbindKB(ctx, db, tenant, channel.ID, msg, out)
+		}
 		out.ReadIssueScopeIDs = []string{stored.ID}
 		if stored.SubareaID == "" && stored.AggregateChildIssues {
 			if err := appendChildIssueScopes(ctx, db, tenant, account, &stored, out); err != nil {

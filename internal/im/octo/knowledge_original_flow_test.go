@@ -26,7 +26,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
-	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -142,13 +141,6 @@ func seedOriginalRelease(t *testing.T, b *teamBot, docs *originalSourceFixture) 
 	require.NoError(t, db.Create(&types.StoredResource{ID: "source", Handle: handle, Size: size, TenantID: 1, Kind: "file", OriginalName: sourceDeckName, PhysicalPath: "local://deck", LocationHash: "fixture", ContentHash: hex.EncodeToString(hash.Sum(nil))}).Error)
 	require.NoError(t, db.Create(&types.ResourceBinding{TenantID: 1, ResourceID: "source", OwnerID: "deck", OwnerType: types.ResourceOwnerKnowledge, Relation: types.ResourceRelationSourceFile}).Error)
 	require.NoError(t, db.Exec("INSERT INTO knowledges(id,tenant_id,knowledge_base_id,title,type,source,parse_status,enable_status,file_name,file_path,file_size,updated_at) VALUES ('deck',1,'kb',?,'file','fixture','completed','enabled',?,?,?,CURRENT_TIMESTAMP)", sourceDeckName, sourceDeckName, types.BuildResourcePath(handle), size).Error)
-	store := oi.NewStore(db)
-	input := oi.OpenKnowledgeConfig{KnowledgeBaseIDs: []string{"kb"}, ConfirmFullFiles: true, Channels: []oi.OpenChannel{{ChannelID: "channel", AgentID: "agent", AccountID: "account", BotUID: "bot", EmployeeUIDs: []string{"user", "peer"}, ScopeIDs: []string{"scope"}, AllowOriginalDelivery: true}}}
-	preview, err := store.OpenConfiguration(b.ctx, 1, &input, false, docs)
-	require.NoError(t, err)
-	input.PreviewToken = preview.PreviewToken
-	_, err = store.OpenConfiguration(b.ctx, 1, &input, true, docs)
-	require.NoError(t, err)
 }
 
 func TestOriginalDeliveryFromNativeQuestion(t *testing.T) {
@@ -405,7 +397,7 @@ func (m *fastPathOriginalModel) ChatStream(_ context.Context, msgs []chat.Messag
 	return out, nil
 }
 
-func seedFastPathRelease(t *testing.T, b *teamBot, docs *fastPathSourceFixture, seeds []fastPathDocSeed) {
+func seedFastPathDocuments(t *testing.T, b *teamBot, docs *fastPathSourceFixture, seeds []fastPathDocSeed) {
 	t.Helper()
 	db := b.adapter.db
 	docs.db = db
@@ -417,6 +409,7 @@ func seedFastPathRelease(t *testing.T, b *teamBot, docs *fastPathSourceFixture, 
 	cfg, err := im.ParseCredentials(ch.Credentials)
 	require.NoError(t, err)
 	cfg["dm_access_mode"] = "creator_and_friends"
+	cfg["dm_knowledge_base_ids"] = []string{"kb"}
 	updatedCreds, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	require.NoError(t, db.Model(&im.IMChannel{}).Where("id = ? AND tenant_id = ?", "channel", 1).Update("credentials", im.Credentials(updatedCreds)).Error)
@@ -448,21 +441,6 @@ func seedFastPathRelease(t *testing.T, b *teamBot, docs *fastPathSourceFixture, 
 			seed.id, seed.title, seed.fileName, seed.fileType, types.BuildResourcePath(seed.handle), len(seed.data),
 		).Error)
 	}
-
-	store := oi.NewStore(db)
-	input := oi.OpenKnowledgeConfig{
-		KnowledgeBaseIDs: []string{"kb"},
-		ConfirmFullFiles: true,
-		Channels: []oi.OpenChannel{{
-			ChannelID: "channel", AgentID: "agent", AccountID: "account", BotUID: "bot",
-			EmployeeUIDs: []string{"user", "peer"}, ScopeIDs: []string{"scope"}, Private: true, AllowOriginalDelivery: true,
-		}},
-	}
-	preview, err := store.OpenConfiguration(b.ctx, 1, &input, false, docs)
-	require.NoError(t, err)
-	input.PreviewToken = preview.PreviewToken
-	_, err = store.OpenConfiguration(b.ctx, 1, &input, true, docs)
-	require.NoError(t, err)
 }
 
 type promptCaptureModel struct {
@@ -557,7 +535,7 @@ func TestKBOriginalDeliveryFastPathWithinFiveSteps(t *testing.T) {
 				b.bridge.ConfigureArtifactCollector(app.NewArtifactCollector(nil, files, nil, nil, app.ArtifactCollectorConfig{}))
 				b.channel = "user"
 				b.kind = 1
-				seedFastPathRelease(t, b, docs, seeds)
+				seedFastPathDocuments(t, b, docs, seeds)
 
 				var uploads atomic.Int32
 				b.adapter.api.http.Transport = fileRoundTripper(func(req *http.Request) (*http.Response, error) {
@@ -624,7 +602,7 @@ func TestKBOriginalDeliveryFastPathWithinFiveSteps(t *testing.T) {
 		b.bridge.ConfigureArtifactCollector(app.NewArtifactCollector(nil, files, nil, nil, app.ArtifactCollectorConfig{}))
 		b.channel = "user"
 		b.kind = 1
-		seedFastPathRelease(t, b, docs, seeds)
+		seedFastPathDocuments(t, b, docs, seeds)
 
 		var uploads atomic.Int32
 		b.adapter.api.http.Transport = fileRoundTripper(func(req *http.Request) (*http.Response, error) {

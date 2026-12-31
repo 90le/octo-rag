@@ -384,7 +384,7 @@ func (a workspaceActor) allowsSource(ctx context.Context, tx *gorm.DB, ref types
 		// knowledge base changed. Keep this project bound to the exact current
 		// source identity, source version and bytes instead of the old global
 		// revision. Revocation and real source changes still fail closed.
-		return checkCurrentIMWorkspaceSource(tx, ref, revision)
+		return checkCurrentIMWorkspaceSource(ctx, tx, ref, revision)
 	} else if a.pin.TenantID != a.scope.TenantID || a.agent.Config.KBSelectionMode != "all" && (a.agent.Config.KBSelectionMode != "selected" || !slices.Contains(a.agent.Config.KnowledgeBases, ref.KnowledgeBaseID)) {
 		return false
 	}

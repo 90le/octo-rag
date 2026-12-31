@@ -31,8 +31,14 @@
       </div>
       <template v-else>
         <t-radio-group v-model="visibility" :disabled="saving" :aria-label="t('knowledgeEditor.share.imVisibility')">
-          <t-radio value="restricted">{{ t('knowledgeEditor.share.imRestricted') }}</t-radio>
-          <t-radio value="tenant_public">{{ t('knowledgeEditor.share.imTenantPublic') }}</t-radio>
+          <t-radio value="restricted">
+            {{ t('knowledgeEditor.share.imRestricted') }}
+            <small>{{ t('knowledgeEditor.share.imRestrictedHint') }}</small>
+          </t-radio>
+          <t-radio value="tenant_public">
+            {{ t('knowledgeEditor.share.imTenantPublic') }}
+            <small>{{ t('knowledgeEditor.share.imTenantPublicHint') }}</small>
+          </t-radio>
         </t-radio-group>
         <t-button size="small" :loading="saving" :disabled="visibility === savedVisibility" @click="saveVisibility">
           {{ t('common.save') }}
@@ -398,7 +404,8 @@ watch(() => props.kbId, async (newKbId) => {
   border-radius: var(--td-radius-medium);
 
   h3 { margin: 0; font-size: var(--app-text-base); }
-  :deep(.t-radio-group) { display: grid; gap: 8px; }
+  small { display: block; color: var(--td-text-color-secondary); line-height: 1.6; margin-top: 4px; }
+  :deep(.t-radio-group) { display: grid; gap: 12px; }
   :deep(.t-radio) { height: auto; align-items: baseline; white-space: normal; }
   :deep(.t-radio__label) { white-space: normal; }
 }

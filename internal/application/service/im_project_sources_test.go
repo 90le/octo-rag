@@ -666,3 +666,81 @@ func TestIMProjectWikiZeroSourceRefsIndexPageAllowedAndRevoked(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	require.False(t, errors.Is(err, ErrWorkspaceSourceProvenance))
 }
+
+// The fixture's legacy release has a different revision. A live turn must
+// derive the source identity from the current binding, never that snapshot.
+func newLiveProjectSourceFixture(t *testing.T) *imProjectSourceFixture {
+	t.Helper()
+	f := newIMProjectSourceFixture(t)
+	f.ctx = types.WithIMOriginalScope(f.ctx, types.IMOriginalsLiveMode, []string{"kb"})
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET file_path=? WHERE id='doc-1'", types.BuildResourcePath(f.handle)).Error)
+	file, err := octointegration.NewStore(f.db).LiveOriginal(f.ctx, 7, "kb", "doc-1")
+	require.NoError(t, err)
+	require.Equal(t, f.originalSHA, file.SHA256)
+	f.sources[3].DocumentRevision = file.Revision
+	return f
+}
+
+func TestIMProjectSourceLiveOriginal(t *testing.T) {
+	f := newLiveProjectSourceFixture(t)
+	resolve := func(ctx context.Context, src types.ResumeSource, registered []types.KnowledgeOriginalRef) ([]types.KnowledgeOriginalRef, error) {
+		refs, _, err := workspaceSourceRefsFromResumeSources(ctx, f.db, f.files, f.scope, []types.ResumeSource{src}, registered, true)
+		return refs, err
+	}
+	refs, err := resolve(f.ctx, f.sources[2], nil)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, types.IMOriginalsLiveMode, refs[0].PolicyRevision)
+	require.Equal(t, f.sources[3].DocumentRevision, refs[0].SourceRevision)
+	require.Equal(t, f.originalSHA, refs[0].SourceSHA256)
+	for _, registered := range [][]types.KnowledgeOriginalRef{nil, refs} {
+		got, err := resolve(f.ctx, f.sources[3], registered)
+		require.NoError(t, err)
+		require.Equal(t, refs, got)
+	}
+	turn, err := f.store.BeginTurn(f.ctx, f.scope, workspaceRequest("", 1<<20), workingFence, nil)
+	require.NoError(t, err)
+	edit := workspaceEdit("sourced-file", "body")
+	edit.Path, edit.Sources = "sourced.txt", refs
+	manifest, err := turn.Save(f.ctx, []WorkspaceDelta{edit})
+	require.NoError(t, err)
+	_, err = f.store.Read(f.ctx, f.scope, manifest.RevisionID)
+	require.NoError(t, err)
+	_, err = resolve(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), f.sources[3], refs)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.NoError(t, f.db.Exec("UPDATE resource_bindings SET relation='attachment' WHERE id='binding-1'").Error)
+	_, err = resolve(f.ctx, f.sources[3], refs)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	_, err = f.store.Read(f.ctx, f.scope, manifest.RevisionID)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+}
+
+func TestResumeSourceLiveOriginal(t *testing.T) {
+	f := newLiveProjectSourceFixture(t)
+	svc := &agentService{db: f.db}
+	src := f.sources[3]
+	require.True(t, svc.resumeOriginalSourceCurrent(f.ctx, src))
+	require.False(t, svc.resumeOriginalSourceCurrent(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), src))
+	cancelled, cancel := context.WithCancel(f.ctx)
+	cancel()
+	require.False(t, svc.resumeOriginalSourceCurrent(cancelled, src))
+	bad := src
+	bad.Digest = strings.Repeat("0", 64)
+	require.False(t, svc.resumeOriginalSourceCurrent(f.ctx, bad))
+	bad = src
+	bad.DocumentRevision = "source-v1"
+	require.False(t, svc.resumeOriginalSourceCurrent(f.ctx, bad))
+	for _, change := range []string{
+		"enable_status='disabled'", "deleted_at=CURRENT_TIMESTAMP", "octo_content_revision=2",
+		`type='manual',metadata='{"status":"draft","content":"original bytes"}'`,
+	} {
+		t.Run(change, func(t *testing.T) {
+			tx := f.db.Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			require.NoError(t, tx.Exec("UPDATE knowledges SET "+change+" WHERE id='doc-1'").Error)
+			check := &agentService{db: tx}
+			require.False(t, check.resumeOriginalSourceCurrent(f.ctx, src))
+		})
+	}
+}
