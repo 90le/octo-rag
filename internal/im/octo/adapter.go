@@ -578,13 +578,15 @@ func (a *Adapter) sendStatelessSegments(ctx context.Context, in *im.IncomingMess
 		return a.sendText(ctx, in, segments[0], ":reply", contacts)
 	}
 	for i, seg := range segments {
+		segCtx := ctx
 		if i > 0 {
 			if err := a.sleepSegmentDelay(ctx); err != nil {
 				return err
 			}
+			segCtx = withNewWriteBoundary(ctx)
 		}
 		suffix := fmt.Sprintf(":reply:p%d", i+1)
-		if _, err := a.sendTextReceiptWithOptions(ctx, in, seg, suffix, contacts, i == 0, true); err != nil {
+		if _, err := a.sendTextReceiptWithOptions(segCtx, in, seg, suffix, contacts, i == 0, true); err != nil {
 			return err
 		}
 	}

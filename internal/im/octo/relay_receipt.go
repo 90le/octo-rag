@@ -133,7 +133,9 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 			if len(segments) == 1 {
 				return a.sendTextReceipt(sendCtx, &source, segments[0], ":reply", false)
 			}
+			overflowAttempted := false
 			if len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&source, scope, false) {
+				overflowAttempted = true
 				authorize := func(checkCtx context.Context) error {
 					if event.CheckCompletionEvidence(checkCtx) != nil {
 						return im.ErrScopeDenied
@@ -160,6 +162,8 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 					if err := a.sleepSegmentDelay(sendCtx); err != nil {
 						return firstID, err
 					}
+				}
+				if i > 0 || overflowAttempted {
 					segCtx = withNewWriteBoundary(sendCtx)
 					liveScope, aErr := a.AuthorizeExecution(segCtx, nil, &source)
 					if aErr != nil || !permitsReply(row.Authority, liveScope) {

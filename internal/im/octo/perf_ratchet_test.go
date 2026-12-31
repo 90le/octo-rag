@@ -439,6 +439,76 @@ func TestPerfRatchetRevocationAlwaysFailsClosed(t *testing.T) {
 		newBoundary := event.WithCompletionWriteBoundary(ctx)
 		require.ErrorIs(t, event.CheckCompletionEvidence(newBoundary), event.ErrCompletionEvidence)
 	})
+
+	t.Run("stateless_multi_segment_opens_fresh_write_boundary_per_segment", func(t *testing.T) {
+		f := newPerfRatchetFixture(t, false)
+		f.adapter.db = nil // force sendStatelessSegments path
+		msg := f.groupMessage("10008", "无状态分段撤权")
+
+		var revoked atomic.Bool
+		f.mu.Lock()
+		f.onSend = func(n int) {
+			if n == 1 {
+				revoked.Store(true)
+			}
+		}
+		f.mu.Unlock()
+
+		ctx := event.WithCompletionEvidence(t.Context())
+		event.BindCompletionEvidence(ctx, event.AgentCompleteData{
+			RequiresEvidence: true,
+			RecheckEvidence: func(context.Context) error {
+				if revoked.Load() {
+					return errors.New("revoked after segment 1")
+				}
+				return nil
+			},
+		})
+		para := strings.Repeat("这是用于无状态分段新鲜写边界验证的内容。", 80)
+		longAnswer := strings.Join([]string{para, para, para}, "\n\n")
+		err := f.adapter.SendReply(ctx, msg, &im.ReplyMessage{Content: longAnswer, IsFinal: true})
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+		require.EqualValues(t, 1, f.sendCalls.Load(), "stateless segment 2 must recheck live and fail closed")
+	})
+
+	t.Run("relay_receipt_overflow_fallback_opens_fresh_write_boundary_before_seg0", func(t *testing.T) {
+		f := newPerfRatchetFixture(t, true)
+		msg := f.groupMessage("10009", "转询超长回退新鲜边界")
+		// Seed processing inbox row without running accept so sendRelayReceipt claims it cleanly.
+		scope, err := f.adapter.AuthorizeExecution(t.Context(), nil, msg)
+		require.NoError(t, err)
+		rawMsg, err := json.Marshal(msg)
+		require.NoError(t, err)
+		require.NoError(t, f.db.Create(&Inbox{
+			ChannelID: f.adapter.channelID,
+			MessageID: msg.MessageID,
+			TenantID:  f.adapter.tenantID,
+			Input:     string(rawMsg),
+			Authority: encodeAuthority(scope),
+			State:     "processing",
+		}).Error)
+
+		// Presign returns 403 -> overflow returns "failed" and falls through to inline chunks.
+		// Revoke group membership as soon as presign fails so inline seg 0 MUST fail closed.
+		prevHandler := f.server.Config.Handler
+		f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/bot/upload/presigned" {
+				f.mu.Lock()
+				f.memberAdmitted = false
+				f.mu.Unlock()
+			}
+			prevHandler.ServeHTTP(w, r)
+		})
+
+		para := strings.Repeat("这是用于转询超长附件回退分段验证的中文内容。", 62)
+		overflowAnswer := strings.Join([]string{para, para, para, para, para, para}, "\n\n") // 6 segments > 5
+		ctx := im.WithRelayAuthCache(t.Context(), f.adapter.NewTurnAuthCache(msg))
+		ctx, receipt := relayReceiptContext(ctx)
+		err = f.adapter.SendReply(ctx, msg, &im.ReplyMessage{Content: overflowAnswer, IsFinal: true})
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+		require.Empty(t, *receipt)
+		require.Zero(t, f.sendCalls.Load(), "inline seg 0 after overflow fallback must open fresh write boundary and fail closed")
+	})
 }
 
 // Ratchet (d): Batch user resolution coalesces into 1 /v1/bot/users/batch call,

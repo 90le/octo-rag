@@ -209,42 +209,91 @@ func (s *Service) startChannelConfigSubscriber() {
 }
 
 func (s *Service) channelConfigSubscriberLoop() {
-	pubsub := s.redis.Subscribe(context.Background(), RedisChannelConfig)
-	defer func() {
-		s.configSubActive.Store(false)
-		_ = pubsub.Close()
-	}()
+	defer s.configSubActive.Store(false)
 
-	subCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_, subErr := pubsub.Receive(subCtx)
-	cancel()
-	if subErr != nil {
-		if !s.stopped.Load() {
-			logger.Warnf(context.Background(), "[IM] Channel config Pub/Sub confirmation failed, keeping periodic DB checks: %v", subErr)
-		}
-		return
-	}
-	s.configSubActive.Store(true)
-
-	messages := pubsub.Channel()
+	backoff := 200 * time.Millisecond
+	const maxBackoff = 5 * time.Second
 	for {
 		select {
 		case <-s.stopCh:
 			return
-		case msg, ok := <-messages:
-			if !ok {
+		default:
+		}
+
+		subCtx, cancel := context.WithCancel(context.Background())
+		stopWatch := make(chan struct{})
+		go func() {
+			select {
+			case <-s.stopCh:
+				cancel()
+			case <-stopWatch:
+			}
+		}()
+
+		pubsub := s.redis.Subscribe(subCtx, RedisChannelConfig)
+		recvCtx, recvCancel := context.WithTimeout(subCtx, 5*time.Second)
+		_, subErr := pubsub.Receive(recvCtx)
+		recvCancel()
+		if subErr != nil {
+			_ = pubsub.Close()
+			close(stopWatch)
+			cancel()
+			s.configSubActive.Store(false)
+			if s.stopped.Load() {
 				return
 			}
-			var event channelConfigEvent
-			if err := json.Unmarshal([]byte(msg.Payload), &event); err != nil {
-				logger.Warnf(context.Background(), "[IM] Ignore invalid channel config event: %v", err)
-				continue
+			logger.Warnf(context.Background(), "[IM] Channel config Pub/Sub confirmation failed, retrying with periodic DB fallback: %v", subErr)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-s.stopCh:
+				timer.Stop()
+				return
+			case <-timer.C:
 			}
-			if event.ChannelID == "" || event.SourceInstance == s.instanceID {
-				continue
-			}
-			s.reloadChannelFromDB(event.ChannelID, "config event")
+			backoff = min(backoff*2, maxBackoff)
+			continue
 		}
+
+		backoff = 200 * time.Millisecond
+		s.configSubActive.Store(true)
+		messages := pubsub.Channel()
+		closed := false
+		for !closed {
+			select {
+			case <-s.stopCh:
+				_ = pubsub.Close()
+				close(stopWatch)
+				cancel()
+				return
+			case msg, ok := <-messages:
+				if !ok {
+					closed = true
+					break
+				}
+				var event channelConfigEvent
+				if err := json.Unmarshal([]byte(msg.Payload), &event); err != nil {
+					logger.Warnf(context.Background(), "[IM] Ignore invalid channel config event: %v", err)
+					continue
+				}
+				if event.ChannelID == "" || event.SourceInstance == s.instanceID {
+					continue
+				}
+				s.reloadChannelFromDB(event.ChannelID, "config event")
+			}
+		}
+		s.configSubActive.Store(false)
+		_ = pubsub.Close()
+		close(stopWatch)
+		cancel()
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-s.stopCh:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, maxBackoff)
 	}
 }
 

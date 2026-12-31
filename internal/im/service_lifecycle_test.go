@@ -590,3 +590,39 @@ func TestChannelConfigSubscriberTracksActiveState(t *testing.T) {
 	}
 	t.Fatal("configSubActive remained true after service stop")
 }
+
+func TestChannelConfigSubscriberRetriesAfterDisconnect(t *testing.T) {
+	db := newLifecycleTestDB(t)
+	redisServer := miniredis.RunT(t)
+	addr := redisServer.Addr()
+	redisClient := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { _ = redisClient.Close() })
+
+	// Force initial startup error by closing miniredis before starting subscriber,
+	// then restart on the same address to confirm retry restores Pub/Sub.
+	redisServer.Close()
+
+	svc := newLifecycleTestService(db, redisClient, "instance-retry")
+	t.Cleanup(svc.Stop)
+	svc.startChannelConfigSubscriber()
+
+	time.Sleep(100 * time.Millisecond)
+	if svc.configSubActive.Load() {
+		t.Fatal("configSubActive should remain false while Redis is unreachable")
+	}
+
+	restarted := miniredis.NewMiniRedis()
+	if err := restarted.StartAddr(addr); err != nil {
+		t.Fatalf("restart miniredis on %s: %v", addr, err)
+	}
+	t.Cleanup(restarted.Close)
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if svc.configSubActive.Load() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("channelConfigSubscriberLoop did not recover after transient startup failure")
+}
