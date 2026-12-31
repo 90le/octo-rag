@@ -1127,7 +1127,7 @@ func TestRound2BlockerRegressions(t *testing.T) {
 		require.Equal(t, 1, plan.UnknownAt)
 	})
 
-	t.Run("B04 zip recovery verifies content hash and recovers lead-in even after file switch disabled", func(t *testing.T) {
+	t.Run("B04 zip recovery verifies content hash and recovers lead-in without re-uploading", func(t *testing.T) {
 		h := newOverflowHarness(t, true)
 		msg := h.seedInbox(t, "953", "alice", "group1", 2, "压缩包崩溃恢复")
 		hugeReply := makeMultiParagraphReply(7, 1700)
@@ -1161,9 +1161,7 @@ func TestRound2BlockerRegressions(t *testing.T) {
 			ClientMsgNo: "cmn-zip", PlatformMessageID: "88881",
 		}).Error)
 
-		// Toggle allow_file_delivery OFF before recovery: must still recognize the
-		// already-sent zip and send ONLY the lead-in without re-uploading or sending full text.
-		h.allowFileToggle.Store(false)
+		// Recovery must verify the .md.zip SHA-256 hash and send ONLY the lead-in.
 		h.adapter.retryStoredReply(t.Context(), msg, hugeReply)
 
 		require.Empty(t, h.uploads)
@@ -1172,6 +1170,34 @@ func TestRound2BlockerRegressions(t *testing.T) {
 		require.Equal(t, 1, sends[0].RawPayload.Type)
 		require.Contains(t, sends[0].RawPayload.Content, zipName)
 		require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
+	})
+
+	t.Run("B04 revoking allow_file_delivery mid-turn fails closed under permitsReply", func(t *testing.T) {
+		h := newOverflowHarness(t, true)
+		msg := h.seedInbox(t, "955", "alice", "group1", 2, "文件投递撤销")
+		hugeReply := makeMultiParagraphReply(7, 1700)
+
+		opts := h.adapter.replySplitOptions(msg, 2, nil)
+		segs := splitOctoSegments(hugeReply, opts)
+		planBytes, err := json.Marshal(persistedReplyPlan{Mode: "file", Segments: segs, Ack: 0, UnknownAt: -1})
+		require.NoError(t, err)
+		msg.Extra[replyPlanKey] = string(planBytes)
+		inputBytes, err := json.Marshal(msg)
+		require.NoError(t, err)
+		require.NoError(t, h.adapter.inboxQuery(t.Context(), msg.MessageID).Updates(map[string]any{
+			"state": "reply_pending", "reply": hugeReply, "attempts": 1,
+			"error_code": replySendRejected, "input": string(inputBytes),
+		}).Error)
+
+		// Revoking AllowFileDelivery after turn admission must fail closed.
+		h.allowFileToggle.Store(false)
+		err = h.adapter.SendReply(t.Context(), msg, &im.ReplyMessage{Content: hugeReply, IsFinal: true})
+		require.ErrorIs(t, err, im.ErrScopeDenied)
+		require.Empty(t, h.uploads)
+		require.Empty(t, h.snapshotSends())
+		row := inboxRow(t, h.adapter, msg.MessageID)
+		require.Equal(t, "failed", row.State)
+		require.Equal(t, "authorization_changed", row.ErrorCode)
 	})
 
 	t.Run("NEW-B03 oversized SendReplyParts rejects tampered sender or message ID with zero sends", func(t *testing.T) {

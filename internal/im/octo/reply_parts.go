@@ -425,8 +425,8 @@ func (a *Adapter) buildSegmentPlan(
 			return none, false, errReplyDeliveryUncertain
 		}
 		// Keep tryOverflow true whenever Mode=="file" & FileSent=="" so
-		// deliverSegmentPlan checks confirmedOverflowMarkdownFile FIRST even if
-		// allow_file_delivery was disabled after the file already landed (B04).
+		// deliverSegmentPlan checks confirmedOverflowMarkdownFile FIRST and
+		// recovers an already-sent .md/.md.zip without re-uploading (B04).
 		tryOverflow := persisted.Mode == "file" && persisted.FileSent == "" && persisted.Ack == 0 && !private
 		return segmentPlan{
 			source:      src,
@@ -576,8 +576,8 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 	}
 
 	// Extreme overflow (> 5 segments): first check whether the file already
-	// reached "sent" in the durable journal (even if allow_file_delivery was
-	// later toggled off), then upload only when live authorization still allows.
+	// reached "sent" in the durable journal (verifying exact .md/.md.zip hash),
+	// then upload only when live authorization still allows.
 	if p.tryOverflow && p.persisted.FileSent == "" && p.persisted.Ack == 0 {
 		deliveredName, alreadySent, cErr := a.confirmedOverflowMarkdownFile(ctx, in, answer, "reply")
 		outcome := ""
