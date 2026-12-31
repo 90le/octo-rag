@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/common/redislock"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -1227,7 +1228,7 @@ func (s *Service) failIMReply(ctx context.Context, msg *types.Message, err error
 			// Missing proof blocks delivery but is not itself a new scope change.
 			err = errors.Join(ErrScopeDenied, event.ErrCompletionEvidence)
 		}
-	} else if errors.Is(err, ErrScopeDenied) {
+	} else if errors.Is(err, ErrScopeDenied) || errors.Is(err, appservice.ErrWorkspaceSourceProvenance) {
 		msg.Content = ""
 		msg.AgentSteps = nil
 		msg.KnowledgeReferences = nil
@@ -1271,6 +1272,7 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 			aborter.AbortStream(streamID)
 		}
 		if errors.Is(cause, ErrScopeDenied) || errors.Is(cause, event.ErrCompletionEvidence) ||
+			errors.Is(cause, appservice.ErrWorkspaceSourceProvenance) ||
 			errors.Is(cause, types.ErrIMSandboxDenied) {
 			event.DenyCompletionEvidence(failedCtx)
 		}

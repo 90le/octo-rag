@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -22,13 +24,18 @@ func validateWorkspaceSourceRef(scope WorkspaceScope, ref types.WorkspaceSourceR
 		return ErrWorkspaceManifest
 	}
 	if ref.SourceDocs != "" {
-		ids, ok := types.ParseWikiSourceDocs(ref.SourceDocs)
-		if ref.Kind != types.WorkspaceSourceWiki || !ok {
+		if ref.Kind != types.WorkspaceSourceWiki {
 			return ErrWorkspaceManifest
 		}
-		for _, id := range ids {
-			if !workspaceID(id) {
+		if ref.SourceDocs != types.WikiSourceDocsNone {
+			ids, ok := types.ParseWikiSourceDocs(ref.SourceDocs)
+			if !ok {
 				return ErrWorkspaceManifest
+			}
+			for _, id := range ids {
+				if !workspaceID(id) {
+					return ErrWorkspaceManifest
+				}
 			}
 		}
 	}
@@ -99,32 +106,55 @@ func currentWorkspaceKnowledge(tx *gorm.DB, scope WorkspaceScope, ref types.Work
 // against the current rows and live IM knowledge scope. Original files keep
 // using the existing release and byte verifier in workspaceAccess.
 func VerifyWorkspaceSource(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, ref types.WorkspaceSourceRef) error {
-	if tx == nil || ctx == nil || ctx.Err() != nil || !scope.valid() || validateWorkspaceSourceRef(scope, ref) != nil {
+	if ctx != nil && ctx.Err() != nil {
+		return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+	}
+	if tx == nil || ctx == nil {
 		return ErrWorkspaceUnavailable
+	}
+	if !scope.valid() || validateWorkspaceSourceRef(scope, ref) != nil {
+		logger.Warnf(ctx, "[IMProjectSource] source ref rejected stage=validate kind=%s kb=%s", ref.Kind, ref.KnowledgeBaseID)
+		return errWorkspaceProvenance()
 	}
 	if scope.Channel == "im" {
 		if !types.HasIMKnowledgeScope(ctx) || !types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) {
-			return ErrWorkspaceUnavailable
+			logger.Warnf(ctx, "[IMProjectSource] source ref rejected stage=im_scope kind=%s kb=%s", ref.Kind, ref.KnowledgeBaseID)
+			return errWorkspaceProvenance()
 		}
 	}
 	switch ref.Kind {
 	case types.WorkspaceSourceDocument:
 		document, ok := currentWorkspaceKnowledge(tx, scope, ref)
+		if ctx.Err() != nil {
+			return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+		}
 		if !ok || types.KnowledgeDistributionFingerprint(document) != ref.Version ||
 			types.KnowledgeFingerprint(document) != ref.Digest {
-			return ErrWorkspaceUnavailable
+			logger.Warnf(ctx, "[IMProjectSource] source ref rejected stage=document kb=%s doc=%s current=%t",
+				ref.KnowledgeBaseID, ref.KnowledgeID, ok)
+			return errWorkspaceProvenance()
 		}
 	case types.WorkspaceSourceChunk:
 		document, ok := currentWorkspaceKnowledge(tx, scope, ref)
+		if ctx.Err() != nil {
+			return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+		}
 		if !ok {
-			return ErrWorkspaceUnavailable
+			logger.Warnf(ctx, "[IMProjectSource] source ref rejected stage=chunk_doc kb=%s doc=%s",
+				ref.KnowledgeBaseID, ref.KnowledgeID)
+			return errWorkspaceProvenance()
 		}
 		var chunk types.Chunk
 		if err := tx.Where("id = ? AND tenant_id = ? AND knowledge_id = ? AND knowledge_base_id = ?",
 			ref.ChunkID, scope.TenantID, document.ID, ref.KnowledgeBaseID).Take(&chunk).Error; err != nil ||
 			chunk.DeletedAt.Valid || !chunk.IsEnabled || (chunk.IndexStatus != "" && chunk.IndexStatus != "ready") ||
 			chunk.Content == "" {
-			return ErrWorkspaceUnavailable
+			if ctx.Err() != nil {
+				return errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+			}
+			logger.Warnf(ctx, "[IMProjectSource] source ref rejected stage=chunk kb=%s doc=%s chunk=%s",
+				ref.KnowledgeBaseID, document.ID, ref.ChunkID)
+			return errWorkspaceProvenance()
 		}
 	case types.WorkspaceSourceWiki:
 		_, err := currentWorkspaceWiki(ctx, tx, scope, ref)
@@ -138,13 +168,37 @@ func VerifyWorkspaceSource(ctx context.Context, tx *gorm.DB, scope WorkspaceScop
 func currentWorkspaceWiki(ctx context.Context, tx *gorm.DB, scope WorkspaceScope, ref types.WorkspaceSourceRef) (*types.WikiPage, error) {
 	kb, slug := ref.KnowledgeBaseID, ref.WikiSlug
 	if !workspaceKnowledgeBaseCurrent(tx, scope.TenantID, kb, true) {
-		return nil, ErrWorkspaceUnavailable
+		if ctx.Err() != nil {
+			return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+		}
+		logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=kb_disabled kb=%s slug=%s", kb, slug)
+		return nil, errWorkspaceProvenance()
 	}
 	var page types.WikiPage
 	if err := tx.Where("tenant_id = ? AND knowledge_base_id = ? AND slug = ?", scope.TenantID, kb, slug).
-		Take(&page).Error; err != nil || len(page.SourceRefs) == 0 ||
-		!types.WikiEvidenceCurrent(ctx, tx, scope.TenantID, &page, ref.SourceDocs, ref.WikiVersion, ref.Digest) {
-		return nil, ErrWorkspaceUnavailable
+		Take(&page).Error; err != nil {
+		if ctx.Err() != nil {
+			return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+		}
+		logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=missing_page kb=%s slug=%s", kb, slug)
+		return nil, errWorkspaceProvenance()
+	}
+	// Published zero-source Wiki pages (such as a KB's built-in "index" page or
+	// unbacked concept pages) are explicitly stamped with WikiSourceDocsNone ("[]")
+	// at live read time. Legacy untracked proofs ("") and pages whose previously
+	// recorded source_refs were stripped still fail closed when SourceRefs is empty.
+	if len(page.SourceRefs) == 0 && ref.SourceDocs != types.WikiSourceDocsNone {
+		logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=empty_source_refs kb=%s slug=%s has_docs=%t",
+			kb, slug, ref.SourceDocs != "")
+		return nil, errWorkspaceProvenance()
+	}
+	if !types.WikiEvidenceCurrent(ctx, tx, scope.TenantID, &page, ref.SourceDocs, ref.WikiVersion, ref.Digest) {
+		if ctx.Err() != nil {
+			return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+		}
+		logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=evidence_not_current kb=%s slug=%s status=%s deleted=%t refs=%d",
+			kb, slug, page.Status, page.DeletedAt.Valid, len(page.SourceRefs))
+		return nil, errWorkspaceProvenance()
 	}
 	return &page, nil
 }

@@ -47,7 +47,7 @@ func resolveIMSandboxForExecution(
 	}
 	baseline, ok := imSandboxConfigBaselineFromContext(ctx)
 	if !ok {
-		return nil, SandboxPin{}, errors.New("octo sandbox: configuration baseline unavailable")
+		return nil, SandboxPin{}, fmt.Errorf("octo sandbox: configuration baseline unavailable: %w", types.ErrIMSandboxDenied)
 	}
 	current, err := pin.fingerprint()
 	if err != nil || current != baseline {
@@ -95,7 +95,24 @@ func resolveIMSandboxForExecution(
 }
 
 func (pin validatedIMPin) fingerprint() ([32]byte, error) {
-	raw, err := json.Marshal(pin.config)
+	if pin.config == nil {
+		return [32]byte{}, types.ErrIMSandboxDenied
+	}
+	// Normalize operational knobs that do not weaken sandbox isolation or
+	// runtime identity so editing them takes effect on the next turn instead
+	// of aborting an active turn.
+	normalized := *pin.config
+	normalized.DefaultTimeoutSec = 0
+	normalized.TerminalIdleDisconnectSec = 0
+	normalized.SkillRollout = ""
+	normalized.AllocationMode = ""
+	normalized.UserSandboxEmptyRetentionDays = nil
+	if normalized.Docker != nil {
+		dockerCopy := *normalized.Docker
+		dockerCopy.IdleTTLSeconds = 0
+		normalized.Docker = &dockerCopy
+	}
+	raw, err := json.Marshal(&normalized)
 	if err != nil {
 		return [32]byte{}, types.ErrIMSandboxDenied
 	}
@@ -486,7 +503,7 @@ func (m *imGuardedSandbox) revalidate(ctx context.Context, sessionID string) err
 	if pin.grant.AllowSkills {
 		verifier, ok := imSkillRevalidatorFromContext(ctx)
 		if !ok || verifier == nil {
-			return errors.New("octo sandbox: Skill authorization unavailable")
+			return fmt.Errorf("octo sandbox: Skill authorization unavailable: %w", types.ErrIMSandboxDenied)
 		}
 		if err := verifier(ctx, pin); err != nil {
 			return err

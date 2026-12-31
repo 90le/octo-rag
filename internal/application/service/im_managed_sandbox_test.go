@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -180,6 +181,43 @@ func TestIMManagedSelectionAndPinRace(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, a.pin, pin)
 	receipt.checkedAt = receipt.checkedAt.Add(time.Hour)
+	s.officeChecks.receipts[key] = receipt
+	require.NoError(t, guard.revalidate(checked, "session"))
+	// A newer healthy probe refresh for the same revision/image/platform must
+	// not interrupt an active turn, while rewinding the probe timestamp or
+	// dropping previously verified checks, capabilities or installed digests fails closed.
+	baseNow := s.clock()()
+	s.now = func() time.Time { return baseNow.Add(2 * time.Minute) }
+	refreshed := receipt
+	refreshed.checkedAt = baseNow.Add(2 * time.Minute)
+	refreshed.Checks = maps.Clone(receipt.Checks)
+	refreshed.Capabilities = maps.Clone(receipt.Capabilities)
+	refreshed.installed = maps.Clone(receipt.installed)
+	s.officeChecks.receipts[key] = refreshed
+	require.NoError(t, guard.revalidate(checked, "session"))
+
+	rewound := refreshed
+	rewound.checkedAt = baseNow.Add(-time.Minute)
+	s.officeChecks.receipts[key] = rewound
+	require.ErrorIs(t, guard.revalidate(checked, "session"), types.ErrIMSandboxDenied)
+
+	droppedCheck := refreshed
+	droppedCheck.Checks = maps.Clone(receipt.Checks)
+	droppedCheck.Checks["render-v1"] = false
+	s.officeChecks.receipts[key] = droppedCheck
+	require.ErrorIs(t, guard.revalidate(checked, "session"), types.ErrIMSandboxDenied)
+
+	droppedCap := refreshed
+	droppedCap.Capabilities = map[string]string{}
+	s.officeChecks.receipts[key] = droppedCap
+	require.ErrorIs(t, guard.revalidate(checked, "session"), types.ErrIMSandboxDenied)
+
+	droppedSkill := refreshed
+	droppedSkill.installed = map[string]bool{}
+	s.officeChecks.receipts[key] = droppedSkill
+	require.ErrorIs(t, guard.revalidate(checked, "session"), types.ErrIMSandboxDenied)
+
+	s.now = func() time.Time { return baseNow }
 	s.officeChecks.receipts[key] = receipt
 	require.NoError(t, guard.revalidate(checked, "session"))
 	batch.Action = "revoke"

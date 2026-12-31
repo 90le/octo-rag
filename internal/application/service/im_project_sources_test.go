@@ -1,10 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -565,4 +567,102 @@ func TestIMProjectWikiRebuildRetainsOriginalDocuments(t *testing.T) {
 	bad := refs[0]
 	bad.SourceDocs = types.CanonicalWikiSourceDocs([]string{strings.Repeat("x", 129)})
 	require.ErrorIs(t, validateWorkspaceSourceRef(f.scope, bad), ErrWorkspaceManifest)
+}
+
+func TestIMProjectWikiZeroSourceRefsIndexPageAllowedAndRevoked(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	// Reproduce the production Wiki "index" (NULL source_refs) and zero-ref
+	// concept pages that live Wiki tools legitimately return and record as
+	// WikiSourceDocsNone ("[]").
+	require.NoError(t, f.db.Create(&types.WikiPage{
+		ID: "wiki-index", TenantID: 7, KnowledgeBaseID: "kb", Slug: "index", Title: "Index",
+		PageType: "index", Status: types.WikiPageStatusPublished, Content: "# Directory", Version: 11,
+		SourceRefs: nil, UpdatedAt: time.Now().UTC(),
+	}).Error)
+	require.NoError(t, f.db.Create(&types.WikiPage{
+		ID: "wiki-concept-zero", TenantID: 7, KnowledgeBaseID: "kb", Slug: "concept/zero", Title: "Concept Zero",
+		PageType: "concept", Status: types.WikiPageStatusPublished, Content: "# Concept", Version: 2,
+		SourceRefs: types.StringArray{}, UpdatedAt: time.Now().UTC(),
+	}).Error)
+
+	quality := octobusiness.QualityTurn{
+		Status: "retrieved",
+		Sources: []octobusiness.QualitySource{
+			{Library: "kb", WikiSlug: "index", Version: 11, Digest: types.WikiContentDigest("# Directory"), SourceDocs: types.WikiSourceDocsNone},
+			{Library: "kb", WikiSlug: "concept/zero", Version: 2, Digest: types.WikiContentDigest("# Concept"), SourceDocs: types.WikiSourceDocsNone},
+			{Library: "kb", WikiSlug: "guide", Version: 2, Digest: types.WikiContentDigest("wiki body"), SourceDocs: types.CanonicalWikiSourceDocs([]string{"doc-1"})},
+		},
+	}
+	raw, err := json.Marshal(quality)
+	require.NoError(t, err)
+
+	refs, err := workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
+	require.NoError(t, err)
+	require.Len(t, refs, 3)
+
+	var indexRef types.WorkspaceSourceRef
+	for _, ref := range refs {
+		require.NoError(t, validateWorkspaceSourceRef(f.scope, ref))
+		require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, ref))
+		if ref.WikiSlug == "index" {
+			indexRef = ref
+		}
+	}
+	require.Equal(t, types.WikiSourceDocsNone, indexRef.SourceDocs)
+
+	// Commit a real project revision carrying the zero-ref Wiki index provenance.
+	body := []byte("<html>deck</html>")
+	turn, err := f.store.BeginTurn(f.ctx, f.scope, workspaceRequest("", 1<<20), workingFence, nil)
+	require.NoError(t, err)
+	saved, err := turn.Save(f.ctx, []WorkspaceDelta{{
+		FileID: "deck", Path: "deck.html", Kind: "file", Size: int64(len(body)), SHA256: workspaceDigest(body),
+		SourceRefs: refs,
+		Open:       func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil },
+	}})
+	require.NoError(t, err)
+	require.Len(t, saved.Files, 1)
+
+	// Unpublishing or deleting the index page must still fail closed with
+	// ErrWorkspaceSourceProvenance (and backwards-compatible ErrWorkspaceUnavailable).
+	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-index").UpdateColumn("status", types.WikiPageStatusDraft).Error)
+	err = VerifyWorkspaceSource(f.ctx, f.db, f.scope, indexRef)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-index").UpdateColumn("status", types.WikiPageStatusPublished).Error)
+	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, indexRef))
+
+	require.NoError(t, f.db.Delete(&types.WikiPage{}, "id = ?", "wiki-index").Error)
+	err = VerifyWorkspaceSource(f.ctx, f.db, f.scope, indexRef)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+
+	// Legacy untracked proofs (SourceDocs == "") pointing to a zero-ref page must
+	// still fail closed, and a page whose previously observed source_refs were
+	// later cleared must also fail closed.
+	legacyZero := types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb",
+		WikiSlug: "concept/zero", WikiVersion: 2, Digest: types.WikiContentDigest("# Concept"),
+	}
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyZero), ErrWorkspaceUnavailable)
+
+	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").UpdateColumn("source_refs", types.StringArray{}).Error)
+	for _, ref := range refs {
+		if ref.WikiSlug == "guide" {
+			err = VerifyWorkspaceSource(f.ctx, f.db, f.scope, ref)
+			require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+			require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+		}
+	}
+
+	// Context cancellation or missing DB tx must NOT be misclassified as provenance revocation.
+	canceledCtx, cancel := context.WithCancel(f.ctx)
+	cancel()
+	err = VerifyWorkspaceSource(canceledCtx, f.db, f.scope, indexRef)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, errors.Is(err, ErrWorkspaceSourceProvenance))
+
+	err = VerifyWorkspaceSource(f.ctx, nil, f.scope, indexRef)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.False(t, errors.Is(err, ErrWorkspaceSourceProvenance))
 }

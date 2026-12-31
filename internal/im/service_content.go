@@ -185,6 +185,7 @@ func imAttachmentLimitExceeded(err error) bool {
 		text := strings.ToLower(err.Error())
 		switch text {
 		case "octo attachment exceeds limit", "attachment exceeds limit", "attachment too large",
+			"im attachment limit exceeded",
 			"too many inline images", "too many octo rich-text images", "too many attachments",
 			"inline image exceeds the vision size limit":
 			return true
@@ -223,7 +224,8 @@ func ClassifyIMFailure(err error) (code, userReply string) {
 	switch {
 	case err == nil:
 		return "", imNoAnswerFallback
-	case errors.Is(err, ErrScopeDenied), errors.Is(err, event.ErrCompletionEvidence):
+	case errors.Is(err, ErrScopeDenied), errors.Is(err, event.ErrCompletionEvidence),
+		errors.Is(err, appservice.ErrWorkspaceSourceProvenance):
 		return FailureCodeScopeRevoked, imScopeRevokedFallback
 	case errors.Is(err, types.ErrAgentNoProgress):
 		return FailureCodeNoProgress, "连续尝试没有推进当前目标，已暂停。请补充资料或调整要求后继续。"
@@ -249,8 +251,13 @@ func ClassifyIMFailure(err error) (code, userReply string) {
 	case errors.Is(err, sandbox.ErrIMProjectCapacity), errors.As(err, &quota),
 		has("no space left", "disk quota exceeded"), workspace && has("quota", "capacity", "size limit", "out of space", "insufficient space", "space limit", "空间不足", "容量"):
 		return FailureCodeWorkspaceQuota, "当前工作区存储空间不足，请清理旧文件或稍后重试。"
-	case errors.Is(err, appservice.ErrWorkspaceUnavailable), errors.Is(err, sandbox.ErrIMStopUnconfirmed),
-		errors.Is(err, sandbox.ErrIMSandboxNotFound), errors.Is(err, types.ErrIMSandboxDenied),
+	case errors.Is(err, appservice.ErrWorkspaceUnavailable), errors.Is(err, appservice.ErrWorkspaceConflict),
+		errors.Is(err, appservice.ErrWorkspaceManifest),
+		errors.Is(err, sandbox.ErrIMStopUnconfirmed),
+		errors.Is(err, sandbox.ErrIMSandboxNotFound), errors.Is(err, sandbox.ErrIMDiskLimitUnavailable),
+		errors.Is(err, sandbox.ErrIMOutputLimitUnavailable), errors.Is(err, sandbox.ErrIMProjectInvalid),
+		errors.Is(err, sandbox.ErrIMProjectExists), errors.Is(err, types.ErrIMSandboxDenied),
+		has("octo sandbox:", "im artifact ", "im staged artifact", "im sandbox "),
 		workspace && has("unavailable", "not available", "不可用", "not ready"):
 		return FailureCodeSandboxUnavailable, "隔离工作区暂时不可用，请稍后重试。"
 	case has("context deadline exceeded", "llm timeout", "model timeout", "llm stream stalled"):
@@ -297,7 +304,9 @@ func imLogReason(err error) string {
 
 func recordIMFailure(ctx context.Context, err error) {
 	code, _ := ClassifyIMFailure(err)
-	recordIMFailureCode(ctx, code, errors.Is(err, ErrScopeDenied) && !errors.Is(err, event.ErrCompletionEvidence))
+	revoked := (errors.Is(err, ErrScopeDenied) && !errors.Is(err, event.ErrCompletionEvidence)) ||
+		errors.Is(err, appservice.ErrWorkspaceSourceProvenance)
+	recordIMFailureCode(ctx, code, revoked)
 }
 
 func recordIMFailureCode(ctx context.Context, code string, revoked bool) {

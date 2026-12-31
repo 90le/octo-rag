@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -87,20 +88,59 @@ func (s *sessionService) approvedIMSkillsForConfig(ctx context.Context, grant ty
 	return filterSkillGrants(ctx, s.tenantSkillRepo, grant.TenantID, grant.AgentID, out)
 }
 
-func imSkillFingerprint(rows []*types.TenantSkillEntity) ([32]byte, error) {
-	type entry struct{ ID, Name, Version, Digest, Snapshot, BundleRef, CatalogID, Instructions string }
-	values := make([]entry, 0, len(rows))
+// imSkillIdentity pins the executable archive identity of one admitted IM
+// Skill. Descriptive instructions text is deliberately excluded so prompt
+// edits take effect on the next turn without aborting an in-flight turn.
+type imSkillIdentity struct {
+	ID, Name, Version, Digest, Snapshot, BundleRef, CatalogID string
+}
+
+func imSkillIdentities(rows []*types.TenantSkillEntity) ([]imSkillIdentity, error) {
+	values := make([]imSkillIdentity, 0, len(rows))
 	for _, row := range rows {
 		if row == nil {
-			return [32]byte{}, errors.New("octo sandbox: invalid Skill")
+			return nil, fmt.Errorf("octo sandbox: invalid Skill: %w", types.ErrIMSandboxDenied)
 		}
-		values = append(
-			values,
-			entry{
-				row.ID, row.Name, row.Version, row.BundleSHA256,
-				row.InstalledSnapshotID, row.BundleRef, row.CatalogID, row.Instructions,
-			},
-		)
+		values = append(values, imSkillIdentity{
+			ID: row.ID, Name: row.Name, Version: row.Version, Digest: row.BundleSHA256,
+			Snapshot: row.InstalledSnapshotID, BundleRef: row.BundleRef, CatalogID: row.CatalogID,
+		})
+	}
+	return values, nil
+}
+
+// imSkillsMonotonicallyCover reports whether every Skill admitted at turn start
+// remains enabled, granted and bound to the exact same executable archive.
+// Newly installed or enabled Skills are ignored until the next turn.
+func imSkillsMonotonicallyCover(admitted []imSkillIdentity, fresh []*types.TenantSkillEntity) bool {
+	current, err := imSkillIdentities(fresh)
+	if err != nil {
+		return false
+	}
+	return imSkillIdentitiesMonotonicallyCover(admitted, current)
+}
+
+func imSkillIdentitiesMonotonicallyCover(admitted, current []imSkillIdentity) bool {
+	if len(admitted) == 0 {
+		return true
+	}
+	byName := make(map[string]imSkillIdentity, len(current))
+	for _, item := range current {
+		byName[item.Name] = item
+	}
+	for _, need := range admitted {
+		got, ok := byName[need.Name]
+		if !ok || got != need {
+			return false
+		}
+	}
+	return true
+}
+
+func imSkillFingerprint(rows []*types.TenantSkillEntity) ([32]byte, error) {
+	values, err := imSkillIdentities(rows)
+	if err != nil {
+		return [32]byte{}, err
 	}
 	raw, err := json.Marshal(values)
 	if err != nil {
@@ -128,41 +168,73 @@ func (s *sessionService) withIMSkillsCheck(ctx context.Context, cfg *types.Agent
 	if err != nil {
 		return nil, err
 	}
+	admitted, err := imSkillIdentities(rows)
+	if err != nil {
+		return nil, err
+	}
+	var fingerprint [32]byte
+	if prevAdmitted, ok := imAdmittedSkillsFromContext(ctx); ok {
+		if !imSkillIdentitiesMonotonicallyCover(prevAdmitted, admitted) {
+			logger.Warnf(ctx, "[IMSandbox] skill admission check rejected stage=admitted_subset admitted=%d current=%d",
+				len(prevAdmitted), len(admitted))
+			return nil, fmt.Errorf("octo sandbox: Skill authorization changed: %w", types.ErrIMSandboxDenied)
+		}
+		// Narrow cfg.TenantSkills strictly to the turn's originally admitted set
+		// so Skills enabled mid-turn cannot bypass compatibility or revalidation.
+		byIdentity := make(map[imSkillIdentity]*types.TenantSkillEntity, len(rows))
+		for i, id := range admitted {
+			byIdentity[id] = rows[i]
+		}
+		pinnedRows := make([]*types.TenantSkillEntity, 0, len(prevAdmitted))
+		for _, need := range prevAdmitted {
+			row, exists := byIdentity[need]
+			if !exists || row == nil {
+				logger.Warnf(ctx, "[IMSandbox] skill admission check rejected stage=pin_narrow admitted=%d", len(prevAdmitted))
+				return nil, fmt.Errorf("octo sandbox: Skill authorization changed: %w", types.ErrIMSandboxDenied)
+			}
+			pinnedRows = append(pinnedRows, row)
+		}
+		rows = pinnedRows
+		admitted = prevAdmitted
+		if previous, hasFP := imSkillFingerprintFromContext(ctx); hasFP {
+			fingerprint = previous
+		} else {
+			fingerprint, err = imSkillFingerprint(rows)
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		fingerprint, err = imSkillFingerprint(rows)
+		if err != nil {
+			return nil, err
+		}
+		if previous, ok := imSkillFingerprintFromContext(ctx); ok && previous != fingerprint {
+			logger.Warnf(ctx, "[IMSandbox] skill admission check rejected stage=legacy_fingerprint")
+			return nil, fmt.Errorf("octo sandbox: Skill authorization changed: %w", types.ErrIMSandboxDenied)
+		}
+	}
 	if len(rows) == 0 {
 		// Enabling the channel capability does not imply that an administrator
 		// has installed a Skill. Keep ordinary QA and the independent shell
 		// available while exposing no Skill tools for this turn.
 		cfg.SkillsEnabled = false
+		cfg.TenantSkills = nil
 		cfg.AllowedSkills = nil
-		cfg.PinnedSkillNames = nil
-	}
-	cfg.TenantSkills = rows
-	allowedNames := make([]string, 0, len(rows))
-	for _, row := range rows {
-		allowedNames = append(allowedNames, row.Name)
-	}
-	if len(allowedNames) == 0 {
 		cfg.PinnedSkillNames = nil
 	} else {
-		cfg.PinnedSkillNames = pinPreservingRequestOrder(cfg.PinnedSkillNames, allowedNames)
-	}
-	if mode == "selected" {
-		cfg.AllowedSkills = nil
+		cfg.TenantSkills = rows
+		allowedNames := make([]string, 0, len(rows))
 		for _, row := range rows {
-			cfg.AllowedSkills = append(cfg.AllowedSkills, row.Name)
+			allowedNames = append(allowedNames, row.Name)
 		}
-		if len(rows) == 0 {
-			cfg.SkillsEnabled = false
+		cfg.PinnedSkillNames = pinPreservingRequestOrder(cfg.PinnedSkillNames, allowedNames)
+		if mode == "selected" {
+			cfg.AllowedSkills = allowedNames
 		}
-	}
-	fingerprint, err := imSkillFingerprint(rows)
-	if err != nil {
-		return nil, err
-	}
-	if previous, ok := imSkillFingerprintFromContext(ctx); ok && previous != fingerprint {
-		return nil, errors.New("octo sandbox: Skill authorization changed")
 	}
 	ctx = withIMSkillFingerprint(ctx, fingerprint)
+	ctx = withIMAdmittedSkills(ctx, admitted)
 	return withIMSkillRevalidator(ctx, func(checkCtx context.Context, pin validatedIMPin) error {
 		if !pin.grant.AllowSkills || pin.grant.TenantID != grant.TenantID || pin.grant.ConfigID != grant.ConfigID ||
 			pin.grant.AgentID != grant.AgentID || pin.grant.SessionID != grant.SessionID {
@@ -172,9 +244,9 @@ func (s *sessionService) withIMSkillsCheck(ctx context.Context, cfg *types.Agent
 		if err != nil {
 			return err
 		}
-		sum, err := imSkillFingerprint(fresh)
-		if err != nil || sum != fingerprint {
-			return errors.New("octo sandbox: Skill authorization changed")
+		if !imSkillsMonotonicallyCover(admitted, fresh) {
+			logger.Warnf(checkCtx, "[IMSandbox] skill revalidation rejected admitted=%d fresh=%d", len(admitted), len(fresh))
+			return fmt.Errorf("octo sandbox: Skill authorization changed: %w", types.ErrIMSandboxDenied)
 		}
 		return nil
 	}), nil
@@ -193,7 +265,7 @@ func (s *agentService) authorizeIMSkillSource(ctx context.Context, sessionID str
 	}
 	check, ok := imSkillRevalidatorFromContext(ctx)
 	if !ok || check == nil {
-		return errors.New("octo sandbox: Skill authorization unavailable")
+		return fmt.Errorf("octo sandbox: Skill authorization unavailable: %w", types.ErrIMSandboxDenied)
 	}
 	return check(ctx, pin)
 }

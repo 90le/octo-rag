@@ -739,6 +739,8 @@ func (s *Service) finishIMProjectTurn(
 	manifest, changed, finishErr := turn.Finish(ctx)
 	stopUnconfirmed := false
 	if finishErr != nil {
+		logger.Warnf(ctx, "[IM] project turn finish failed changed=%t has_manifest=%t reason_code=%s",
+			changed, manifest != nil, imLogReason(finishErr))
 		if !changed || manifest == nil {
 			s.abortIMProjectTurn(ctx, turn)
 			return ctx, answer, finishErr

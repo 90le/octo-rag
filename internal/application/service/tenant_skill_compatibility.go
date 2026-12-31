@@ -34,7 +34,7 @@ func (s *TenantSkillService) AssessInstalledSkill(
 		return denied, nil
 	}
 	if env.Channel == "octo-im" && a.Config.IMManagedSandbox != nil {
-		if !s.liveManagedRuntime(ctx, &a, env) {
+		if !s.liveManagedRuntime(ctx, &a, env, name) {
 			return denied, nil
 		}
 	} else if a.Config.SandboxConfigID != env.ConfigID {
@@ -185,7 +185,7 @@ func (s *TenantSkillService) skillRuntimeTargets(ctx context.Context, tenant uin
 // liveManagedRuntime honors an already selected IM candidate, never a
 // proposed fallback. Both the native grant and the bound session must still
 // approve exactly this installation, its agent, channel and probe receipt.
-func (s *TenantSkillService) liveManagedRuntime(ctx context.Context, a *types.CustomAgent, env skillruntime.Environment) bool {
+func (s *TenantSkillService) liveManagedRuntime(ctx context.Context, a *types.CustomAgent, env skillruntime.Environment, skillName string) bool {
 	grant, ok := types.IMSandboxGrantFromContext(ctx)
 	fingerprint, verified := imSkillFingerprintFromContext(ctx)
 	if !ok || !verified || !grant.ManagedRequired || !grant.ManagedSelected || !grant.AllowSkills || grant.Revalidate == nil ||
@@ -201,6 +201,14 @@ func (s *TenantSkillService) liveManagedRuntime(ctx context.Context, a *types.Cu
 		return false
 	}
 	var current [32]byte
-	chosen, _, err := s.matchIMOffice(ctx, a, []string{env.ConfigID}, env.ConfigID, true, &current)
-	return err == nil && chosen == env.ConfigID && current == fingerprint && grant.Revalidate(ctx) == nil
+	var currentSkills []imSkillIdentity
+	chosen, _, err := s.matchIMOffice(ctx, a, []string{env.ConfigID}, env.ConfigID, true, &current, &currentSkills)
+	if err != nil || chosen != env.ConfigID || grant.Revalidate(ctx) != nil {
+		return false
+	}
+	if admitted, hasAdmitted := imAdmittedSkillsFromContext(ctx); hasAdmitted {
+		return imSkillIdentitiesMonotonicallyCover(admitted, currentSkills) &&
+			slices.ContainsFunc(admitted, func(id imSkillIdentity) bool { return id.Name == skillName })
+	}
+	return current == fingerprint
 }

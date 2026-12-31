@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/answerevidence"
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/sandbox"
@@ -82,12 +83,21 @@ func TestIMStability(t *testing.T) {
 		}{
 			{ErrScopeDenied, "scope_revoked"},
 			{event.ErrCompletionEvidence, "scope_revoked"},
+			{errors.Join(appservice.ErrWorkspaceUnavailable, appservice.ErrWorkspaceSourceProvenance), "scope_revoked"},
 			{context.DeadlineExceeded, "llm_timeout"},
 			{context.Canceled, "task_cancelled"},
 			{sandbox.ErrIMDiskLimitUnavailable, "sandbox_unavailable"},
+			{errors.New("octo sandbox: Skill authorization changed"), "sandbox_unavailable"},
+			{errors.New("im artifact listing failed"), "sandbox_unavailable"},
+			{errors.Join(appservice.ErrWorkspaceUnavailable, context.Canceled), "task_cancelled"},
+			{errors.Join(appservice.ErrWorkspaceUnavailable, context.DeadlineExceeded), "llm_timeout"},
+			{appservice.ErrWorkspaceConflict, "sandbox_unavailable"},
+			{appservice.ErrWorkspaceManifest, "sandbox_unavailable"},
+			{sandbox.ErrIMProjectInvalid, "sandbox_unavailable"},
 			{sandbox.ErrIMProjectCapacity, "workspace_quota"},
 			{types.NewStorageQuotaExceededError(), "workspace_quota"},
 			{errors.New("attachment exceeds the 20 MiB limit"), "attachment_limit"},
+			{errors.New("IM attachment limit exceeded"), "attachment_limit"},
 			{errors.New("upstream HTTP 502"), "provider_error"},
 			{errors.New("HTTP 429"), "provider_error"},
 			{errors.New("status code: 503"), "provider_error"},
@@ -116,6 +126,10 @@ func TestIMStability(t *testing.T) {
 			}
 		}
 		require.Len(t, replies, 8)
+		provenanceCtx := WithIMFailure(t.Context(), errors.New("im artifact listing failed"))
+		require.Equal(t, FailureCodeSandboxUnavailable, FailureCodeFromContext(provenanceCtx))
+		recordIMFailure(provenanceCtx, appservice.ErrWorkspaceSourceProvenance)
+		require.Equal(t, FailureCodeScopeRevoked, FailureCodeFromContext(provenanceCtx))
 		code, reply := ClassifyIMFailure(errors.New("unexpected request id 50291 private-marker"))
 		require.Empty(t, code)
 		require.Equal(t, imErrorFallback, reply)
