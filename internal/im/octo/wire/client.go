@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -19,20 +20,66 @@ import (
 // vars so local protocol tests can exercise fast dead-connection detection and
 // backpressure without sleeping tens of seconds.
 var (
-	wsConnectReadDeadline = 15 * time.Second
-	wsHeartbeatInterval   = 30 * time.Second
-	wsReadDeadline        = 45 * time.Second
-	wsWriteDeadline       = 10 * time.Second
+	wsConnectReadDeadline   = 15 * time.Second
+	wsHeartbeatInterval     = 10 * time.Second
+	wsReadDeadline          = 30 * time.Second
+	wsWriteDeadline         = 10 * time.Second
+	wsIntakeDispatchTimeout = 15 * time.Second
 
 	wsNormalIntakeWorkers  = 8
 	wsFastIntakeWorkers    = 8
 	wsChannelQueueCapacity = 64
 	wsIntakeEnqueueTimeout = 5 * time.Second
+
+	// ErrHeartbeatTimeout is returned when a connection fails to receive an
+	// explicit 0x80 PONG before the next ping interval elapses.
+	ErrHeartbeatTimeout = errors.New("Octo heartbeat timeout")
+	// ErrIntakeTimeout is returned when a single inbound dispatch exceeds
+	// wsIntakeDispatchTimeout without completing. No RECVACK is emitted.
+	ErrIntakeTimeout = errors.New("octo inbound intake timed out")
 )
 
+// ConnectionStats records wait-free, body-free transport health indicators.
+type ConnectionStats struct {
+	LastFrameUnixNano atomic.Int64
+	LastPongUnixNano  atomic.Int64
+	LastAckUnixNano   atomic.Int64
+	HeartbeatFailures atomic.Int64
+	IntakeTimeouts    atomic.Int64
+	IntakeQueueDepth  atomic.Int64
+	ReconnectCount    atomic.Int64
+
+	oldestMu    sync.RWMutex
+	oldestProbe func() int64
+}
+
+func (s *ConnectionStats) setOldestProbe(fn func() int64) {
+	if s == nil {
+		return
+	}
+	s.oldestMu.Lock()
+	s.oldestProbe = fn
+	s.oldestMu.Unlock()
+}
+
+// IntakeOldestWaitMs returns the age in milliseconds of the oldest queued
+// inbound frame across the active connection's intake pools.
+func (s *ConnectionStats) IntakeOldestWaitMs() int64 {
+	if s == nil {
+		return 0
+	}
+	s.oldestMu.RLock()
+	fn := s.oldestProbe
+	s.oldestMu.RUnlock()
+	if fn == nil {
+		return 0
+	}
+	return fn()
+}
+
 // Credentials is obtained from the authenticated Octo register API, not a message.
-// DeviceID is optional; when set it gives the WuKongIM session a stable client
-// identifier across reconnects instead of a fresh random ID every time.
+// DeviceID is optional; when empty a fresh random identifier ending in "W" is
+// generated for every connection so stale session slots do not collide.
 type Credentials struct{ UID, Token, URL, DeviceID string }
 
 // RunConnection runs one authenticated connection. The caller owns reconnect and
@@ -40,6 +87,12 @@ type Credentials struct{ UID, Token, URL, DeviceID string }
 // returns nil. An error closes the connection without acknowledging that message.
 // This layer does not execute an Agent, decide KB access, or log message bodies.
 func RunConnection(ctx context.Context, creds Credentials, dispatch func(context.Context, *Message) error, onReady ...func()) error {
+	return RunConnectionWithStats(ctx, creds, nil, dispatch, onReady...)
+}
+
+// RunConnectionWithStats behaves identically to RunConnection while updating
+// optional body-free transport metrics in stats.
+func RunConnectionWithStats(ctx context.Context, creds Credentials, stats *ConnectionStats, dispatch func(context.Context, *Message) error, onReady ...func()) error {
 	if dispatch == nil || creds.UID == "" || creds.Token == "" {
 		return errors.New("Octo connection requires identity and dispatch")
 	}
@@ -55,7 +108,7 @@ func RunConnection(ctx context.Context, creds Credentials, dispatch func(context
 	if err != nil {
 		return errors.New("Octo WebSocket connection failed")
 	}
-	return runConnection(ctx, conn, creds, dispatch, onReady...)
+	return runConnectionWithStats(ctx, conn, creds, stats, dispatch, onReady...)
 }
 
 // isRelayWakeupFrame identifies bot messages arriving in a subarea (channel
@@ -69,12 +122,14 @@ func isRelayWakeupFrame(msg *Message) bool {
 // WebSocket read goroutine never blocks on HTTP auth or database persistence.
 // RECVACK is sent strictly after dispatch returns nil (Invariant #11).
 type wsIntakePool struct {
-	ctx            context.Context
-	dispatch       func(context.Context, *Message) error
-	writeAck       func(*Message) error
-	onError        func(error)
-	queueCap       int
-	enqueueTimeout time.Duration
+	ctx             context.Context
+	dispatch        func(context.Context, *Message) error
+	writeAck        func(*Message) error
+	onError         func(error)
+	stats           *ConnectionStats
+	queueCap        int
+	enqueueTimeout  time.Duration
+	dispatchTimeout time.Duration
 
 	sem   chan struct{}
 	mu    sync.Mutex
@@ -82,14 +137,20 @@ type wsIntakePool struct {
 	wg    sync.WaitGroup
 }
 
+type wsIntakeItem struct {
+	msg        *Message
+	enqueuedAt time.Time
+}
+
 type wsIntakeLane struct {
-	queue  []*Message
+	queue  []wsIntakeItem
 	active bool
 }
 
 func newWSIntakePool(
 	ctx context.Context,
 	workers int,
+	stats *ConnectionStats,
 	dispatch func(context.Context, *Message) error,
 	writeAck func(*Message) error,
 	onError func(error),
@@ -98,15 +159,49 @@ func newWSIntakePool(
 		workers = 1
 	}
 	return &wsIntakePool{
-		ctx:            ctx,
-		dispatch:       dispatch,
-		writeAck:       writeAck,
-		onError:        onError,
-		queueCap:       wsChannelQueueCapacity,
-		enqueueTimeout: wsIntakeEnqueueTimeout,
-		sem:            make(chan struct{}, workers),
-		lanes:          make(map[string]*wsIntakeLane),
+		ctx:             ctx,
+		dispatch:        dispatch,
+		writeAck:        writeAck,
+		onError:         onError,
+		stats:           stats,
+		queueCap:        wsChannelQueueCapacity,
+		enqueueTimeout:  wsIntakeEnqueueTimeout,
+		dispatchTimeout: wsIntakeDispatchTimeout,
+		sem:             make(chan struct{}, workers),
+		lanes:           make(map[string]*wsIntakeLane),
 	}
+}
+
+func (p *wsIntakePool) oldestWaitMs(now time.Time) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var oldest time.Time
+	for _, lane := range p.lanes {
+		if len(lane.queue) == 0 {
+			continue
+		}
+		ts := lane.queue[0].enqueuedAt
+		if oldest.IsZero() || ts.Before(oldest) {
+			oldest = ts
+		}
+	}
+	if oldest.IsZero() {
+		return 0
+	}
+	ms := now.Sub(oldest).Milliseconds()
+	if ms < 0 {
+		return 0
+	}
+	return ms
+}
+
+func (p *wsIntakePool) dropQueueLocked(laneKey string, lane *wsIntakeLane) {
+	if n := len(lane.queue); n > 0 && p.stats != nil {
+		p.stats.IntakeQueueDepth.Add(-int64(n))
+	}
+	lane.active = false
+	lane.queue = nil
+	delete(p.lanes, laneKey)
 }
 
 func (p *wsIntakePool) enqueue(laneKey string, msg *Message) error {
@@ -124,7 +219,10 @@ func (p *wsIntakePool) enqueue(laneKey string, msg *Message) error {
 			p.lanes[laneKey] = lane
 		}
 		if len(lane.queue) < p.queueCap {
-			lane.queue = append(lane.queue, msg)
+			lane.queue = append(lane.queue, wsIntakeItem{msg: msg, enqueuedAt: time.Now()})
+			if p.stats != nil {
+				p.stats.IntakeQueueDepth.Add(1)
+			}
 			if !lane.active {
 				lane.active = true
 				p.wg.Add(1)
@@ -150,40 +248,35 @@ func (p *wsIntakePool) drainLane(laneKey string, lane *wsIntakeLane) {
 	for {
 		p.mu.Lock()
 		if p.ctx.Err() != nil || len(lane.queue) == 0 {
-			lane.active = false
-			if len(lane.queue) == 0 || p.ctx.Err() != nil {
-				lane.queue = nil
-				delete(p.lanes, laneKey)
-			}
+			p.dropQueueLocked(laneKey, lane)
 			p.mu.Unlock()
 			return
 		}
-		msg := lane.queue[0]
-		lane.queue[0] = nil
+		item := lane.queue[0]
+		lane.queue[0] = wsIntakeItem{}
 		lane.queue = lane.queue[1:]
+		if p.stats != nil {
+			p.stats.IntakeQueueDepth.Add(-1)
+		}
 		p.mu.Unlock()
 
 		select {
 		case p.sem <- struct{}{}:
 		case <-p.ctx.Done():
 			p.mu.Lock()
-			lane.active = false
-			lane.queue = nil
-			delete(p.lanes, laneKey)
+			p.dropQueueLocked(laneKey, lane)
 			p.mu.Unlock()
 			return
 		}
 
-		err := p.processOne(msg)
+		err := p.processOne(item.msg)
 		<-p.sem
 		if err != nil {
 			if p.ctx.Err() == nil {
 				p.onError(err)
 			}
 			p.mu.Lock()
-			lane.active = false
-			lane.queue = nil
-			delete(p.lanes, laneKey)
+			p.dropQueueLocked(laneKey, lane)
 			p.mu.Unlock()
 			return
 		}
@@ -194,8 +287,30 @@ func (p *wsIntakePool) processOne(msg *Message) error {
 	if err := p.ctx.Err(); err != nil {
 		return err
 	}
-	if err := p.dispatch(p.ctx, msg); err != nil {
-		return errors.New("octo inbound was not accepted")
+	msgCtx, cancel := context.WithTimeout(p.ctx, p.dispatchTimeout)
+	defer cancel()
+
+	// Guard dispatch behind a select so a hung or context-ignoring call cannot
+	// wedge this lane or stall channel shutdown past the timeout. No RECVACK is
+	// ever written unless dispatch explicitly returns nil before cancellation.
+	done := make(chan error, 1)
+	go func() {
+		done <- p.dispatch(msgCtx, msg)
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			return errors.New("octo inbound was not accepted")
+		}
+	case <-msgCtx.Done():
+		if p.ctx.Err() != nil {
+			return p.ctx.Err()
+		}
+		if p.stats != nil {
+			p.stats.IntakeTimeouts.Add(1)
+		}
+		return fmt.Errorf("%w (channel_type=%d)", ErrIntakeTimeout, msg.ChannelType)
 	}
 	if err := p.ctx.Err(); err != nil {
 		return err
@@ -220,6 +335,10 @@ func (p *wsIntakePool) wait(maxWait time.Duration) {
 // runConnection owns an already-upgraded socket. Kept separate for local
 // protocol/lifecycle tests; public callers cannot override the approved WSS host.
 func runConnection(ctx context.Context, conn *websocket.Conn, creds Credentials, dispatch func(context.Context, *Message) error, onReady ...func()) error {
+	return runConnectionWithStats(ctx, conn, creds, nil, dispatch, onReady...)
+}
+
+func runConnectionWithStats(ctx context.Context, conn *websocket.Conn, creds Credentials, stats *ConnectionStats, dispatch func(context.Context, *Message) error, onReady ...func()) error {
 	defer conn.Close()
 	connectDeadline := wsConnectReadDeadline
 	heartbeatInterval := wsHeartbeatInterval
@@ -239,10 +358,11 @@ func runConnection(ctx context.Context, conn *websocket.Conn, creds Credentials,
 	defer cancelConn()
 
 	var (
-		errMu       sync.Mutex
-		asyncErr    error
-		failOnce    sync.Once
-		readRefresh = func() {
+		errMu        sync.Mutex
+		asyncErr     error
+		failOnce     sync.Once
+		awaitingPong atomic.Bool
+		readRefresh  = func() {
 			_ = conn.SetReadDeadline(time.Now().Add(readDeadline))
 		}
 	)
@@ -272,11 +392,20 @@ func runConnection(ctx context.Context, conn *websocket.Conn, creds Credentials,
 		if err := write(ack); err != nil {
 			return errors.New("octo acknowledgment failed")
 		}
+		if stats != nil {
+			stats.LastAckUnixNano.Store(time.Now().UnixNano())
+		}
 		return nil
 	}
 
-	normalIntake := newWSIntakePool(connCtx, wsNormalIntakeWorkers, dispatch, writeAck, recordAsyncErr)
-	fastIntake := newWSIntakePool(connCtx, wsFastIntakeWorkers, dispatch, writeAck, recordAsyncErr)
+	normalIntake := newWSIntakePool(connCtx, wsNormalIntakeWorkers, stats, dispatch, writeAck, recordAsyncErr)
+	fastIntake := newWSIntakePool(connCtx, wsFastIntakeWorkers, stats, dispatch, writeAck, recordAsyncErr)
+	if stats != nil {
+		stats.setOldestProbe(func() int64 {
+			now := time.Now()
+			return max(normalIntake.oldestWaitMs(now), fastIntake.oldestWaitMs(now))
+		})
+	}
 
 	done := make(chan struct{})
 	var hbWG sync.WaitGroup
@@ -290,6 +419,9 @@ func runConnection(ctx context.Context, conn *websocket.Conn, creds Credentials,
 		}
 		normalIntake.wait(waitBudget)
 		fastIntake.wait(waitBudget)
+		if stats != nil {
+			stats.setOldestProbe(nil)
+		}
 	}()
 	go func() {
 		select {
@@ -345,9 +477,8 @@ func runConnection(ctx context.Context, conn *websocket.Conn, creds Credentials,
 			if n == 0 {
 				break
 			}
-			if ready {
-				// Any valid incoming frame proves the socket is alive.
-				readRefresh()
+			if ready && stats != nil {
+				stats.LastFrameUnixNano.Store(time.Now().UnixNano())
 			}
 			switch header >> 4 {
 			case 2:
@@ -373,6 +504,16 @@ func runConnection(ctx context.Context, conn *websocket.Conn, creds Credentials,
 						case <-connCtx.Done():
 							return
 						case <-timer.C:
+							// Match dsh-channel-octo: require an explicit 0x80 PONG
+							// before the next tick; arbitrary frames never prove liveness.
+							if awaitingPong.Load() {
+								if stats != nil {
+									stats.HeartbeatFailures.Add(1)
+								}
+								recordAsyncErr(ErrHeartbeatTimeout)
+								return
+							}
+							awaitingPong.Store(true)
 							if write([]byte{0x70}) != nil {
 								_ = conn.Close()
 								return
@@ -383,6 +524,10 @@ func runConnection(ctx context.Context, conn *websocket.Conn, creds Credentials,
 			case 8:
 				if !ready {
 					return ErrProtocol
+				}
+				awaitingPong.Store(false)
+				if stats != nil {
+					stats.LastPongUnixNano.Store(time.Now().UnixNano())
 				}
 				readRefresh()
 			case 7:

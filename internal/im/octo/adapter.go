@@ -80,6 +80,18 @@ type Adapter struct {
 	retryMu                sync.Mutex
 	retrySchedule          map[string]time.Time
 	retryWake              chan struct{}
+	wsStats                wire.ConnectionStats
+	dropDiagMu             sync.Mutex
+	dropDiagAt             map[string]time.Time
+	lastAcceptedNano       atomic.Int64
+	lastDropNano           atomic.Int64
+	lastDropReason         atomic.Value
+	reconnectSyncMu        sync.Mutex
+	reconnectSyncCh        chan struct{}
+	recentDMMu             sync.Mutex
+	recentDMPeers          map[string]time.Time
+	execPoolMu             sync.Mutex
+	execPool               *asyncDispatchPool
 	testTimings            *adapterTestTimings
 }
 

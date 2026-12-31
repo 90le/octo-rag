@@ -7,12 +7,14 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octointegration"
+	"github.com/Tencent/WeKnora/internal/utils"
 )
 
 const groupQuestionSyncInterval = 12 * time.Second
@@ -36,30 +38,160 @@ type groupQuestionScope struct {
 
 // This is a second delivery path for fresh messages missed by the realtime
 // receiver. Each process starts at the recent head and skips pre-start history.
+// On WS reconnect, it wakes immediately and also catches up eligible DM peers.
 // The normal inbox owns deduplication across realtime delivery and recovery.
 func (a *Adapter) runGroupQuestionSync(
 	ctx context.Context, account string, route func(context.Context, *im.IncomingMessage) error,
 ) {
 	started := time.Now()
 	var cursors map[string]uint32
+	var dmCursors map[string]uint32
+	reconnectCh := a.reconnectSyncChan()
 	ticker := time.NewTicker(groupQuestionSyncInterval)
 	defer ticker.Stop()
 	for {
+		isReconnect := false
 		select {
 		case <-ctx.Done():
 			return
+		case <-reconnectCh:
+			isReconnect = true
 		case <-ticker.C:
-			if a.RuntimeStatus().State != "online" {
-				continue
-			}
-			scopes, err := a.groupQuestionSyncScopes(ctx, account)
-			if err != nil {
-				logger.Debugf(ctx, "[IM] Octo group recovery scope list unavailable")
-				continue
-			}
+		}
+		if a.RuntimeStatus().State != "online" {
+			continue
+		}
+		scopes, err := a.groupQuestionSyncScopes(ctx, account)
+		if err != nil {
+			logger.Debugf(ctx, "[IM] Octo group recovery scope list unavailable")
+		} else {
 			cursors = a.pollGroupQuestionScopes(ctx, scopes, cursors, started, route)
 		}
+		if isReconnect {
+			dmCursors = a.pollReconnectDMPeers(ctx, dmCursors, started, route)
+		}
 	}
+}
+
+func (a *Adapter) eligibleDMPeers(ctx context.Context) []string {
+	if a == nil || a.db == nil || a.channelID == "" || a.tenantID == 0 {
+		return nil
+	}
+	var channel im.IMChannel
+	if err := a.db.WithContext(ctx).Select("credentials", "knowledge_base_id", "enabled").
+		Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", a.channelID, a.tenantID).
+		First(&channel).Error; err != nil || !channel.Enabled {
+		return nil
+	}
+	cfg, err := im.ParseCredentials(channel.Credentials)
+	if err != nil {
+		return nil
+	}
+	policy, err := im.ReadOctoPrivatePolicy(&channel, cfg)
+	if err != nil || policy.Mode == "disabled" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 8)
+	add := func(raw string) {
+		uid := raw
+		if strings.HasPrefix(uid, utils.EncPrefix) {
+			decrypted, decErr := utils.DecryptStoredSecret(uid)
+			if decErr != nil || decrypted == "" {
+				return
+			}
+			uid = decrypted
+		}
+		if uid == "" || uid == a.uid {
+			return
+		}
+		if _, dup := seen[uid]; dup {
+			return
+		}
+		seen[uid] = struct{}{}
+		out = append(out, uid)
+	}
+	add(a.verifiedOwner)
+	for _, uid := range policy.AllowedUIDs {
+		add(uid)
+	}
+	for _, uid := range a.snapshotRecentDMPeers() {
+		add(uid)
+	}
+	return out
+}
+
+func (a *Adapter) pollReconnectDMPeers(
+	ctx context.Context,
+	previous map[string]uint32,
+	started time.Time,
+	route func(context.Context, *im.IncomingMessage) error,
+) map[string]uint32 {
+	peers := a.eligibleDMPeers(ctx)
+	if len(peers) == 0 {
+		return previous
+	}
+	next := make(map[string]uint32, len(peers))
+	for _, peer := range peers {
+		seq, err := a.syncDMQuestions(ctx, peer, previous[peer], started, route)
+		next[peer] = seq
+		if err != nil {
+			logger.Debugf(ctx, "[IM] Octo reconnect DM recovery incomplete (channel=%s)", a.channelID)
+		}
+	}
+	return next
+}
+
+func (a *Adapter) syncDMQuestions(
+	ctx context.Context, peerUID string, cursor uint32, cutoff time.Time,
+	route func(context.Context, *im.IncomingMessage) error,
+) (uint32, error) {
+	if peerUID == "" || peerUID == a.uid || cursor == math.MaxUint32 {
+		return cursor, nil
+	}
+	var page struct {
+		Messages []syncedGroupMessage `json:"messages"`
+	}
+	start := uint32(0)
+	if cursor > 0 {
+		start = cursor + 1
+	}
+	request := map[string]any{
+		"channel_id": peerUID, "channel_type": 1, "start_message_seq": start,
+		"end_message_seq": 0, "limit": 25, "pull_mode": 1,
+	}
+	pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err := a.api.request(pollCtx, http.MethodPost, "/v1/bot/messages/sync", request, &page)
+	cancel()
+	if err != nil {
+		return cursor, err
+	}
+	slices.SortFunc(page.Messages, func(x, y syncedGroupMessage) int {
+		switch {
+		case x.Sequence < y.Sequence:
+			return -1
+		case x.Sequence > y.Sequence:
+			return 1
+		default:
+			return 0
+		}
+	})
+	for _, entry := range page.Messages {
+		if entry.Sequence <= cursor {
+			continue
+		}
+		// Only recover incoming human/peer messages sent to this Bot on the DM lane.
+		if entry.Sender == peerUID && entry.Sender != a.uid && (entry.Kind == 0 || entry.Kind == 1) &&
+			(entry.Channel == "" || entry.Channel == peerUID || entry.Channel == a.uid) {
+			entry.Channel = peerUID
+			entry.Kind = 1
+			if err := a.acceptSyncedMessage(ctx, entry, cutoff, "octo_dm_sync_recovered", route); err != nil {
+				return cursor, err
+			}
+		}
+		cursor = entry.Sequence
+	}
+	return cursor, nil
 }
 
 // Derive the cutoff from durable grants each tick. A grant can be made
@@ -165,6 +297,13 @@ func (a *Adapter) acceptSyncedGroupQuestion(
 	ctx context.Context, entry syncedGroupMessage, cutoff time.Time,
 	route func(context.Context, *im.IncomingMessage) error,
 ) error {
+	return a.acceptSyncedMessage(ctx, entry, cutoff, "octo_group_sync_recovered", route)
+}
+
+func (a *Adapter) acceptSyncedMessage(
+	ctx context.Context, entry syncedGroupMessage, cutoff time.Time, markerKey string,
+	route func(context.Context, *im.IncomingMessage) error,
+) error {
 	id := wire.ReadID(entry.ID)
 	if id == "" || flag(entry.Deleted) || int64(entry.Timestamp) <= cutoff.Unix() ||
 		entry.Sender == a.uid || entry.Setting&2 != 0 || len(entry.Payload) == 0 {
@@ -193,6 +332,8 @@ func (a *Adapter) acceptSyncedGroupQuestion(
 	if err := a.inboxQuery(ctx, msg.MessageID).Count(&retained).Error; err != nil || retained != 0 {
 		return err
 	}
-	msg.Extra["octo_group_sync_recovered"] = "true"
+	if markerKey != "" {
+		msg.Extra[markerKey] = "true"
+	}
 	return a.accept(ctx, msg, route)
 }

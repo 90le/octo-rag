@@ -131,11 +131,13 @@ func NewFactoryWithProductExecutorAndProject(
 			}()
 			go adapter.retryDeliveries(runCtx)
 			go adapter.runGroupQuestionSync(runCtx, account, routedHandler)
-			err := adapter.Run(runCtx, func(_ context.Context, msg *im.IncomingMessage) error {
-				// A transient socket reconnect must not cancel already admitted QA.
-				// The channel lifecycle still cancels work when the channel stops.
-				err := adapter.accept(runCtx, msg, routedHandler)
+			err := adapter.Run(runCtx, func(connCtx context.Context, msg *im.IncomingMessage) error {
+				// Use connCtx for bounded auth + durable inbox persistence so a dead
+				// or closing socket cancels stalled intake immediately, while already
+				// persisted turns run under runCtx across transient WS reconnects.
+				err := adapter.acceptDurableAsync(connCtx, runCtx, msg, routedHandler)
 				if errors.Is(err, im.ErrScopeDenied) {
+					adapter.recordInboundDrop(connCtx, "scope_denied", msg.ChatType)
 					return nil
 				} // intentional silent rejection
 				return err
