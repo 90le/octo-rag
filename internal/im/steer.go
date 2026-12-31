@@ -94,7 +94,9 @@ type activeSteerTurn struct {
 	adapter         Adapter
 	channel         *IMChannel
 	progress        ProcessingProgress
+	hasChildTasks   func() bool
 	sealed          bool
+	reserving       chan struct{}
 	steerCount      int
 	genCancel       context.CancelFunc
 	pending         []steeredFollowup
@@ -111,20 +113,30 @@ func (t *activeSteerTurn) seal() {
 }
 
 // sealIfIdle atomically transitions the turn to sealed only when no accepted
-// follow-ups are pending. If pending follow-ups exist, it returns false so the
-// generation loop merges and processes them rather than dropping them.
+// or in-flight steer reservations are pending. If pending follow-ups exist, it
+// returns false so the generation loop merges and processes them rather than
+// dropping them.
 func (t *activeSteerTurn) sealIfIdle() bool {
 	if t == nil {
 		return true
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if len(t.pending) > 0 {
-		return false
+	for {
+		t.mu.Lock()
+		if t.reserving != nil {
+			wait := t.reserving
+			t.mu.Unlock()
+			<-wait
+			continue
+		}
+		if len(t.pending) > 0 {
+			t.mu.Unlock()
+			return false
+		}
+		t.sealed = true
+		t.genCancel = nil
+		t.mu.Unlock()
+		return true
 	}
-	t.sealed = true
-	t.genCancel = nil
-	return true
 }
 
 func (t *activeSteerTurn) isSealed() bool {
@@ -225,6 +237,12 @@ func (t *activeSteerTurn) acceptFollowup(
 	}
 	// Fast pre-check before live verification.
 	t.mu.Lock()
+	if t.hasChildTasks != nil && t.hasChildTasks() {
+		t.sealed = true
+		t.genCancel = nil
+		t.mu.Unlock()
+		return false, nil
+	}
 	if t.sealed || t.steerCount >= maxSteersPerTurn || t.genCancel == nil {
 		t.mu.Unlock()
 		return false, nil
@@ -260,9 +278,49 @@ func (t *activeSteerTurn) acceptFollowup(
 		}
 	}
 
-	// Atomically reserve steer slot and take ownership of the obsolete cancel func.
+	// Atomically reserve steer ownership and take the obsolete cancel func.
+	// While reserving is active, sealIfIdle waits for commit/rollback so
+	// CompleteSteeredFollowup failure never leaves a stale pending entry or
+	// cancels the running generation.
 	t.mu.Lock()
-	if t.sealed || t.steerCount >= maxSteersPerTurn || t.genCancel == nil {
+	if t.hasChildTasks != nil && t.hasChildTasks() {
+		t.sealed = true
+		t.genCancel = nil
+		t.mu.Unlock()
+		return false, nil
+	}
+	if t.sealed || t.reserving != nil || t.steerCount >= maxSteersPerTurn || t.genCancel == nil {
+		t.mu.Unlock()
+		return false, nil
+	}
+	reserving := make(chan struct{})
+	t.reserving = reserving
+	cancel := t.genCancel
+	t.genCancel = nil
+	progress := t.progress
+	t.mu.Unlock()
+
+	if coord, ok := adapter.(SteerInboxCoordinator); ok {
+		if err := coord.CompleteSteeredFollowup(context.WithoutCancel(ctx), followup.MessageID, targetID); err != nil {
+			t.mu.Lock()
+			if t.reserving == reserving {
+				t.reserving = nil
+				close(reserving)
+			}
+			if !t.sealed && t.genCancel == nil {
+				t.genCancel = cancel
+			}
+			t.mu.Unlock()
+			return false, nil
+		}
+	}
+
+	t.mu.Lock()
+	if t.reserving == reserving {
+		t.reserving = nil
+		close(reserving)
+	}
+	if t.sealed {
 		t.mu.Unlock()
 		return false, nil
 	}
@@ -271,14 +329,8 @@ func (t *activeSteerTurn) acceptFollowup(
 		messageID: followup.MessageID,
 		text:      text,
 	})
-	cancel := t.genCancel
-	t.genCancel = nil
-	progress := t.progress
 	t.mu.Unlock()
 
-	if coord, ok := adapter.(SteerInboxCoordinator); ok {
-		_ = coord.CompleteSteeredFollowup(context.WithoutCancel(ctx), followup.MessageID, targetID)
-	}
 	if progress != nil {
 		progress.Report("answer:retract")
 		progress.Report("steer")

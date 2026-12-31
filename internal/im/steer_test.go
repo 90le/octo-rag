@@ -176,20 +176,21 @@ func (c *steerProgressCard) snapshotStages() []string {
 }
 
 type steerTestAdapter struct {
-	mu              sync.Mutex
-	allowVoice      bool
-	authErr         error
-	verifySteerErr  error
-	transcribeFn    func(ctx context.Context, msg *IncomingMessage, audioURL string, audioSize int64) (string, error)
-	transcribeCalls atomic.Int32
-	verifyCalls     atomic.Int32
-	completedSteers map[string]string // followupMsgID -> targetMsgID
-	replies         map[string][]string
-	replyCh         chan string
-	progressCards   []*steerProgressCard
-	inboxPersisted  map[string]bool
-	targetAmbiguous bool
-	onVerifySteer   func(followupID, targetID string)
+	mu               sync.Mutex
+	allowVoice       bool
+	authErr          error
+	verifySteerErr   error
+	completeSteerErr error
+	transcribeFn     func(ctx context.Context, msg *IncomingMessage, audioURL string, audioSize int64) (string, error)
+	transcribeCalls  atomic.Int32
+	verifyCalls      atomic.Int32
+	completedSteers  map[string]string // followupMsgID -> targetMsgID
+	replies          map[string][]string
+	replyCh          chan string
+	progressCards    []*steerProgressCard
+	inboxPersisted   map[string]bool
+	targetAmbiguous  bool
+	onVerifySteer    func(followupID, targetID string)
 }
 
 func newSteerTestAdapter() *steerTestAdapter {
@@ -283,9 +284,12 @@ func (a *steerTestAdapter) VerifyAndReserveSteer(ctx context.Context, followup *
 
 func (a *steerTestAdapter) CompleteSteeredFollowup(_ context.Context, followupMessageID, targetMessageID string) error {
 	a.mu.Lock()
-	a.completedSteers[followupMessageID] = targetMessageID
+	err := a.completeSteerErr
+	if err == nil {
+		a.completedSteers[followupMessageID] = targetMessageID
+	}
 	a.mu.Unlock()
-	return nil
+	return err
 }
 
 type steerQACall struct {
@@ -820,4 +824,155 @@ func TestDefaultSendModeQueuePreservesFIFOLaneVerbatim(t *testing.T) {
 		defer h.adapter.mu.Unlock()
 		return len(h.adapter.replies[msg1.MessageID]) == 1 && len(h.adapter.replies[msg2.MessageID]) == 1
 	}, 3*time.Second, 10*time.Millisecond)
+}
+
+func TestSteerCompleteFollowupErrorRollsBackWithoutCancellingActiveTurn(t *testing.T) {
+	h := newSteerHarness(t, OctoSendModeSteer, false, types.AgentModeQuickAnswer)
+	h.adapter.mu.Lock()
+	h.adapter.completeSteerErr = errors.New("inbox db write failed")
+	h.adapter.mu.Unlock()
+
+	msg1 := h.dmMessage(t, "u1", "第一问")
+	require.NoError(t, h.service.HandleMessage(t.Context(), msg1, "ch1"))
+	var call1 *steerQACall
+	select {
+	case call1 = <-h.sessions.calls:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first turn did not start")
+	}
+
+	// CompleteSteeredFollowup fails: must roll back steer reservation, must NOT
+	// cancel call1, and must fall back cleanly to FIFO lane queueing.
+	follow := h.dmMessage(t, "u1", "数据库异常时的补充")
+	require.NoError(t, h.service.HandleMessage(t.Context(), follow, "ch1"))
+	require.NoError(t, call1.ctx.Err(), "CompleteSteeredFollowup error must not cancel active generation")
+
+	h.adapter.mu.Lock()
+	_, marked := h.adapter.completedSteers[follow.MessageID]
+	h.adapter.mu.Unlock()
+	require.False(t, marked)
+
+	// Releasing turn 1 allows the rolled-back follow-up to run next in FIFO order.
+	close(call1.release)
+	select {
+	case call2 := <-h.sessions.calls:
+		require.Equal(t, "数据库异常时的补充", call2.req.Query)
+		close(call2.release)
+	case <-time.After(3 * time.Second):
+		t.Fatal("rolled-back follow-up did not execute via FIFO lane fallback")
+	}
+
+	require.Eventually(t, func() bool {
+		h.adapter.mu.Lock()
+		defer h.adapter.mu.Unlock()
+		return len(h.adapter.replies[msg1.MessageID]) == 1 && len(h.adapter.replies[follow.MessageID]) == 1
+	}, 3*time.Second, 10*time.Millisecond)
+}
+
+func TestSteerCancelledIterationDoesNotPoisonCompletionEvidenceForSteeredRerun(t *testing.T) {
+	h := newSteerHarness(t, OctoSendModeSteer, false, types.AgentModeSmartReasoning)
+
+	iter := atomic.Int32{}
+	var verifierCalls atomic.Int32
+	iter1Started := make(chan struct{})
+	iter2Started := make(chan struct{})
+	iter2Release := make(chan struct{})
+
+	// Override AgentQA behavior via a dedicated session service that emits
+	// EventAgentComplete{RequiresEvidence: true, Cancelled: true} when
+	// Iteration 1 is cancelled by a steer, and binds a live verifier on Iteration 2.
+	customSessions := &evidenceSteerSessions{
+		onAgentQA: func(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+			n := iter.Add(1)
+			if n == 1 {
+				close(iter1Started)
+				<-ctx.Done()
+				// Simulate an AgentQA engine emitting cancelled completion with
+				// RequiresEvidence before returning on steer cancellation.
+				_ = bus.Emit(ctx, event.Event{
+					Type: event.EventAgentComplete,
+					Data: event.AgentCompleteData{
+						MessageID:        req.AssistantMessageID,
+						Cancelled:        true,
+						RequiresEvidence: true,
+						RecheckEvidence: func(context.Context) error {
+							return errors.New("obsolete iteration 1 verifier should never be bound")
+						},
+					},
+				})
+				return ctx.Err()
+			}
+			close(iter2Started)
+			<-iter2Release
+			_ = bus.Emit(ctx, event.Event{
+				Type: event.EventAgentFinalAnswer,
+				Data: event.AgentFinalAnswerData{Content: "VERIFIED:" + req.Query, Done: true},
+			})
+			_ = bus.Emit(ctx, event.Event{
+				Type: event.EventAgentComplete,
+				Data: event.AgentCompleteData{
+					MessageID:        req.AssistantMessageID,
+					FinalAnswer:      "VERIFIED:" + req.Query,
+					RequiresEvidence: true,
+					RecheckEvidence: func(context.Context) error {
+						verifierCalls.Add(1)
+						return nil
+					},
+				},
+			})
+			return nil
+		},
+	}
+	h.service.sessionService = customSessions
+
+	msg1 := h.dmMessage(t, "u1", "原始问题")
+	require.NoError(t, h.service.HandleMessage(t.Context(), msg1, "ch1"))
+	select {
+	case <-iter1Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("iteration 1 did not start")
+	}
+
+	// Send eligible steer follow-up during pure generation.
+	follow := h.dmMessage(t, "u1", "补充口径")
+	require.NoError(t, h.service.HandleMessage(t.Context(), follow, "ch1"))
+
+	select {
+	case <-iter2Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("steered iteration 2 did not start")
+	}
+	close(iter2Release)
+
+	// Iteration 2 must bind its live verifier cleanly and deliver the final reply!
+	require.Eventually(t, func() bool {
+		h.adapter.mu.Lock()
+		defer h.adapter.mu.Unlock()
+		return len(h.adapter.replies[msg1.MessageID]) == 1
+	}, 3*time.Second, 10*time.Millisecond)
+
+	h.adapter.mu.Lock()
+	reply := h.adapter.replies[msg1.MessageID][0]
+	h.adapter.mu.Unlock()
+	require.Contains(t, reply, "VERIFIED:")
+	require.Contains(t, reply, "原始问题")
+	require.Contains(t, reply, "补充口径")
+	require.GreaterOrEqual(t, verifierCalls.Load(), int32(1), "iteration 2 completion evidence verifier must run")
+}
+
+type evidenceSteerSessions struct {
+	interfaces.SessionService
+	onAgentQA func(ctx context.Context, req *types.QARequest, bus *event.EventBus) error
+}
+
+func (*evidenceSteerSessions) GetSession(_ context.Context, id string) (*types.Session, error) {
+	return &types.Session{ID: id, TenantID: 7, Title: "会话"}, nil
+}
+
+func (*evidenceSteerSessions) UpdateSessionLastRequestState(context.Context, string, *types.SessionLastRequestState) error {
+	return nil
+}
+
+func (s *evidenceSteerSessions) AgentQA(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+	return s.onAgentQA(ctx, req, bus)
 }

@@ -815,9 +815,13 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	question, quote := req.teamQuestion()
 	var steerTurn *activeSteerTurn
 	if req.channel != nil && req.channel.isOcto() && req.channel.octoSendMode() == OctoSendModeSteer &&
-		!teamReply && !hasFiles && !sandboxActive && req.session != nil && req.scope != nil &&
+		req.teamFollowup == nil && lead == nil && (team == nil || !team.hasMembers()) &&
+		!hasFiles && !sandboxActive && req.session != nil && req.scope != nil &&
 		len(attachments) == 0 && len(imageURLs) == 0 {
 		steerTurn = s.registerActiveSteer(req, display.card)
+		if steerTurn != nil && team != nil {
+			steerTurn.hasChildTasks = team.hasMembers
+		}
 		defer s.unregisterActiveSteer(steerTurn)
 		ctx = withIMTurnState(ctx, func(st *imTurnState) {
 			st.activeSteer = steerTurn
@@ -2179,6 +2183,9 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 			if !ok {
 				return nil
 			}
+			if steer != nil && (steer.hasPending() || (genCtx.Err() != nil && ctx.Err() == nil)) {
+				return nil
+			}
 			var evidenceRefs []*types.SearchResult
 			if imHasKnowledgeReferences(data.References) {
 				answerMu.Lock()
@@ -2199,6 +2206,16 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		eventBus.On(event.EventAgentComplete, func(eventCtx context.Context, evt event.Event) error {
 			data, ok := evt.Data.(event.AgentCompleteData)
 			if !ok {
+				return nil
+			}
+			// If this generation iteration was superseded by an accepted steer
+			// (or has pending follow-ups to merge), do not bind completion
+			// evidence or record quality/source proof on the shared turn context;
+			// doing so would poison the single-bind guard for the steered re-run.
+			// Conversely, for a normal non-steered completion, sealIfIdle seals
+			// the turn atomically before binding completion evidence.
+			if steer != nil && (((data.Cancelled || genCtx.Err() != nil) && ctx.Err() == nil) || !steer.sealIfIdle()) {
+				closeComplete()
 				return nil
 			}
 			event.BindCompletionEvidence(eventCtx, data)
