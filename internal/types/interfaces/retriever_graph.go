@@ -15,3 +15,10 @@ type RetrieveGraphRepository interface {
 	// SearchNode searches for nodes in the repository
 	SearchNode(ctx context.Context, namespace types.NameSpace, nodes []string) (*types.GraphData, error)
 }
+
+// ChunkGraphCleaner removes provenance for retired chunk IDs without touching
+// newer extractions. Legacy document-only evidence may be removed on the
+// first generation switch.
+type ChunkGraphCleaner interface {
+	DelGraphByChunkIDs(ctx context.Context, ns types.NameSpace, chunkIDs []string, includeLegacyDocRows bool) error
+}

@@ -658,3 +658,38 @@ func TestEvidenceRecheckedAfterExtraction(t *testing.T) {
 	require.Empty(t, got.Graph.Node[0].Attributes)
 	require.Equal(t, []string{"live"}, got.Graph.Node[0].Chunks)
 }
+
+func TestDelayedGenerationGraphCleanup(t *testing.T) {
+	db := testDatabase(t, false)
+	repo := New(db)
+	document(t, db, "doc")
+	ns := types.NameSpace{KnowledgeBase: "kb", Knowledge: "doc"}
+	write(t, repo, "doc", pair("doc", "Shared", "Old", "old"))
+	require.NoError(t, db.Exec("INSERT INTO chunks(id,knowledge_id) VALUES ('fresh','doc')").Error)
+	fresh := pair("doc", "Shared", "New", "new")
+	for _, node := range fresh.Node {
+		node.Chunks = []string{"fresh"}
+	}
+	write(t, repo, "doc", fresh)
+	assertRows := func(table string, n int64, filter string, args ...any) {
+		t.Helper()
+		var count int64
+		require.NoError(t, db.Table(table).Where(filter, args...).Count(&count).Error)
+		require.Equal(t, n, count, table)
+	}
+	assertRows("graph_relation_evidence", 2, "knowledge_id=?", "doc")
+	ids := make([]string, 501)
+	for i := range ids {
+		ids[i] = fmt.Sprint(i)
+	}
+	ids[500] = "cdoc"
+	for range 2 {
+		require.NoError(t, repo.DelGraphByChunkIDs(t.Context(), ns, ids, false))
+	}
+	assertRows("graph_relation_evidence", 1, "chunk_id=?", "fresh")
+	assertRows("graph_entity_mentions", 2, "chunk_id=?", "fresh")
+	assertRows("graph_relation_evidence", 0, "chunk_id=?", "cdoc")
+	assertRows("graph_entity_mentions", 0, "chunk_id=?", "cdoc")
+	assertRows("graph_entities", 2, "knowledge_base_id=?", "kb")
+	assertRows("graph_relations", 1, "knowledge_base_id=?", "kb")
+}

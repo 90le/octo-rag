@@ -221,3 +221,10 @@ type ChunkService interface {
 	// UpsertGeneratedQuestion creates or updates a generated retrieval question.
 	UpsertGeneratedQuestion(ctx context.Context, chunkID string, questionID string, question string) (*types.GeneratedQuestion, error)
 }
+
+// ChunkGenerationStore manages unpublished staging rows and retired chunk IDs
+// for atomic versioned knowledge publication and recovery.
+type ChunkGenerationStore interface {
+	DeleteStagedChunks(ctx context.Context, tenantID uint64, knowledgeID string, parseGeneration int64, chunkIDs []string) error
+	ListRetiredChunkIDs(ctx context.Context, tenantID uint64, knowledgeID string, beforeGeneration int64) ([]string, error)
+}

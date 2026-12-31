@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS knowledges (
     title VARCHAR(255) NOT NULL DEFAULT '',
     description TEXT,
     source VARCHAR(2048) NOT NULL DEFAULT '',
+    active_parse_generation INTEGER NOT NULL DEFAULT 0,
     parse_status VARCHAR(50) NOT NULL DEFAULT 'unprocessed',
     enable_status VARCHAR(50) NOT NULL DEFAULT 'enabled',
     embedding_model_id VARCHAR(64),

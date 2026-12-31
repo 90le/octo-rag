@@ -34,6 +34,16 @@ func (r *vectorChunkRepo) UpdateChunk(_ context.Context, c *types.Chunk) error {
 	return nil
 }
 
+func (r *vectorChunkRepo) ListChunksByID(_ context.Context, _ uint64, ids []string) ([]*types.Chunk, error) {
+	out := make([]*types.Chunk, 0, len(ids))
+	for _, id := range ids {
+		if c, ok := r.chunks[id]; ok {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 type vectorChunkService struct {
 	interfaces.ChunkService
 	repo *vectorChunkRepo
@@ -88,6 +98,19 @@ func (r *indexRecorder) BatchIndex(ctx context.Context, e embedding.Embedder,
 		return err
 	}
 	r.rows, r.vectors = append(r.rows, rows...), append(r.vectors, vectors...)
+	return nil
+}
+
+func (r *indexRecorder) BatchUpdateChunkEnabledStatus(_ context.Context, status map[string]bool) error {
+	for _, row := range r.rows {
+		if enabled, ok := status[row.ChunkID]; ok {
+			row.IsEnabled = enabled
+		}
+	}
+	return nil
+}
+
+func (r *indexRecorder) DeleteByChunkIDList(_ context.Context, _ []string, _ int, _ string) error {
 	return nil
 }
 

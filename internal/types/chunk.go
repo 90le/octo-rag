@@ -160,7 +160,8 @@ type Chunk struct {
 	IsEnabled bool `json:"is_enabled"               gorm:"default:true" extensions:"x-agent"`
 	// Flags 存储多个布尔状态的位标志（如推荐状态等）
 	// 默认值为 ChunkFlagRecommended (1)，表示默认可推荐
-	Flags ChunkFlags `json:"flags"                    gorm:"default:1"`
+	Flags           ChunkFlags `json:"flags"                    gorm:"default:1"`
+	ParseGeneration int64      `json:"-" gorm:"column:parse_generation;not null;default:0"`
 	// Status of the chunk
 	Status int `json:"status"                   gorm:"default:0"`
 	// Starting character position in the original text

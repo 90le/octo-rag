@@ -192,6 +192,8 @@ type Knowledge struct {
 	Source string `json:"source"             gorm:"type:varchar(2048)" extensions:"x-agent"`
 	// Channel indicates through which channel the knowledge was ingested (web, api, browser_extension, wechat, etc.)
 	Channel string `json:"channel"            gorm:"type:varchar(50);default:'web'" extensions:"x-agent"`
+	// Only the generation publisher advances this pointer.
+	ActiveParseGeneration int64 `json:"-" gorm:"column:active_parse_generation;not null;default:0"`
 	// Parse status of the knowledge
 	ParseStatus string `json:"parse_status" extensions:"x-agent"`
 	// PendingSubtasksCount is the outstanding enrichment subtask count

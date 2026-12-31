@@ -123,18 +123,50 @@ const (
 func (a *asynqTaskInspector) CancelTasksForKnowledge(
 	ctx context.Context, knowledgeID string,
 ) (int, int, error) {
+	return a.CancelTasksForKnowledgeBeforeAttempt(ctx, knowledgeID, 0, 0)
+}
+
+// CancelTasksForKnowledgeBeforeAttempt removes queued tasks and signals active
+// workers for knowledgeID, skipping any task whose payload already carries an
+// attempt >= beforeAttempt (when beforeAttempt > 0) or a newer manual document
+// version > maxManualVersion (when maxManualVersion > 0).
+func (a *asynqTaskInspector) CancelTasksForKnowledgeBeforeAttempt(
+	ctx context.Context, knowledgeID string, beforeAttempt, maxManualVersion int,
+) (int, int, error) {
 	if a == nil || a.inspector == nil || knowledgeID == "" {
 		return 0, 0, nil
 	}
 	deleted, cancelled := a.cancelMatchingTasks(ctx, func(taskType string, payload []byte) bool {
-		return matchesKnowledge(taskType, payload, knowledgeID)
+		return matchesKnowledgeBeforeAttempt(taskType, payload, knowledgeID, beforeAttempt, maxManualVersion)
 	})
 
 	logger.Infof(ctx,
-		"[TaskInspector] knowledge=%s cancel summary: deleted_from_queue=%d active_cancel_signaled=%d",
-		knowledgeID, deleted, cancelled,
+		"[TaskInspector] knowledge=%s before_attempt=%d max_manual_version=%d cancel summary: deleted_from_queue=%d active_cancel_signaled=%d",
+		knowledgeID, beforeAttempt, maxManualVersion, deleted, cancelled,
 	)
 	return deleted, cancelled, nil
+}
+
+func matchesKnowledgeBeforeAttempt(taskType string, payload []byte, knowledgeID string, beforeAttempt, maxManualVersion int) bool {
+	if !matchesKnowledge(taskType, payload, knowledgeID) {
+		return false
+	}
+	if (beforeAttempt <= 0 && maxManualVersion <= 0) || len(payload) == 0 {
+		return true
+	}
+	var meta struct {
+		Attempt int `json:"attempt"`
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(payload, &meta); err == nil {
+		if beforeAttempt > 0 && meta.Attempt >= beforeAttempt {
+			return false
+		}
+		if taskType == types.TypeManualProcess && maxManualVersion > 0 && meta.Version > maxManualVersion {
+			return false
+		}
+	}
+	return true
 }
 
 // CancelTasksForKnowledgeBase removes tasks that still reference a knowledge

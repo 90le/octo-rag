@@ -408,6 +408,7 @@ func (s *ImageMultimodalService) processImage(
 			Content:         imageInfo.OCRText,
 			ChunkType:       types.ChunkTypeImageOCR,
 			ParentChunkID:   payload.ChunkID,
+			ParseGeneration: payload.ParseGeneration,
 			SourceLocators:  payload.SourceLocators,
 			IsEnabled:       true,
 			Flags:           types.ChunkFlagRecommended,
@@ -428,6 +429,7 @@ func (s *ImageMultimodalService) processImage(
 			Content:         imageInfo.Caption,
 			ChunkType:       types.ChunkTypeImageCaption,
 			ParentChunkID:   payload.ChunkID,
+			ParseGeneration: payload.ParseGeneration,
 			SourceLocators:  payload.SourceLocators,
 			IsEnabled:       true,
 			Flags:           types.ChunkFlagRecommended,
@@ -486,6 +488,12 @@ func (s *ImageMultimodalService) processImage(
 
 	// Persist chunks
 	if err := s.chunkService.GetRepository().CreateChunks(ctx, newChunks); err != nil {
+		if errors.Is(err, repository.ErrKnowledgeGenerationConflict) {
+			out["skipped"] = "generation_superseded"
+			logger.Infof(ctx, "[ImageMultimodal] Skipping stale multimodal chunks for %s (generation %d superseded)",
+				payload.KnowledgeID, payload.ParseGeneration)
+			return nil
+		}
 		handleErr = fmt.Errorf("create multimodal chunks: %w", err)
 		return handleErr
 	}
@@ -576,6 +584,9 @@ func (s *ImageMultimodalService) shouldDropOrphanedMultimodal(
 		}
 		switch k.ParseStatus {
 		case types.ParseStatusCancelled, types.ParseStatusDeleting:
+			return true, nil
+		}
+		if k.ActiveParseGeneration != payload.ParseGeneration {
 			return true, nil
 		}
 	}
@@ -732,7 +743,13 @@ func (s *ImageMultimodalService) indexChunks(
 	}
 
 	indexInfoList := make([]*types.IndexInfo, 0, len(chunks))
+	chunkIDs := make([]string, 0, len(chunks))
+	enableIDs := make(map[string]bool, len(chunks))
 	for _, chunk := range chunks {
+		chunkIDs = append(chunkIDs, chunk.ID)
+		if chunk.IsEnabled {
+			enableIDs[chunk.ID] = true
+		}
 		indexInfoList = append(indexInfoList, &types.IndexInfo{
 			Content:         chunk.Content,
 			SourceID:        chunk.ID,
@@ -740,16 +757,34 @@ func (s *ImageMultimodalService) indexChunks(
 			ChunkID:         chunk.ID,
 			KnowledgeID:     chunk.KnowledgeID,
 			KnowledgeBaseID: chunk.KnowledgeBaseID,
-			// Engines other than Postgres store the zero value verbatim and
-			// filter on is_enabled = true, so leaving this unset made OCR and
-			// caption chunks unsearchable there.
-			IsEnabled: chunk.IsEnabled,
+			// Stage disabled first; enable only after verifying the generation
+			// and chunks are still live so retired UUIDs never leak into search.
+			IsEnabled: false,
 		})
 	}
 
 	if err := engine.BatchIndex(ctx, embeddingModel, indexInfoList); err != nil {
 		logger.Errorf(ctx, "[ImageMultimodal] Failed to index multimodal chunks: %v", err)
 		return
+	}
+	active, checkErr := s.multimodalChunksStillActive(ctx, payload, chunkIDs)
+	if checkErr != nil {
+		logger.Warnf(ctx, "[ImageMultimodal] Failed to verify multimodal chunk generation liveness: %v", checkErr)
+		return
+	}
+	if !active {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		if delErr := engine.DeleteByChunkIDList(cleanupCtx, chunkIDs, embeddingModel.GetDimensions(), types.KnowledgeBaseTypeDocument); delErr != nil {
+			logger.Warnf(cleanupCtx, "[ImageMultimodal] Failed to clean superseded multimodal embeddings: %v", delErr)
+		}
+		cancel()
+		return
+	}
+	if len(enableIDs) > 0 {
+		if err := engine.BatchUpdateChunkEnabledStatus(ctx, enableIDs); err != nil {
+			logger.Errorf(ctx, "[ImageMultimodal] Failed to enable multimodal chunks in index: %v", err)
+			return
+		}
 	}
 
 	// Mark chunks as indexed.
@@ -849,6 +884,7 @@ func (s *ImageMultimodalService) indexImageVector(
 		Content:         source.Content,
 		ChunkType:       types.ChunkTypeImageVector,
 		ParentChunkID:   payload.ChunkID,
+		ParseGeneration: payload.ParseGeneration,
 		IsEnabled:       true,
 		Flags:           types.ChunkFlagRecommended,
 		ImageInfo:       source.ImageInfo,
@@ -866,12 +902,29 @@ func (s *ImageMultimodalService) indexImageVector(
 		ChunkID:         chunk.ID,
 		KnowledgeID:     chunk.KnowledgeID,
 		KnowledgeBaseID: chunk.KnowledgeBaseID,
-		IsEnabled:       true,
+		IsEnabled:       false,
 	}}, vectors)
 	if err != nil {
 		// The chunk stays unindexed: nothing retrieves it, and a re-parse
 		// replaces it with the rest of the knowledge's chunks.
 		logger.Warnf(ctx, "[ImageMultimodal] Failed to index image vector for %s: %v", payload.ImageURL, err)
+		return "failed: " + err.Error()
+	}
+	active, checkErr := s.multimodalChunksStillActive(ctx, payload, []string{chunk.ID})
+	if checkErr != nil {
+		logger.Warnf(ctx, "[ImageMultimodal] Failed to verify image vector generation liveness for %s: %v", payload.ImageURL, checkErr)
+		return "failed: " + checkErr.Error()
+	}
+	if !active {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		if delErr := engine.DeleteByChunkIDList(cleanupCtx, []string{chunk.ID}, model.GetDimensions(), types.KnowledgeBaseTypeDocument); delErr != nil {
+			logger.Warnf(cleanupCtx, "[ImageMultimodal] Failed to clean superseded image vector embedding: %v", delErr)
+		}
+		cancel()
+		return "skipped: superseded generation"
+	}
+	if err := engine.BatchUpdateChunkEnabledStatus(ctx, map[string]bool{chunk.ID: true}); err != nil {
+		logger.Warnf(ctx, "[ImageMultimodal] Failed to enable image vector embedding for %s: %v", payload.ImageURL, err)
 		return "failed: " + err.Error()
 	}
 	// Re-fetch for the same reason as indexChunks: GORM Save would zero
@@ -884,6 +937,43 @@ func (s *ImageMultimodalService) indexImageVector(
 	}
 	logger.Infof(ctx, "[ImageMultimodal] Indexed image vector chunk %s for image %s", chunk.ID, payload.ImageURL)
 	return "indexed"
+}
+
+func (s *ImageMultimodalService) multimodalChunksStillActive(
+	ctx context.Context, payload types.ImageMultimodalPayload, chunkIDs []string,
+) (bool, error) {
+	if len(chunkIDs) == 0 {
+		return true, nil
+	}
+	if s.knowledgeRepo != nil && payload.KnowledgeID != "" {
+		k, err := s.knowledgeRepo.GetKnowledgeByIDOnly(ctx, payload.KnowledgeID)
+		if errors.Is(err, repository.ErrKnowledgeNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if k == nil || k.DeletedAt.Valid ||
+			k.ParseStatus == types.ParseStatusCancelled || k.ParseStatus == types.ParseStatusDeleting ||
+			k.ActiveParseGeneration != payload.ParseGeneration {
+			return false, nil
+		}
+	}
+	if s.chunkService != nil && s.chunkService.GetRepository() != nil {
+		live, err := s.chunkService.GetRepository().ListChunksByID(ctx, payload.TenantID, chunkIDs)
+		if err != nil {
+			return false, err
+		}
+		if len(live) != len(chunkIDs) {
+			return false, nil
+		}
+		for _, c := range live {
+			if c == nil || c.DeletedAt.Valid || c.ParseGeneration != payload.ParseGeneration {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // resolveVLM creates a vlm.VLM instance for the given knowledge base,

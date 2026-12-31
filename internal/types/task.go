@@ -625,6 +625,11 @@ type ManualProcessPayload struct {
 	Content         string `json:"content"`      // cleaned markdown content
 	NeedCleanup     bool   `json:"need_cleanup"` // true for update, false for create
 	Language        string `json:"language,omitempty"`
+	// Version pins the manual document version that enqueued this task, so a
+	// stale delivery cannot claim or supersede a newer edit.
+	Version int `json:"version,omitempty"`
+	// Attempt links a manual reparse task back to the pre-opened span attempt.
+	Attempt int `json:"attempt,omitempty"`
 }
 
 // ImageMultimodalPayload represents the image multimodal processing task payload.
@@ -642,6 +647,9 @@ type ImageMultimodalPayload struct {
 	// CounterBatch identifies the fan-out that owns the pending image counter.
 	// Empty retains compatibility with tasks queued before batch fencing.
 	CounterBatch string `json:"counter_batch,omitempty"`
+	// ParseGeneration pins the document generation that enqueued this image task,
+	// so parentless image chunks cannot attach to a newer generation after reparse.
+	ParseGeneration int64 `json:"parse_generation,omitempty"`
 	// EnableOCR and EnableCaption are whole-task switches applied on top of the
 	// image-action policy: a step runs only when both this switch and the
 	// policy allow it. Normal parsing leaves both true and lets the observed
