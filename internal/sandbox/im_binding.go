@@ -292,6 +292,15 @@ func (m *SessionBoundManager) verifyIMContainer(ctx context.Context, session, ke
 	return m.verifyIMContainerWithLegacyTmpfs(ctx, session, key, item, policy, false)
 }
 
+// EffectiveIMWorkspaceTmpfsBytes returns the bounded /workspace tmpfs size
+// configured on this manager for IM containers.
+func (m *SessionBoundManager) EffectiveIMWorkspaceTmpfsBytes() int64 {
+	if m == nil || m.config == nil {
+		return DefaultIMWorkspaceTmpfsBytes
+	}
+	return EffectiveIMWorkspaceTmpfsBytes(m.config.DockerWorkspaceTmpfsBytes, m.config.DockerMemoryBytes)
+}
+
 func (m *SessionBoundManager) verifyIMContainerWithLegacyTmpfs(
 	ctx context.Context, session, key SessionSandboxKey, item *imContainer, policy string, allowLegacyTmpfs bool,
 ) error {
@@ -302,7 +311,10 @@ func (m *SessionBoundManager) verifyIMContainerWithLegacyTmpfs(
 	if err != nil {
 		return fmt.Errorf("octo sandbox: inspect clean image: %w", err)
 	}
-	if err = verifyIMDockerContainerWithLegacyTmpfs(item.actual, img.InspectResponse, item.binding, key, m.config.DockerImage, policy, allowLegacyTmpfs); err != nil {
+	if err = verifyIMDockerContainerForTmpfs(
+		item.actual, img.InspectResponse, item.binding, key, m.config.DockerImage, policy,
+		m.EffectiveIMWorkspaceTmpfsBytes(), allowLegacyTmpfs,
+	); err != nil {
 		return err
 	}
 	if m.imDiskVerifier != nil {

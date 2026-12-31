@@ -103,6 +103,16 @@ func ResolveEffectiveConfig(
 		if docker.MemoryLimitMB > 0 {
 			effective.DockerMemoryBytes = int64(docker.MemoryLimitMB) * 1024 * 1024
 		}
+		if docker.WorkspaceTmpfsMB != 0 {
+			memBytes := effective.DockerMemoryBytes
+			if memBytes <= 0 {
+				memBytes = DefaultDockerMemoryLimit
+			}
+			if err := ValidateDockerWorkspaceTmpfsMB(docker.WorkspaceTmpfsMB, memBytes); err != nil {
+				return nil, err
+			}
+			effective.DockerWorkspaceTmpfsBytes = int64(docker.WorkspaceTmpfsMB) << 20
+		}
 		if docker.PidsLimit > 0 {
 			effective.DockerPidsLimit = int64(docker.PidsLimit)
 		}
@@ -164,6 +174,7 @@ func clearProviderFields(cfg *Config) {
 	cfg.DockerRuntime = ""
 	cfg.DockerCPULimit = 0
 	cfg.DockerMemoryBytes = 0
+	cfg.DockerWorkspaceTmpfsBytes = 0
 	cfg.DockerPidsLimit = 0
 	cfg.DockerIdleTTL = 0
 	cfg.DockerHTTPTimeout = 0

@@ -727,6 +727,10 @@ type DockerSandboxConfig struct {
 	// MemoryLimitMB caps one sandbox's memory. 0 uses the built-in default.
 	MemoryLimitMB int `json:"memory_limit_mb,omitempty"`
 
+	// WorkspaceTmpfsMB caps the /workspace tmpfs size in MiB for IM sandboxes.
+	// 0 uses the built-in default (512 MiB). Valid range: 256..min(2048, memory_limit_mb/2).
+	WorkspaceTmpfsMB int `json:"workspace_tmpfs_mb,omitempty"`
+
 	// PidsLimit caps how many processes one sandbox may run. 0 uses the
 	// built-in default.
 	PidsLimit int `json:"pids_limit,omitempty"`

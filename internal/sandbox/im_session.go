@@ -262,6 +262,18 @@ func verifyIMDockerContainerWithLegacyTmpfs(
 	imageID, policy string,
 	allowLegacyTmpfs bool,
 ) error {
+	return verifyIMDockerContainerForTmpfs(c, img, binding, key, imageID, policy, DefaultIMWorkspaceTmpfsBytes, allowLegacyTmpfs)
+}
+
+func verifyIMDockerContainerForTmpfs(
+	c container.InspectResponse,
+	img image.InspectResponse,
+	binding SessionSandboxBinding,
+	key SessionSandboxKey,
+	imageID, policy string,
+	expectedTmpfsBytes int64,
+	allowLegacyTmpfs bool,
+) error {
 	deny := func(reason string) error { return fmt.Errorf("octo sandbox: unsafe container: %s", reason) }
 	if !imImageID.MatchString(imageID) || img.ID != imageID || img.Config == nil || len(img.Config.Volumes) != 0 ||
 		c.ID != binding.SandboxID || c.Image != imageID || c.Config == nil || c.HostConfig == nil {
@@ -288,8 +300,17 @@ func verifyIMDockerContainerWithLegacyTmpfs(
 		len(h.PortBindings) != 0 {
 		return deny("network, host namespace, devices or mounts")
 	}
+	expectedTmpfs := formatIMWorkspaceTmpfs(expectedTmpfsBytes)
 	workspaceTmpfs := h.Tmpfs[SessionWorkspaceRoot]
-	tmpfsAllowed := workspaceTmpfs == imWorkspaceTmpfs || (allowLegacyTmpfs && workspaceTmpfs == imLegacyWorkspaceTmpfs)
+	tmpfsAllowed := workspaceTmpfs == expectedTmpfs
+	if !tmpfsAllowed && allowLegacyTmpfs {
+		if workspaceTmpfs == imLegacyWorkspaceTmpfs {
+			tmpfsAllowed = true
+		} else if size, ok := parseIMWorkspaceTmpfsSize(workspaceTmpfs); ok {
+			maxAllowed := min(MaxIMWorkspaceTmpfsBytes, h.Memory/2)
+			tmpfsAllowed = size >= MinIMWorkspaceTmpfsBytes && size <= maxAllowed
+		}
+	}
 	if !h.ReadonlyRootfs || len(h.Tmpfs) != 2 || !tmpfsAllowed ||
 		h.Tmpfs["/tmp"] != imTmpTmpfs ||
 		h.ShmSize != 64<<20 {
@@ -480,7 +501,7 @@ func (m *SessionBoundManager) execIMRequest(
 	request.User = DefaultSandboxExecUser
 	outputLimit := int64(IMMaxOutputBytes / 2)
 	if request.MaxOutputBytes > 0 {
-		if request.MaxOutputBytes > IMMaxDockerOutputBytes {
+		if request.MaxOutputBytes > imDockerOutputMaxBytes(ctx) {
 			return nil, errors.New("octo sandbox: requested output limit is too large")
 		}
 		outputLimit = request.MaxOutputBytes

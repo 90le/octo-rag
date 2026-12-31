@@ -954,7 +954,8 @@ func (m *SessionBoundManager) ReadSessionFile(
 		return nil, errors.New("sandbox: path required for ReadSessionFile")
 	}
 	if types.IsIMSandboxTurn(ctx) && IsIMProjectPath(filePath) {
-		return m.ReadWorkingProjectFile(ctx, sessionID, filePath, IMMaxProjectFileBytes)
+		_, maxFileBytes := m.effectiveIMProjectLimits(ctx)
+		return m.ReadWorkingProjectFile(ctx, sessionID, filePath, maxFileBytes)
 	}
 	if m.remoteDisabled() || strings.TrimSpace(sessionID) == "" {
 		return nil, fmt.Errorf("sandbox: no live sandbox for session %s", sessionID)

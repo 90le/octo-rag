@@ -25,6 +25,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
 
@@ -34,6 +35,10 @@ var octoCOSHost = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[0-9]+\.cos\.[a-z0-9-]
 // server may enforce a lower limit. Callers must keep data unchanged until
 // delivery returns; the transport does not duplicate the file.
 const maxGeneratedFileBytes = 20 << 20
+
+func effectiveMaxGeneratedFileBytes(ctx context.Context) int64 {
+	return types.EffectiveIMAttachmentBytes(ctx)
+}
 
 var errUnsupportedFileType = errors.New("octo file type unsupported")
 
@@ -45,6 +50,13 @@ func canZipFallback(name string) bool {
 }
 
 func zipGeneratedFile(name string, data []byte) (string, []byte, error) {
+	return zipGeneratedFileWithLimit(name, data, maxGeneratedFileBytes)
+}
+
+func zipGeneratedFileWithLimit(name string, data []byte, maxBytes int64) (string, []byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxGeneratedFileBytes
+	}
 	zipName := name + ".zip"
 	if !validGeneratedFilename(zipName) {
 		return "", nil, errors.New("invalid ZIP filename")
@@ -58,7 +70,7 @@ func zipGeneratedFile(name string, data []byte) (string, []byte, error) {
 	if err == nil {
 		err = w.Close()
 	}
-	if err != nil || out.Len() > maxGeneratedFileBytes {
+	if err != nil || int64(out.Len()) > maxBytes {
 		return "", nil, errors.New("ZIP creation failed or exceeds size limit")
 	}
 	return zipName, out.Bytes(), nil
@@ -206,7 +218,7 @@ func (a *Adapter) SendGeneratedFileWithResult(
 	if !errors.Is(err, errUnsupportedFileType) || !canZipFallback(name) {
 		return "", err
 	}
-	zipName, zipData, zipErr := zipGeneratedFile(name, data)
+	zipName, zipData, zipErr := zipGeneratedFileWithLimit(name, data, effectiveMaxGeneratedFileBytes(ctx))
 	if zipErr != nil {
 		return "", a.fileFailure(ctx, in, "zip_failed", nil)
 	}
@@ -246,7 +258,8 @@ func (a *Adapter) sendGeneratedFileCtx(
 	}
 	plan := originalPlan(ctx)
 	pickup := plan != nil && plan.pickup
-	if in == nil || (len(data) == 0 && !pickup) || len(data) > maxGeneratedFileBytes || !validGeneratedFilename(name) {
+	maxBytes := effectiveMaxGeneratedFileBytes(ctx)
+	if in == nil || (len(data) == 0 && !pickup) || int64(len(data)) > maxBytes || !validGeneratedFilename(name) {
 		return a.fileFailure(ctx, in, "invalid_file", nil)
 	}
 	if err := octobusiness.ValidateReportAuthority(prePresignCtx); err != nil {

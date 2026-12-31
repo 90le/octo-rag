@@ -64,6 +64,18 @@ type ExecutionScope struct {
 	// Settings read on every admission and card refresh. Changing the team's
 	// presentation or limits must not replace the authorized conversation.
 	TeamPolicy *OctoTeamPolicy `json:"-"`
+	// MaxAttachmentBytes is the channel's configured single-attachment direct
+	// delivery limit in bytes. Zero falls back to sandbox.IMMaxAttachmentBytes (20 MiB).
+	MaxAttachmentBytes int64 `json:"-"`
+}
+
+// EffectiveMaxAttachmentBytes returns the single-attachment direct delivery
+// limit in bytes, defaulting to sandbox.IMMaxAttachmentBytes (20 MiB).
+func (s *ExecutionScope) EffectiveMaxAttachmentBytes() int64 {
+	if s != nil && s.MaxAttachmentBytes > 0 {
+		return s.MaxAttachmentBytes
+	}
+	return sandbox.IMMaxAttachmentBytes
 }
 
 // ExecutionAuthorizer runs at admission and again when a queued request executes.

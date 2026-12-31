@@ -4,20 +4,37 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/moby/moby/client"
 )
 
 // IMMaxDockerOutputBytes bounds explicit Docker reads including project file verification data.
 const IMMaxDockerOutputBytes = 110 << 20
 
+// imDockerOutputMaxBytes returns the maximum allowed Docker stream read ceiling
+// for ctx. Defaults to IMMaxDockerOutputBytes (110 MiB) and scales only when
+// server-trusted IMProjectLimits allow larger project files.
+func imDockerOutputMaxBytes(ctx context.Context) int64 {
+	limit := int64(IMMaxDockerOutputBytes)
+	if limits, ok := types.IMProjectLimitsFromContext(ctx); ok && limits.MaxFileBytes > 0 {
+		if needed := limits.MaxFileBytes + (10 << 20); needed > limit {
+			limit = min(needed, MaxIMWorkspaceTmpfsBytes)
+		}
+	}
+	return limit
+}
+
 // WithIMDockerOutputLimit raises the IM-only raw Docker stream ceiling for an
 // explicitly bounded file read. The provider must still enforce its own
 // decoded output limit. Strict helpers default to IMMaxOutputBytes.
 func WithIMDockerOutputLimit(ctx context.Context, limit int64) (context.Context, error) {
-	if limit <= 0 || limit > IMMaxDockerOutputBytes {
+	if limit <= 0 || limit > imDockerOutputMaxBytes(ctx) {
 		return nil, errors.New("octo sandbox: invalid Docker stream limit")
 	}
 	return context.WithValue(ctx, imDockerOutputLimitKey{}, limit), nil
@@ -83,20 +100,50 @@ func (w *imCommandWriter) String() string {
 	return string(head) + imTruncationMarker + tail
 }
 
-type imLimitedDockerEngine struct{ dockerEngineAPI }
+type imLimitedDockerEngine struct {
+	dockerEngineAPI
+	workspaceTmpfsBytes int64
+}
 
 // Applied only to a freshly resolved IM adapter. Keep the daemon's admission
 // queue, but never reclaim Web containers while waiting for capacity.
 func (c *DockerRemoteClient) restrictToIM() {
-	c.api = &imLimitedDockerEngine{dockerEngineAPI: c.api}
+	c.api = &imLimitedDockerEngine{
+		dockerEngineAPI:     c.api,
+		workspaceTmpfsBytes: EffectiveIMWorkspaceTmpfsBytes(c.settings.WorkspaceTmpfsBytes, c.settings.MemoryBytes),
+	}
 	c.sweeper = nil
 }
 
 const (
+	imWorkspaceTmpfsPrefix = "rw,nosuid,nodev,size="
+	imWorkspaceTmpfsSuffix = ",mode=1777"
 	imWorkspaceTmpfs       = "rw,nosuid,nodev,size=536870912,mode=1777"
 	imLegacyWorkspaceTmpfs = "rw,nosuid,nodev,size=268435456,mode=1777"
 	imTmpTmpfs             = "rw,nosuid,nodev,size=268435456,mode=1777"
 )
+
+func formatIMWorkspaceTmpfs(sizeBytes int64) string {
+	if sizeBytes <= 0 {
+		sizeBytes = DefaultIMWorkspaceTmpfsBytes
+	}
+	return fmt.Sprintf("%s%d%s", imWorkspaceTmpfsPrefix, sizeBytes, imWorkspaceTmpfsSuffix)
+}
+
+func parseIMWorkspaceTmpfsSize(opt string) (int64, bool) {
+	if !strings.HasPrefix(opt, imWorkspaceTmpfsPrefix) || !strings.HasSuffix(opt, imWorkspaceTmpfsSuffix) {
+		return 0, false
+	}
+	raw := opt[len(imWorkspaceTmpfsPrefix) : len(opt)-len(imWorkspaceTmpfsSuffix)]
+	if raw == "" || raw[0] < '1' || raw[0] > '9' {
+		return 0, false
+	}
+	size, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || size <= 0 || strconv.FormatInt(size, 10) != raw {
+		return 0, false
+	}
+	return size, true
+}
 
 // IM commands do not need the generic installer capabilities. Never grant
 // them back after CapDrop=ALL, even when the selected Docker config would.
@@ -112,7 +159,10 @@ func (e *imLimitedDockerEngine) ContainerCreate(
 	// Do not change the host configuration shared with non-IM sessions.
 	// All writable workspace data is ephemeral and subject to memory limits.
 	host.ReadonlyRootfs = true
-	host.Tmpfs = map[string]string{SessionWorkspaceRoot: imWorkspaceTmpfs, "/tmp": imTmpTmpfs}
+	host.Tmpfs = map[string]string{
+		SessionWorkspaceRoot: formatIMWorkspaceTmpfs(e.workspaceTmpfsBytes),
+		"/tmp":               imTmpTmpfs,
+	}
 	host.ShmSize = 64 << 20
 	options.HostConfig = &host
 	return e.dockerEngineAPI.ContainerCreate(ctx, options)
@@ -138,7 +188,7 @@ func (e *imLimitedDockerEngine) ExecAttach(
 		return result, err
 	}
 	limit := int64(IMMaxOutputBytes)
-	if explicit, ok := ctx.Value(imDockerOutputLimitKey{}).(int64); ok && explicit > 0 && explicit <= IMMaxDockerOutputBytes {
+	if explicit, ok := ctx.Value(imDockerOutputLimitKey{}).(int64); ok && explicit > 0 && explicit <= imDockerOutputMaxBytes(ctx) {
 		limit = explicit
 	}
 	// Account for Docker's 8-byte multiplex frame headers across small pipe

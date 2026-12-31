@@ -26,6 +26,9 @@ func (s *Service) withIMSandboxGrant(
 }
 
 func withBoundIMSandboxGrant(ctx context.Context, binding *octoExecutionBinding, agent *types.CustomAgent, scope *ExecutionScope) context.Context {
+	if scope != nil {
+		ctx = types.WithIMAttachmentLimit(ctx, scope.EffectiveMaxAttachmentBytes())
+	}
 	if binding == nil || agent == nil || scope == nil ||
 		(!scope.AllowFileDelivery && !scope.AllowSandboxShell && !scope.AllowSandboxSkills && !scope.AllowProject) {
 		return ctx

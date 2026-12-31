@@ -80,11 +80,46 @@ type WorkingProjectFileStatter interface {
 	StatWorkingProjectFile(context.Context, string, string, int64) (int64, string, error)
 }
 
+// EffectiveIMProjectLimits returns the active-project and single-file byte
+// limits from ctx, falling back to IMMaxProjectBytes (384 MiB) and
+// IMMaxProjectFileBytes (100 MiB) when unset.
+func EffectiveIMProjectLimits(ctx context.Context) (maxProjectBytes, maxFileBytes int64) {
+	maxProjectBytes = int64(IMMaxProjectBytes)
+	maxFileBytes = int64(IMMaxProjectFileBytes)
+	if limits, ok := types.IMProjectLimitsFromContext(ctx); ok {
+		if limits.MaxProjectBytes > 0 {
+			maxProjectBytes = limits.MaxProjectBytes
+		}
+		if limits.MaxFileBytes > 0 {
+			maxFileBytes = limits.MaxFileBytes
+		}
+		if maxFileBytes > maxProjectBytes {
+			maxFileBytes = maxProjectBytes
+		}
+	}
+	return maxProjectBytes, maxFileBytes
+}
+
+func (m *SessionBoundManager) effectiveIMProjectLimits(ctx context.Context) (maxProjectBytes, maxFileBytes int64) {
+	maxProjectBytes, maxFileBytes = EffectiveIMProjectLimits(ctx)
+	if m != nil && m.config != nil && m.config.DockerWorkspaceTmpfsBytes > 0 {
+		headroom := IMProjectHeadroomBytes(m.EffectiveIMWorkspaceTmpfsBytes())
+		if _, hasExplicit := types.IMProjectLimitsFromContext(ctx); !hasExplicit || maxProjectBytes > headroom {
+			maxProjectBytes = headroom
+		}
+		if maxFileBytes > maxProjectBytes {
+			maxFileBytes = maxProjectBytes
+		}
+	}
+	return maxProjectBytes, maxFileBytes
+}
+
 // StatWorkingProjectFile inspects a working project file inside the sandbox
 // and returns its verified byte length and SHA-256 hex digest without copying
 // file contents across the exec stream.
 func (m *SessionBoundManager) StatWorkingProjectFile(ctx context.Context, sid, file string, limit int64) (int64, string, error) {
-	if limit <= 0 || limit > IMMaxProjectFileBytes {
+	_, maxFileBytes := m.effectiveIMProjectLimits(ctx)
+	if limit <= 0 || limit > maxFileBytes {
 		return 0, "", ErrIMProjectCapacity
 	}
 	output, err := m.workingProjectRequest(ctx, sid, file, func(root, rel string) RemoteExecRequest {
@@ -106,13 +141,14 @@ func (m *SessionBoundManager) StatWorkingProjectFile(ctx context.Context, sid, f
 // ReadWorkingProjectFile reads and digest-verifies a working project file from
 // the controlled sandbox directory up to limit bytes.
 func (m *SessionBoundManager) ReadWorkingProjectFile(ctx context.Context, sid, file string, limit int64) ([]byte, error) {
-	if limit <= 0 || limit > IMMaxProjectFileBytes {
+	_, maxFileBytes := m.effectiveIMProjectLimits(ctx)
+	if limit <= 0 || limit > maxFileBytes {
 		return nil, ErrIMProjectCapacity
 	}
 	const trailer = sha256.Size * 2
 	output, err := m.workingProjectRequest(ctx, sid, file, func(root, rel string) RemoteExecRequest {
 		req := projectRequestForTurn(ctx, root, "working-read", rel, fmt.Sprint(limit),
-			fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes))
+			fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(maxFileBytes))
 		req.MaxOutputBytes = limit + trailer + 1
 		return req
 	})
@@ -132,7 +168,8 @@ func (m *SessionBoundManager) ReadWorkingProjectFile(ctx context.Context, sid, f
 // WriteWorkingProjectFile writes or replaces a working project file atomically
 // inside the controlled sandbox directory, checking previous when provided.
 func (m *SessionBoundManager) WriteWorkingProjectFile(ctx context.Context, sid, file string, data []byte, previous string) error {
-	if len(data) > IMMaxProjectFileBytes {
+	maxProjectBytes, maxFileBytes := m.effectiveIMProjectLimits(ctx)
+	if int64(len(data)) > maxFileBytes {
 		return ErrIMProjectCapacity
 	}
 	if previous != "" && !validIMSkillHex(previous, 64) {
@@ -142,7 +179,7 @@ func (m *SessionBoundManager) WriteWorkingProjectFile(ctx context.Context, sid, 
 	output, err := m.workingProjectRequest(ctx, sid, file, func(root, rel string) RemoteExecRequest {
 		req := projectRequestForTurn(ctx, root, "write", rel, digest, fmt.Sprint(len(data)),
 			fmt.Sprint(IMMaxProjectFiles), fmt.Sprint(IMMaxProjectDepth), fmt.Sprint(IMMaxProjectPathBytes),
-			fmt.Sprint(IMMaxProjectFileBytes), fmt.Sprint(IMMaxProjectBytes), previous)
+			fmt.Sprint(maxFileBytes), fmt.Sprint(maxProjectBytes), previous)
 		req.officeInput = bytes.NewReader(data)
 		return req
 	})
@@ -256,8 +293,12 @@ func imProjectDigest(files []IMProjectFile) string {
 }
 
 func validateIMProjectSnapshot(snapshot IMProjectSnapshot) error {
+	return validateIMProjectSnapshotWithLimits(snapshot, IMMaxProjectBytes, IMMaxProjectFileBytes)
+}
+
+func validateIMProjectSnapshotWithLimits(snapshot IMProjectSnapshot, maxProjectBytes, maxFileBytes int64) error {
 	if !validIMSkillHex(snapshot.Digest, 64) || snapshot.TotalBytes < 0 ||
-		snapshot.TotalBytes > IMMaxProjectBytes || len(snapshot.Files) > IMMaxProjectFiles {
+		snapshot.TotalBytes > maxProjectBytes || len(snapshot.Files) > IMMaxProjectFiles {
 		return ErrIMProjectInvalid
 	}
 	if !snapshot.Present && len(snapshot.Files) != 0 {
@@ -268,11 +309,11 @@ func validateIMProjectSnapshot(snapshot IMProjectSnapshot) error {
 	for _, file := range snapshot.Files {
 		clean, err := workspace.CleanProjectRelativePathIn(RemoteWorkspaceLayout(), file.Path)
 		if err != nil || clean != file.Path || file.Path <= previous || file.Size < 0 ||
-			file.Size > IMMaxProjectFileBytes || !validIMSkillHex(file.SHA256, 64) ||
+			file.Size > maxFileBytes || !validIMSkillHex(file.SHA256, 64) ||
 			strings.Count(file.Path, "/") > IMMaxProjectDepth {
 			return ErrIMProjectInvalid
 		}
-		if file.Size > IMMaxProjectBytes-total {
+		if file.Size > maxProjectBytes-total {
 			return ErrIMProjectInvalid
 		}
 		total += file.Size
@@ -301,7 +342,8 @@ func (m *SessionBoundManager) RestoreIMProjectFile(
 	if err != nil || clean != relativePath || !validIMSkillHex(digest, 64) || size < 0 || (size > 0 && input == nil) {
 		return fmt.Errorf("restore request: %w", ErrIMProjectInvalid)
 	}
-	if size > IMMaxProjectFileBytes || strings.Count(clean, "/") > IMMaxProjectDepth {
+	maxProjectBytes, maxFileBytes := m.effectiveIMProjectLimits(ctx)
+	if size > maxFileBytes || strings.Count(clean, "/") > IMMaxProjectDepth {
 		return ErrIMProjectCapacity
 	}
 	if input == nil {
@@ -311,7 +353,7 @@ func (m *SessionBoundManager) RestoreIMProjectFile(
 	request := projectRequestForTurn(ctx, SessionProjectRoot,
 		"restore", relativePath, digest,
 		fmt.Sprint(size), fmt.Sprint(IMMaxProjectFiles), fmt.Sprint(IMMaxProjectDepth),
-		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes), fmt.Sprint(IMMaxProjectBytes),
+		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(maxFileBytes), fmt.Sprint(maxProjectBytes),
 	)
 	request.officeInput = bounded
 	result, err := m.execIMRequest(ctx, sessionID, sandboxID, request)
@@ -342,11 +384,12 @@ func (m *SessionBoundManager) InspectIMProject(
 	if err != nil {
 		return IMProjectSnapshot{}, err
 	}
+	maxProjectBytes, maxFileBytes := m.effectiveIMProjectLimits(ctx)
 	request := projectRequestForTurn(ctx, SessionProjectRoot,
 		"inspect",
 		fmt.Sprint(IMMaxProjectFiles), fmt.Sprint(IMMaxProjectDepth),
-		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes),
-		fmt.Sprint(IMMaxProjectBytes), fmt.Sprint(IMMaxProjectManifestBytes),
+		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(maxFileBytes),
+		fmt.Sprint(maxProjectBytes), fmt.Sprint(IMMaxProjectManifestBytes),
 	)
 	result, err := m.execIMRequest(ctx, sessionID, sandboxID, request)
 	if err != nil {
@@ -360,7 +403,7 @@ func (m *SessionBoundManager) InspectIMProject(
 	}
 	var snapshot IMProjectSnapshot
 	if err = json.Unmarshal([]byte(result.Stdout), &snapshot); err != nil ||
-		validateIMProjectSnapshot(snapshot) != nil || grant.Revalidate(ctx) != nil {
+		validateIMProjectSnapshotWithLimits(snapshot, maxProjectBytes, maxFileBytes) != nil || grant.Revalidate(ctx) != nil {
 		return IMProjectSnapshot{}, ErrIMProjectInvalid
 	}
 	return snapshot, nil
@@ -382,7 +425,8 @@ func (m *SessionBoundManager) ReadIMProjectFile(
 	if err != nil || clean != relativePath || !validIMSkillHex(digest, 64) || size < 0 || maxBytes <= 0 {
 		return nil, ErrIMProjectInvalid
 	}
-	if size > IMMaxProjectFileBytes || maxBytes > IMMaxProjectFileBytes || size > maxBytes ||
+	_, maxFileBytes := m.effectiveIMProjectLimits(ctx)
+	if size > maxFileBytes || maxBytes > maxFileBytes || size > maxBytes ||
 		strings.Count(clean, "/") > IMMaxProjectDepth {
 		return nil, ErrIMProjectCapacity
 	}
@@ -392,7 +436,7 @@ func (m *SessionBoundManager) ReadIMProjectFile(
 	}
 	request := projectRequestForTurn(ctx, SessionProjectRoot,
 		"read", relativePath, digest, fmt.Sprint(size),
-		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(IMMaxProjectFileBytes),
+		fmt.Sprint(IMMaxProjectPathBytes), fmt.Sprint(maxFileBytes),
 	)
 	request.MaxOutputBytes = maxBytes + 1
 	result, err := m.execIMRequest(ctx, sessionID, sandboxID, request)

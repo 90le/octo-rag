@@ -414,7 +414,8 @@ func (w *webWorkspaceTools) ReadWorkingProjectFile(ctx context.Context, sid, fil
 	if !local || limit <= 0 || rel == "" {
 		return nil, ErrWorkspaceManifest
 	}
-	v, err := w.ws.read(call, w.ws.scope, rel, "", min(limit, sandbox.IMMaxProjectFileBytes))
+	_, maxFile := effectiveIMProjectLimits(ctx)
+	v, err := w.ws.read(call, w.ws.scope, rel, "", min(limit, maxFile))
 	return v.Data, err
 }
 
@@ -915,7 +916,8 @@ func (w *webWorkspaceTools) liveDigest(ctx context.Context, file string) (string
 	if stat.Type != sandbox.RemoteEntryFile || stat.Size < 0 {
 		return "", 0, sandbox.ErrSandboxFileConflict
 	}
-	if stat.Size > sandbox.IMMaxProjectFileBytes {
+	_, maxFile := effectiveIMProjectLimits(ctx)
+	if stat.Size > maxFile {
 		return "", stat.Size, sandbox.ErrIMProjectCapacity
 	}
 	reader, ok := w.SessionFileStore.(boundedWebReader)
@@ -1147,7 +1149,8 @@ func (w *webWorkspaceTools) restoreFile(ctx context.Context, writer sandbox.Atom
 	if len(v.Data) <= chunk && oldSize <= chunk {
 		return writer.WriteSessionWorkspaceFileIfMatch(ctx, w.sid, file, v.Data, expected)
 	}
-	if oldSize < 0 || oldSize > sandbox.IMMaxProjectFileBytes || len(v.Data) > sandbox.IMMaxProjectFileBytes || w.shell == nil {
+	_, maxFile := effectiveIMProjectLimits(ctx)
+	if oldSize < 0 || oldSize > maxFile || int64(len(v.Data)) > maxFile || w.shell == nil {
 		return ErrWorkspaceUnavailable
 	}
 	token := webRestorePrefix + uuid.NewString() + "-"
@@ -1199,6 +1202,7 @@ func (w *webWorkspaceTools) scan(ctx context.Context, l *webLiveSession, base *W
 	if !ok {
 		return ErrWorkspaceUnavailable
 	}
+	maxProj, maxFile := effectiveIMProjectLimits(ctx)
 	var total int64
 	count := 0
 	seen := make(map[string]string)
@@ -1211,7 +1215,7 @@ func (w *webWorkspaceTools) scan(ctx context.Context, l *webLiveSession, base *W
 		if err != nil || w.excluded(rel) || !restorableProjectPath(rel) {
 			return ErrWorkspaceManifest
 		}
-		if entry.Size < 0 || entry.Size > sandbox.IMMaxProjectFileBytes || entry.Size > sandbox.IMMaxProjectBytes-total {
+		if entry.Size < 0 || entry.Size > maxFile || entry.Size > maxProj-total {
 			return sandbox.ErrIMProjectCapacity
 		}
 		count++

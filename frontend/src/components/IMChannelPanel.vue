@@ -386,6 +386,12 @@
                   <t-switch v-model="formData.credentials.allow_file_delivery" :aria-label="tr('sendFiles')" size="small" />
                 </div>
               </div>
+              <div class="form-item">
+                <label class="form-label">{{ tr('maxAttachmentMb') }}</label>
+                <t-input-number v-model="formData.credentials.max_attachment_mb" :min="1" :max="100" :step="1"
+                  theme="column" placeholder="20" style="width: 100%;" />
+                <p class="form-desc">{{ tr('maxAttachmentMbHint') }}</p>
+              </div>
               <div class="setting-row">
                 <div class="setting-info">
                   <label>{{ tr('shell') }}</label>
@@ -1054,7 +1060,7 @@ function onPlatformChange(val: string | number | boolean) {
     formData.value.mode = 'websocket';
     formData.value.output_mode = 'full';
     formData.value.session_mode = 'user';
-    formData.value.credentials = { account_id: '', bot_uid: '', allowed_dm_uids: [], allowed_bot_uids: [], management_bot_uids: [], dm_knowledge_base_ids: [], allow_file_delivery: false, allow_sandbox_shell: false, allow_sandbox_skills: false, allow_voice_transcription: false, send_mode: 'queue', auto_recover_on_kick: true, kick_recover_interval_sec: 15 };
+    formData.value.credentials = { account_id: '', bot_uid: '', allowed_dm_uids: [], allowed_bot_uids: [], management_bot_uids: [], dm_knowledge_base_ids: [], allow_file_delivery: false, max_attachment_mb: 20, allow_sandbox_shell: false, allow_sandbox_skills: false, allow_voice_transcription: false, send_mode: 'queue', auto_recover_on_kick: true, kick_recover_interval_sec: 15 };
   } else {
     formData.value.mode = 'websocket';
     formData.value.output_mode = 'stream';
@@ -1177,6 +1183,9 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
     if (typeof formData.value.credentials.kick_recover_interval_sec !== 'number' || !Number.isFinite(formData.value.credentials.kick_recover_interval_sec)) {
       formData.value.credentials.kick_recover_interval_sec = 15;
     }
+    if (typeof formData.value.credentials.max_attachment_mb !== 'number' || !Number.isFinite(formData.value.credentials.max_attachment_mb)) {
+      formData.value.credentials.max_attachment_mb = 20;
+    }
     if (typeof formData.value.credentials.allow_voice_transcription !== 'boolean') {
       formData.value.credentials.allow_voice_transcription = false;
     }
@@ -1291,6 +1300,12 @@ async function handleSave() {
         MessagePlugin.warning(tr('intervalInvalid'));
         return;
       }
+      const rawMaxAttachment = Number(formData.value.credentials.max_attachment_mb ?? 20);
+      if (!Number.isInteger(rawMaxAttachment) || rawMaxAttachment < 1 || rawMaxAttachment > 100) {
+        MessagePlugin.warning(tr('maxAttachmentMbInvalid'));
+        return;
+      }
+      formData.value.credentials.max_attachment_mb = rawMaxAttachment;
       formData.value.credentials.auto_recover_on_kick = formData.value.credentials.auto_recover_on_kick !== false;
       formData.value.credentials.kick_recover_interval_sec = rawInterval;
       formData.value.credentials.allow_voice_transcription = formData.value.credentials.allow_voice_transcription === true;

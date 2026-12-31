@@ -252,9 +252,10 @@ type Config struct {
 
 	// DockerCPULimit / DockerMemoryBytes / DockerPidsLimit cap one sandbox
 	// container. Zero uses the built-in defaults.
-	DockerCPULimit    float64
-	DockerMemoryBytes int64
-	DockerPidsLimit   int64
+	DockerCPULimit            float64
+	DockerMemoryBytes         int64
+	DockerWorkspaceTmpfsBytes int64
+	DockerPidsLimit           int64
 
 	// DockerNetworkMode is the Docker network every sandbox joins: "bridge" or
 	// "none". host, container: and named networks are rejected (see

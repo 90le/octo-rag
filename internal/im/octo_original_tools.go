@@ -458,26 +458,29 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 		return denied, ErrScopeDenied
 	}
 	data, err := t.workspace.ReadWorkspaceDelivery(ctx, rel, revision)
-	if err != nil || len(data) == 0 || len(data) > sandbox.IMMaxProjectFileBytes || !projectPlanCurrent(ctx, msg, plan) {
+	_, maxProjFile := effectiveIMProjectLimits(ctx)
+	if err != nil || len(data) == 0 || int64(len(data)) > maxProjFile || !projectPlanCurrent(ctx, msg, plan) {
 		return denied, ErrScopeDenied
 	}
 	if _, err = t.req.octoBinding.recheck(ctx); err != nil {
 		return denied, ErrScopeDenied
 	}
-	if len(data) > sandbox.IMMaxAttachmentBytes {
+	maxAttach := effectiveIMAttachmentBytes(ctx)
+	if int64(len(data)) > maxAttach {
 		// Only a verified historical revision or an exact match with the
 		// pinned base is already durable. New content must wait for Finish.
 		base, ok := t.workspace.(interface{ HasBaseFile(string, string) bool })
 		if revision != "" || ok && base.HasBaseFile(rel, fmt.Sprintf("%x", sha256.Sum256(data))) {
-			return OctoSessionArtifactResult{Message: workspaceLimitNotice(int64(len(data)), g.SessionID)}, nil
+			return OctoSessionArtifactResult{Message: workspaceLimitNoticeWithLimit(int64(len(data)), maxAttach, g.SessionID)}, nil
 		}
-		notice := fmt.Sprintf("文件当前为 %.1f MiB，超过 IM 渠道单附件 20 MiB 上限，未暂存投递请求。本轮提交成功后可从会话工作区下载，或拆分、压缩后再发送。", float64(len(data))/(1<<20))
+		notice := fmt.Sprintf("文件当前为 %.1f MiB，超过 IM 渠道单附件 %d MiB 上限，未暂存投递请求。本轮提交成功后可从会话工作区下载，或拆分、压缩后再发送。", float64(len(data))/(1<<20), maxAttach>>20)
 		return OctoSessionArtifactResult{Message: notice}, nil
 	}
 	name := path.Base(rel)
 	if err = stage.addWorkspace(sandbox.LegacyIMProject(ctx), st.artifactTurn.snapshot, rel, revision, data); err != nil {
 		if errors.Is(err, errIMBatchCapacity) {
-			return OctoSessionArtifactResult{Message: "本轮 IM 附件最多 50 个、合计 40 MiB。未暂存 " + safeIMOutputName(name) + "，请分批发送。"}, nil
+			batchMB := effectiveIMAttachmentBatchBytes(ctx) >> 20
+			return OctoSessionArtifactResult{Message: fmt.Sprintf("本轮 IM 附件最多 %d 个、合计 %d MiB。未暂存 %s，请分批发送。", appservice.IMArtifactBatchFiles, batchMB, safeIMOutputName(name))}, nil
 		}
 		return denied, err
 	}
@@ -485,7 +488,14 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 }
 
 func workspaceLimitNotice(size int64, sessionID string) string {
-	notice := fmt.Sprintf("文件已保存在会话工作区（%.1f MiB），超过 IM 渠道单附件 20 MiB 上限，未发送。请登录网页版，在会话工作区下载，或拆分、压缩后再发送。", float64(size)/(1<<20))
+	return workspaceLimitNoticeWithLimit(size, sandbox.IMMaxAttachmentBytes, sessionID)
+}
+
+func workspaceLimitNoticeWithLimit(size, maxAttachBytes int64, sessionID string) string {
+	if maxAttachBytes <= 0 {
+		maxAttachBytes = sandbox.IMMaxAttachmentBytes
+	}
+	notice := fmt.Sprintf("文件已保存在会话工作区（%.1f MiB），超过 IM 渠道单附件 %d MiB 上限，未发送。请登录网页版，在会话工作区下载，或拆分、压缩后再发送。", float64(size)/(1<<20), maxAttachBytes>>20)
 	if origin := pickupOrigin(); origin != "" && sessionID != "" {
 		notice += "\n" + origin + "/platform/chat/" + url.PathEscape(sessionID)
 	}

@@ -46,6 +46,22 @@ type imProjectOutputStage struct {
 	sandbox         []appservice.StagedIMArtifact
 	snapshot        *appservice.IMArtifactSnapshot
 	stageErr        error
+	maxAttachBytes  int64
+	maxBatchBytes   int64
+}
+
+func (s *imProjectOutputStage) effectiveMaxAttachBytes() int64 {
+	if s != nil && s.maxAttachBytes > 0 {
+		return s.maxAttachBytes
+	}
+	return sandbox.IMMaxAttachmentBytes
+}
+
+func (s *imProjectOutputStage) effectiveMaxBatchBytes() int64 {
+	if s != nil && s.maxBatchBytes > 0 {
+		return s.maxBatchBytes
+	}
+	return appservice.IMArtifactBatchBytes
 }
 
 var errIMBatchCapacity = errors.New("IM delivery batch limit exceeded")
@@ -98,7 +114,7 @@ func (s *imProjectOutputStage) addWorkspace(legacy bool, snapshot *appservice.IM
 		}
 		total += old.file.FileSize
 	}
-	if total > appservice.IMArtifactBatchBytes || len(s.workspace) >= appservice.IMArtifactBatchFiles {
+	if total > s.effectiveMaxBatchBytes() || len(s.workspace) >= appservice.IMArtifactBatchFiles {
 		if s.skippedExplicit == nil {
 			s.skippedExplicit = make(map[string]string)
 		}
@@ -128,10 +144,12 @@ func (s *imProjectOutputStage) sealWorkspace() []workspaceSelection {
 
 // Use the same name folding, priority and capacity at collection and seal.
 type imDeliveryBudget struct {
-	seen    map[string]bool
-	files   int
-	bytes   int64
-	skipped []string
+	seen           map[string]bool
+	files          int
+	bytes          int64
+	maxAttachBytes int64
+	maxBatchBytes  int64
+	skipped        []string
 }
 
 func (b *imDeliveryBudget) take(name string, size int64) bool {
@@ -140,7 +158,15 @@ func (b *imDeliveryBudget) take(name string, size int64) bool {
 		return false
 	}
 	b.seen[key] = true
-	if b.files >= appservice.IMArtifactBatchFiles || size < 0 || size > appservice.IMArtifactBatchBytes-b.bytes || size > sandbox.IMMaxAttachmentBytes {
+	maxAttach := b.maxAttachBytes
+	if maxAttach <= 0 {
+		maxAttach = sandbox.IMMaxAttachmentBytes
+	}
+	maxBatch := b.maxBatchBytes
+	if maxBatch <= 0 {
+		maxBatch = appservice.IMArtifactBatchBytes
+	}
+	if b.files >= appservice.IMArtifactBatchFiles || size < 0 || size > maxBatch-b.bytes || size > maxAttach {
 		b.skipped = append(b.skipped, safeIMOutputName(name))
 		return false
 	}
@@ -153,7 +179,12 @@ func (b *imDeliveryBudget) take(name string, size int64) bool {
 // first, then text and finally automatic outputs. The original mirror
 // candidates remain independent of the channel's attachment limits.
 func (s *imProjectOutputStage) budgetDelivery(texts []OctoReportArtifact, files []appservice.StagedIMArtifact) []string {
-	budget := imDeliveryBudget{seen: map[string]bool{}}
+	maxAttach := s.effectiveMaxAttachBytes()
+	budget := imDeliveryBudget{
+		seen:           map[string]bool{},
+		maxAttachBytes: maxAttach,
+		maxBatchBytes:  s.effectiveMaxBatchBytes(),
+	}
 	selected := s.workspace
 	s.workspace = nil
 	for _, sel := range selected {
@@ -171,7 +202,7 @@ func (s *imProjectOutputStage) budgetDelivery(texts []OctoReportArtifact, files 
 	}
 	for _, file := range files {
 		// Larger Skill outputs go through archive-only confirmation instead.
-		if file.FileSize <= sandbox.IMMaxAttachmentBytes && budget.take(file.FileName, int64(len(file.Data))) {
+		if file.FileSize <= maxAttach && budget.take(file.FileName, int64(len(file.Data))) {
 			s.sandbox = append(s.sandbox, file)
 		}
 	}
@@ -587,8 +618,11 @@ func (s *Service) startIMProjectTurn(
 	ctx = withIMTurnState(ctx, func(s *imTurnState) {
 		s.projectTurnActive = true
 		s.projectDeferredDelivery = true
-		s.projectOutputStage = &imProjectOutputStage{}
-		s.useProjectDeliveryInstruction(grant, legacyLayout)
+		s.projectOutputStage = &imProjectOutputStage{
+			maxAttachBytes: effectiveIMAttachmentBytes(ctx),
+			maxBatchBytes:  effectiveIMAttachmentBatchBytes(ctx),
+		}
+		s.useProjectDeliveryInstruction(ctx, grant, legacyLayout)
 	})
 	return s.withWorkspaceDelivery(ctx, turn, assistantID), turn, false, nil
 }
@@ -794,7 +828,11 @@ func (s *Service) finishIMProjectTurn(
 		}
 		texts = slices.DeleteFunc(texts, func(f OctoReportArtifact) bool { return names[cases.Fold().String(f.Name)] })
 		files = slices.DeleteFunc(files, func(f appservice.StagedIMArtifact) bool { return names[cases.Fold().String(f.FileName)] })
-		stage = &imProjectOutputStage{snapshot: snapshot, stageErr: stageErr, workspace: selected, sealed: true}
+		stage = &imProjectOutputStage{
+			snapshot: snapshot, stageErr: stageErr, workspace: selected, sealed: true,
+			maxAttachBytes: effectiveIMAttachmentBytes(ctx),
+			maxBatchBytes:  effectiveIMAttachmentBatchBytes(ctx),
+		}
 		skipped = append(skipped, stage.budgetDelivery(texts, files)...)
 		seen := make(map[string]bool, len(skipped))
 		skipped = slices.DeleteFunc(skipped, func(name string) bool {
@@ -989,8 +1027,10 @@ func (s *Service) finishIMProjectTurn(
 		}
 		answer = appendIMProjectAnswer(answer, "以下成品超出附件或工作区归档额度，本轮未收集，请拆分或分批处理："+strings.Join(names, "、")+"。")
 	}
+	maxAttach := effectiveIMAttachmentBytes(ctx)
+	maxBatch := effectiveIMAttachmentBatchBytes(ctx)
 	if len(skipped) > 0 && stage != nil {
-		answer = appendIMProjectAnswer(answer, "本轮 IM 附件最多 50 个、合计 40 MiB、单个 20 MiB。以下文件超出额度，未登记为附件，也未发送，请分批处理："+strings.Join(skipped, "、")+"。")
+		answer = appendIMProjectAnswer(answer, fmt.Sprintf("本轮 IM 附件最多 %d 个、合计 %d MiB、单个 %d MiB。以下文件超出额度，未登记为附件，也未发送，请分批处理：%s。", appservice.IMArtifactBatchFiles, maxBatch>>20, maxAttach>>20, strings.Join(skipped, "、")))
 	}
 	// Only a sealed member proves that a large output actually survived
 	// mirroring, including when capacity forced an optional mirror to drop.
@@ -1004,25 +1044,25 @@ func (s *Service) finishIMProjectTurn(
 			WorkspaceFileChanged(appservice.WorkspaceFile) bool
 		})
 		for _, file := range manifest.Files {
-			if file.Size <= sandbox.IMMaxAttachmentBytes {
+			if file.Size <= maxAttach {
 				continue
 			}
 			savedLarge[file.Path] = file.SHA256
 			if !ok || changes.WorkspaceFileChanged(file) || mirrored[file.Path] == file.SHA256 {
-				answer = appendIMProjectAnswer(answer, safeIMOutputName(file.Path)+"　"+workspaceLimitNotice(file.Size, sessionID))
+				answer = appendIMProjectAnswer(answer, safeIMOutputName(file.Path)+"　"+workspaceLimitNoticeWithLimit(file.Size, maxAttach, sessionID))
 			}
 		}
 	}
 	for _, out := range files {
-		if out.FileSize <= sandbox.IMMaxAttachmentBytes {
+		if out.FileSize <= maxAttach {
 			continue
 		}
 		if !changed && manifest == nil && headOnly && hasBase && base.HasBaseFile(out.FileName, out.ContentHash) {
 			savedLarge[out.FileName] = out.ContentHash
-			answer = appendIMProjectAnswer(answer, safeIMOutputName(out.FileName)+"　"+workspaceLimitNotice(out.FileSize, sessionID))
+			answer = appendIMProjectAnswer(answer, safeIMOutputName(out.FileName)+"　"+workspaceLimitNoticeWithLimit(out.FileSize, maxAttach, sessionID))
 		}
 		if savedLarge[out.FileName] != out.ContentHash {
-			answer = appendIMProjectAnswer(answer, fmt.Sprintf("成品（%.1f MiB）超过 IM 单附件 20 MiB 上限，未发送且工作区归档未确认。请拆分或压缩。", float64(out.FileSize)/(1<<20)))
+			answer = appendIMProjectAnswer(answer, fmt.Sprintf("成品（%.1f MiB）超过 IM 单附件 %d MiB 上限，未发送且工作区归档未确认。请拆分或压缩。", float64(out.FileSize)/(1<<20), maxAttach>>20))
 		}
 	}
 	if stopUnconfirmed {
@@ -1089,8 +1129,9 @@ func mirrorIMProjectOutputs(ctx context.Context, turn appservice.IMProjectTurnSe
 			mirrored = nil
 			return
 		}
+		_, maxProjFile := effectiveIMProjectLimits(ctx)
 		if counts[key(name)] != 1 || !persistent.IsSafePersistentPath(name) || strings.Contains(name, "/") ||
-			len(data) == 0 || len(data) > sandbox.IMMaxProjectFileBytes {
+			len(data) == 0 || int64(len(data)) > maxProjFile {
 			logger.Warnf(ctx, "[IM] skipped ineligible or ambiguous project output")
 			return
 		}

@@ -104,7 +104,6 @@
                       <dd><t-tag size="small" variant="light">{{ tr(effective.preview[channel].sources[key]) }}</t-tag></dd>
                     </div>
                   </dl>
-                  <p v-if="channel === 'im'" class="hard-caps">{{ tr('hardCaps', hardCaps) }}</p>
                 </article>
               </div>
               <p>{{ tr('impact') }}</p>
@@ -136,7 +135,7 @@ import { useAuthStore } from '@/stores/auth'
 import { get, patch, post } from '@/utils/request'
 import {
   byteLimits, retentionLimits, limits, changes, policyURL, toDraft, samePolicyScope, policyFailure,
-  bytesStringToUnitInput, unitInputToBytesString, formatBytesHuman, formatBytesPair, IM_WORKSPACE_HARD_CAPS,
+  bytesStringToUnitInput, unitInputToBytesString, formatBytesHuman, formatBytesPair,
   type Draft, type PolicyView,
 } from './workspacePolicy'
 
@@ -148,7 +147,6 @@ const label = computed(() => tr(props.configId ? 'named' : 'title'))
 const allowed = computed(() => !!auth.effectiveTenantId && !!auth.currentUserId && auth.hasRole('admin'))
 const channels = ['web', 'im'] as const
 const flagFields = ['enabled', 'web', 'im', 'personal_cleanup', 'restore_history'] as const
-const hardCaps = Object.fromEntries(Object.entries(IM_WORKSPACE_HARD_CAPS).map(([key, bytes]) => [key, formatBytesHuman(bytes)]))
 const suffix = (key: string) => tr(key === 'versions' ? 'versionUnit' : 'days')
 const exactBytes = (key: string, value: number) => key.endsWith('_bytes') ? value + ' B' : undefined
 
@@ -375,7 +373,6 @@ async function submit(save: boolean) {
   dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
   .changed { color: var(--td-brand-color); font-weight: 600; }
   .changed span:first-child { color: var(--td-text-color-secondary); font-weight: 400; }
-  .hard-caps { padding: 8px; background: var(--td-bg-color-secondarycontainer); border-radius: var(--td-radius-default); }
 }
 .buttons {
   justify-content: flex-end; padding-top: 12px; border-top: 1px solid var(--td-component-stroke);

@@ -206,6 +206,11 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		// Invalid settings disable collaboration only. Refresh them from the
 		// same tenant-scoped row used for this admission or deferred delivery.
 		team, _ := im.ReadOctoTeamPolicy(config)
+		maxAttachMB, err := im.ReadOctoMaxAttachmentMB(config)
+		if err != nil {
+			maxAttachMB = types.DefaultIMAttachmentMB
+		}
+		maxAttachBytes := int64(maxAttachMB) << 20
 		var connection octointegration.Connection
 		if err := db.WithContext(ctx).Where("tenant_id = ? AND account_id = ?", tenant, account).First(&connection).Error; err != nil {
 			return nil, policyLookupError(err)
@@ -247,8 +252,8 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 				return nil, im.ErrScopeDenied
 			}
 			result := &im.ExecutionScope{
-				TeamPolicy: &team,
-				AccountID:  account, ScopeID: "dm:" + msg.UserID, ScopeName: "私聊",
+				TeamPolicy: &team, MaxAttachmentBytes: maxAttachBytes,
+				AccountID: account, ScopeID: "dm:" + msg.UserID, ScopeName: "私聊",
 				AllowGeneratedFiles:     p.Tools.Legacy,
 				AllowFileDelivery:       p.Tools.Files,
 				AllowSandboxShell:       p.Tools.Shell,
@@ -353,8 +358,8 @@ func scopedRuntimePolicyWithProject(db *gorm.DB, a *Adapter, channelID string, t
 		// Names and metadata refresh timestamps are not permission changes.
 		// KB IDs participate in the native scope fingerprint separately.
 		out := &im.ExecutionScope{
-			TeamPolicy: &team,
-			AccountID:  account, ScopeID: stored.ID, ScopeName: stored.DisplayName,
+			TeamPolicy: &team, MaxAttachmentBytes: maxAttachBytes,
+			AccountID: account, ScopeID: stored.ID, ScopeName: stored.DisplayName,
 			CanManageScope: canManage, AllowKnowledgeCreation: canManage && stored.AllowKnowledgeCreation,
 			AllowPublicWeb: stored.AllowPublicWeb, AllowGeneratedFiles: im.GetBool(config, "allow_generated_files"),
 			AllowFileDelivery: im.GetExplicitBool(config, "allow_file_delivery"),

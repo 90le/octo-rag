@@ -471,7 +471,8 @@ func (d *SessionWorkspaceFileStore) write(ctx context.Context, req SessionWorksp
 	decision := op.decision
 	t := d.owner
 	tree := d.tree()
-	if _, err := validateProjectWrite(tree, req); err != nil {
+	maxProj, maxFile := effectiveIMProjectLimits(ctx)
+	if _, err := validateProjectWriteWithLimits(tree, req, maxProj, maxFile); err != nil {
 		return err
 	}
 	name := req.RelPath
@@ -534,7 +535,8 @@ func (d *SessionWorkspaceFileStore) mirror(ctx context.Context, name string, dat
 		}
 		req := SessionWorkspaceWriteRequest{RelPath: name, Data: data, CreateOnly: true}
 		if old, ok := projectFile(t.base, name); ok {
-			if _, err := d.read(call, name, sandbox.IMMaxProjectFileBytes); err != nil {
+			_, maxFile := effectiveIMProjectLimits(call)
+			if _, err := d.read(call, name, maxFile); err != nil {
 				return err
 			}
 			req.CreateOnly = false
