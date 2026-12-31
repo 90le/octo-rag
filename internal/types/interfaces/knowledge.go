@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"mime/multipart"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/hibiken/asynq"
@@ -397,4 +398,49 @@ type KnowledgeRepository interface {
 	// aggregate a knowledge-base description: every enabled document that has
 	// finished parsing (completed or finalizing), without content columns.
 	ListKnowledgeProfileRows(ctx context.Context, tenantID uint64, kbID string) ([]*types.KnowledgeProfileRow, error)
+}
+
+// KnowledgeGenerationPublisher switches the document, chunks, SQL index and quota together.
+type KnowledgeGenerationPublisher interface {
+	PublishKnowledgeGeneration(context.Context, KnowledgeGenerationPublishParams) (KnowledgeGenerationPublishResult, error)
+}
+
+// KnowledgeGenerationPublishParams captures the staged generation, knowledge
+// state updates, and CAS guards applied in one atomic publish transaction.
+type KnowledgeGenerationPublishParams struct {
+	ExpectedAttempt                          int
+	IsManual                                 bool
+	ExpectedManualVersion                    int
+	ExpectedManualContent                    string
+	SetContentUpdatedAt                      *time.Time
+	TenantID                                 uint64
+	KnowledgeBaseID, KnowledgeID             string
+	ExpectedActiveGeneration, NextGeneration int64
+	ExpectedFilePath                         string
+	StagedChunkIDs, StagedTextChunkIDs       []string
+	Indexed                                  bool
+	ExpectLocalEmbeddings                    bool
+	NewStorageSize                           int64
+	ParseStatus, SummaryStatus, EnableStatus string
+	EmbeddingModelID                         string
+	UpdateEmbeddingModelID                   bool
+	Description                              string
+	UpdateDescription                        bool
+	Metadata                                 types.JSON
+	UpdateMetadata                           bool
+	ErrorMessage                             string
+	ClearErrorMessage                        bool
+	ProcessedAt                              *time.Time
+	UpdatedAt                                time.Time
+}
+
+// KnowledgeGenerationPublishResult reports the committed storage delta,
+// retired chunk IDs, and SQL index switch status for post-commit cleanup.
+type KnowledgeGenerationPublishResult struct {
+	Metadata                          types.JSON
+	PreviousStorageSize, StorageDelta int64
+	RetiredChunkIDs                   []string
+	EmbeddingsSwitchedInTx            bool
+	EmbeddingsEnabledCount            int64
+	UpdatedAt                         time.Time
 }

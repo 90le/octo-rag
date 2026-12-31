@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/common"
@@ -12,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrChunkRevisionConflict = errors.New("chunk revision conflict")
@@ -25,7 +28,8 @@ var ErrChunkNotFound = errors.New("chunk not found")
 
 // chunkRepository implements the ChunkRepository interface
 type chunkRepository struct {
-	db *gorm.DB
+	activeGenerationColumn atomic.Bool
+	db                     *gorm.DB
 }
 
 // NewChunkRepository creates a new chunk repository
@@ -79,19 +83,36 @@ func (r *chunkRepository) CreateChunks(ctx context.Context, chunks []*types.Chun
 		rows[i] = chunkInsert{Chunk: chunk, IsEnabled: &chunk.IsEnabled}
 	}
 
+	// Probe outside the transaction: Lite may have just one connection.
+	inheritActive := slices.ContainsFunc(chunks, validateChunkGeneration) && r.hasKnowledgeActiveGenerationColumn(ctx)
+	first := chunks[0]
+	staged := first.ParseGeneration > 0 && !slices.ContainsFunc(chunks, func(c *types.Chunk) bool {
+		return c.IsEnabled || c.Status != int(types.ChunkStatusStored) || c.ParseGeneration != first.ParseGeneration ||
+			c.KnowledgeID != first.KnowledgeID || c.TenantID != first.TenantID
+	}) && r.hasKnowledgeActiveGenerationColumn(ctx)
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// SQLite doesn't support autoIncrement on non-PK columns, so SeqIDs are
-		// pre-assigned from MAX(seq_id). Doing it inside the write transaction
-		// keeps the read and the insert on the same connection.
-		// PostgreSQL uses a DB sequence — skip to avoid duplicate key races.
-		if dialect.IsSQLite(tx) {
-			if err := types.AssignChunkSeqIDs(tx, chunks); err != nil {
-				return fmt.Errorf("failed to assign chunk seq_ids: %w", err)
+		insert := func() (int64, error) {
+			// SQLite doesn't support autoIncrement on non-PK columns, so SeqIDs are
+			// pre-assigned from MAX(seq_id). Doing it inside the write transaction
+			// keeps the read and the insert on the same connection.
+			// PostgreSQL uses a DB sequence — skip to avoid duplicate key races.
+			if dialect.IsSQLite(tx) {
+				if err := types.AssignChunkSeqIDs(tx, chunks); err != nil {
+					return 0, fmt.Errorf("failed to assign chunk seq_ids: %w", err)
+				}
 			}
+			// SeqID=0 is skipped by GORM automatically (autoIncrement tag).
+			res := tx.Table("chunks").Select("*").CreateInBatches(rows, createChunksBatchSize)
+			return res.RowsAffected, res.Error
 		}
-
-		// SeqID=0 is skipped by GORM automatically (autoIncrement tag).
-		return tx.Table("chunks").Select("*").CreateInBatches(rows, createChunksBatchSize).Error
+		if err := inheritChunkGenerations(tx, chunks, inheritActive); err != nil {
+			return err
+		}
+		if staged {
+			return writeUnpublishedChunks(tx, first.TenantID, first.KnowledgeID, first.ParseGeneration, true, insert)
+		}
+		_, err := insert()
+		return err
 	})
 }
 
@@ -192,7 +213,7 @@ func (r *chunkRepository) ListChunksByKnowledgeID(
 	ctx context.Context, tenantID uint64, knowledgeID string,
 ) ([]*types.Chunk, error) {
 	var chunks []*types.Chunk
-	if err := r.db.WithContext(ctx).
+	if err := r.filterActiveGeneration(ctx, r.db.WithContext(ctx)).
 		Where("tenant_id = ? AND knowledge_id = ? and chunk_type = ?", tenantID, knowledgeID, "text").
 		Order("chunk_index ASC").
 		Find(&chunks).Error; err != nil {
@@ -212,7 +233,7 @@ func (r *chunkRepository) ListChunksByKnowledgeIDAndTypes(
 		return nil, nil
 	}
 	var chunks []*types.Chunk
-	if err := r.db.WithContext(ctx).
+	if err := r.filterActiveGeneration(ctx, r.db.WithContext(ctx)).
 		Where("tenant_id = ? AND knowledge_id = ? AND chunk_type IN ?", tenantID, knowledgeID, chunkTypes).
 		Order("chunk_index ASC").
 		Find(&chunks).Error; err != nil {
@@ -240,6 +261,7 @@ func (r *chunkRepository) ListPagedChunksByKnowledgeID(
 	keyword = strings.TrimSpace(keyword)
 
 	baseFilter := func(db *gorm.DB) *gorm.DB {
+		db = r.filterActiveGeneration(ctx, db)
 		db = db.Where("tenant_id = ? AND knowledge_id = ? AND chunk_type IN (?) AND status in (?)",
 			tenantID, knowledgeID, chunkType, []int{int(types.ChunkStatusIndexed), int(types.ChunkStatusDefault)})
 		if len(tagIDs) > 0 {
@@ -363,7 +385,7 @@ func (r *chunkRepository) ListChunkNeighbors(
 	chunkTypes []types.ChunkType,
 ) ([]*types.Chunk, error) {
 	base := func() *gorm.DB {
-		return r.db.WithContext(ctx).
+		return r.filterActiveGeneration(ctx, r.db.WithContext(ctx)).
 			Where("tenant_id = ? AND knowledge_id = ? AND chunk_type IN (?) AND status in (?) AND is_enabled = ?",
 				tenantID, knowledgeID, chunkTypes,
 				[]int{int(types.ChunkStatusIndexed), int(types.ChunkStatusDefault)}, true)
@@ -415,7 +437,7 @@ func (r *chunkRepository) ListChunksByParentIDsOnly(
 		return nil, nil
 	}
 	var chunks []*types.Chunk
-	if err := r.db.WithContext(ctx).
+	if err := r.filterActiveGeneration(ctx, r.db.WithContext(ctx)).
 		Where("parent_chunk_id IN ?", parentIDs).
 		Find(&chunks).Error; err != nil {
 		return nil, err
@@ -697,12 +719,22 @@ func (r *chunkRepository) PurgeSupersededChunksByKnowledgeID(
 ) (int64, error) {
 	var chunkIDs []string
 	var purged int64
+	hasActiveGen := r.hasKnowledgeActiveGenerationColumn(ctx)
 
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// A replacement must have been created after the previous row was
-		// soft-deleted. Comparing against deleted_at avoids treating a manual
-		// delete as superseded merely because an older live chunk has the same
-		// index. COALESCE keeps legacy NULL chunk_type rows comparable.
+		// Only a published replacement belonging to the document's active
+		// generation may authorize permanent purge; unpublished staged chunks
+		// (disabled ChunkStatusStored rows) must never trigger history removal.
+		genClause := ""
+		if hasActiveGen {
+			genClause = `
+						AND replacement.parse_generation = COALESCE((
+							SELECT k.active_parse_generation FROM knowledges AS k
+							WHERE k.id = replacement.knowledge_id
+								AND k.tenant_id = replacement.tenant_id
+								AND k.deleted_at IS NULL
+						), 0)`
+		}
 		if err := tx.Unscoped().Model(&types.Chunk{}).Where(
 			`chunks.tenant_id = ? AND chunks.knowledge_id = ?
 				AND chunks.deleted_at IS NOT NULL
@@ -713,9 +745,10 @@ func (r *chunkRepository) PurgeSupersededChunksByKnowledgeID(
 						AND replacement.deleted_at IS NULL
 						AND replacement.chunk_index = chunks.chunk_index
 						AND COALESCE(replacement.chunk_type, '') = COALESCE(chunks.chunk_type, '')
-						AND replacement.created_at >= chunks.deleted_at
+						AND NOT (replacement.parse_generation > 0 AND replacement.is_enabled = ? AND replacement.status = ?)`+genClause+`
+						AND (replacement.parse_generation > chunks.parse_generation OR replacement.created_at >= chunks.deleted_at)
 				)`,
-			tenantID, knowledgeID,
+			tenantID, knowledgeID, false, int(types.ChunkStatusStored),
 		).Pluck("chunks.id", &chunkIDs).Error; err != nil {
 			return err
 		}
@@ -723,14 +756,16 @@ func (r *chunkRepository) PurgeSupersededChunksByKnowledgeID(
 			return nil
 		}
 
-		if err := tx.Where("chunk_id IN ?", chunkIDs).Delete(&types.ChunkRevision{}).Error; err != nil {
-			return err
+		for batch := range slices.Chunk(chunkIDs, 500) {
+			if err := tx.Where("chunk_id IN ?", batch).Delete(&types.ChunkRevision{}).Error; err != nil {
+				return err
+			}
+			result := tx.Unscoped().Where("id IN ?", batch).Delete(&types.Chunk{})
+			if result.Error != nil {
+				return result.Error
+			}
+			purged += result.RowsAffected
 		}
-		result := tx.Unscoped().Where("id IN ?", chunkIDs).Delete(&types.Chunk{})
-		if result.Error != nil {
-			return result.Error
-		}
-		purged = result.RowsAffected
 		return nil
 	})
 	return purged, err
@@ -742,7 +777,7 @@ func (r *chunkRepository) ListImageInfoByKnowledgeIDs(
 	ctx context.Context, tenantID uint64, knowledgeIDs []string,
 ) ([]interfaces.ChunkImageInfo, error) {
 	var results []interfaces.ChunkImageInfo
-	err := r.db.WithContext(ctx).
+	err := r.filterActiveGeneration(ctx, r.db.WithContext(ctx)).
 		Model(&types.Chunk{}).
 		Select("knowledge_id, image_info").
 		Where("tenant_id = ? AND knowledge_id IN ? AND image_info != ''", tenantID, knowledgeIDs).
@@ -818,7 +853,7 @@ func (r *chunkRepository) CountChunksByKnowledgeBaseID(
 	kbID string,
 ) (int64, error) {
 	var count int64
-	err := r.db.WithContext(ctx).Model(&types.Chunk{}).
+	err := r.filterActiveGeneration(ctx, r.db.WithContext(ctx)).Model(&types.Chunk{}).
 		Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID).
 		Count(&count).Error
 	return count, err
@@ -1443,7 +1478,7 @@ func (r *chunkRepository) ListRecentDocumentChunksWithQuestions(
 	}
 	var chunks []*types.Chunk
 
-	baseQuery := r.db.WithContext(ctx).
+	baseQuery := r.filterActiveGeneration(ctx, r.db.WithContext(ctx)).
 		Select("id, knowledge_id, knowledge_base_id, chunk_type, metadata, updated_at").
 		Where("tenant_id = ? AND chunk_type = ? AND status IN ? AND is_enabled = ?",
 			tenantID, types.ChunkTypeText, []int{int(types.ChunkStatusIndexed), int(types.ChunkStatusDefault)}, true)
@@ -1494,4 +1529,191 @@ func (r *chunkRepository) ListAllChunksByKnowledgeID(
 		Find(&chunks).
 		Error
 	return chunks, err
+}
+
+func (r *chunkRepository) hasKnowledgeActiveGenerationColumn(ctx context.Context) bool {
+	if r.activeGenerationColumn.Load() {
+		return true
+	}
+	if r.db.WithContext(ctx).Migrator().HasColumn(&types.Knowledge{}, "active_parse_generation") {
+		r.activeGenerationColumn.Store(true)
+		return true
+	}
+	return false
+}
+
+func (r *chunkRepository) filterActiveGeneration(ctx context.Context, db *gorm.DB) *gorm.DB {
+	// A slow sibling can stage the same generation just after a winner
+	// publishes. Its disabled rows must remain invisible even at equal generation.
+	db = db.Where("NOT (chunks.parse_generation > 0 AND chunks.is_enabled = ? AND chunks.status = ?)", false, int(types.ChunkStatusStored))
+	if !r.hasKnowledgeActiveGenerationColumn(ctx) {
+		return db
+	}
+	return db.Where(`chunks.parse_generation = COALESCE((SELECT k.active_parse_generation FROM knowledges k
+ WHERE k.id = chunks.knowledge_id AND k.tenant_id = chunks.tenant_id AND k.deleted_at IS NULL), 0)`)
+}
+
+// Enabled non-FAQ chunks (including explicit generations on summaries and
+// parentless or parented image child chunks) must align with the document's
+// live active generation and live parent before insertion.
+func validateChunkGeneration(c *types.Chunk) bool {
+	return c.IsEnabled && c.ChunkType != types.ChunkTypeFAQ
+}
+
+func inheritChunkGenerations(tx *gorm.DB, chunks []*types.Chunk, inheritActive bool) error {
+	type document struct {
+		tenant uint64
+		id     string
+	}
+	type generation struct {
+		value int64
+		found bool
+	}
+	inBatch := make(map[string]*types.Chunk, len(chunks))
+	for _, c := range chunks {
+		if c.ID != "" {
+			inBatch[c.ID] = c
+		}
+	}
+	active := make(map[document]generation)
+	var children []*types.Chunk
+	for _, c := range chunks {
+		if !validateChunkGeneration(c) {
+			continue
+		}
+		if c.ParentChunkID != "" && inBatch[c.ParentChunkID] != nil {
+			children = append(children, c)
+			continue
+		}
+		key := document{c.TenantID, c.KnowledgeID}
+		current, ok := active[key]
+		if !ok && inheritActive {
+			// Serialize child insertion with generation switches on PostgreSQL.
+			var k types.Knowledge
+			res := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("active_parse_generation").
+				Where("tenant_id=? AND id=?", c.TenantID, c.KnowledgeID).Find(&k)
+			if res.Error != nil {
+				return res.Error
+			}
+			current = generation{k.ActiveParseGeneration, res.RowsAffected == 1}
+			active[key] = current
+		}
+		if c.ParentChunkID == "" {
+			if c.ParseGeneration > 0 || isAsyncDerivedChunkType(c.ChunkType) {
+				if current.found && c.ParseGeneration != current.value {
+					return ErrKnowledgeGenerationConflict
+				}
+				continue
+			}
+			c.ParseGeneration = current.value
+			continue
+		}
+		var parent types.Chunk
+		res := tx.Select("parse_generation").Where("tenant_id=? AND knowledge_id=? AND id=?", c.TenantID, c.KnowledgeID, c.ParentChunkID).Find(&parent)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			var count int64
+			if err := tx.Unscoped().Model(&types.Chunk{}).Where("tenant_id=? AND knowledge_id=? AND id=?", c.TenantID, c.KnowledgeID, c.ParentChunkID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 || current.value > 0 || c.ParseGeneration > 0 {
+				return ErrKnowledgeGenerationConflict
+			}
+			continue
+		}
+		if (current.found && parent.ParseGeneration != current.value) || (c.ParseGeneration != 0 && c.ParseGeneration != parent.ParseGeneration) {
+			return ErrKnowledgeGenerationConflict
+		}
+		c.ParseGeneration = parent.ParseGeneration
+	}
+	// A table column and its summary can arrive in either order.
+	for _, child := range children {
+		parent := inBatch[child.ParentChunkID]
+		if parent.TenantID != child.TenantID || parent.KnowledgeID != child.KnowledgeID ||
+			(child.ParseGeneration != 0 && parent.ParseGeneration != child.ParseGeneration) {
+			return ErrKnowledgeGenerationConflict
+		}
+		child.ParseGeneration = parent.ParseGeneration
+	}
+	return nil
+}
+
+func isAsyncDerivedChunkType(chunkType types.ChunkType) bool {
+	switch chunkType {
+	case types.ChunkTypeImageOCR, types.ChunkTypeImageCaption, types.ChunkTypeImageVector,
+		types.ChunkTypeTableSummary, types.ChunkTypeTableColumn:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *chunkRepository) ListRetiredChunkIDs(ctx context.Context, tenantID uint64, knowledgeID string, beforeGeneration int64) ([]string, error) {
+	if beforeGeneration <= 0 {
+		return nil, nil
+	}
+	var ids []string
+	err := r.db.WithContext(ctx).Unscoped().Model(&types.Chunk{}).
+		Where("tenant_id = ? AND knowledge_id = ? AND deleted_at IS NOT NULL AND parse_generation < ?",
+			tenantID, knowledgeID, beforeGeneration).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
+func (r *chunkRepository) DeleteStagedChunks(ctx context.Context, tenantID uint64, knowledgeID string, parseGeneration int64, chunkIDs []string) error {
+	if len(chunkIDs) == 0 {
+		return nil
+	}
+	hasKnowledge := r.hasKnowledgeActiveGenerationColumn(ctx)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		discard := func() (int64, error) {
+			var count int64
+			for ids := range slices.Chunk(chunkIDs, 500) {
+				res := tx.Unscoped().Where(
+					"tenant_id = ? AND knowledge_id = ? AND parse_generation = ? AND is_enabled = ? AND status = ? AND id IN ?",
+					tenantID, knowledgeID, parseGeneration, false, int(types.ChunkStatusStored), ids,
+				).Delete(&types.Chunk{})
+				if res.Error != nil {
+					return 0, res.Error
+				}
+				count += res.RowsAffected
+			}
+			return count, nil
+		}
+		if hasKnowledge && parseGeneration > 0 {
+			return writeUnpublishedChunks(tx, tenantID, knowledgeID, parseGeneration, false, discard)
+		}
+		_, err := discard()
+		return err
+	})
+}
+
+// The legacy review triggers count even disabled INSERTs and DELETEs. Under
+// the document lock, neutralize only the exact increments for unpublished
+// chunks, inside the same transaction. Staged inserts require a live document
+// still behind `generation`; staged cleanup locks the document regardless of
+// active generation so discarding loser rows after a re-approved winner still
+// preserves octo_content_revision.
+func writeUnpublishedChunks(tx *gorm.DB, tenant uint64, id string, generation int64, requireFuture bool, write func() (int64, error)) error {
+	var k types.Knowledge
+	q := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("tenant_id = ? AND id = ?", tenant, id)
+	if requireFuture {
+		q = q.Where("active_parse_generation < ?", generation)
+	}
+	res := q.Limit(1).Find(&k)
+	if res.Error != nil {
+		return res.Error
+	}
+	if requireFuture && res.RowsAffected != 1 {
+		return ErrKnowledgeGenerationConflict
+	}
+	n, err := write()
+	if err != nil || n == 0 || res.RowsAffected != 1 || k.OctoLifecycle == nil {
+		return err
+	}
+	return tx.Table("knowledges").Where("tenant_id = ? AND id = ? AND active_parse_generation = ? AND octo_content_revision = ?",
+		tenant, id, k.ActiveParseGeneration, k.OctoContentRevision+n).UpdateColumn("octo_content_revision", k.OctoContentRevision).Error
 }

@@ -140,11 +140,24 @@ func NewDataTableSummaryTask(
 	summaryModel string,
 	embeddingModel string,
 ) error {
+	return newDataTableSummaryTaskWithGeneration(ctx, client, tenantID, knowledgeID, summaryModel, embeddingModel, 0)
+}
+
+func newDataTableSummaryTaskWithGeneration(
+	ctx context.Context,
+	client interfaces.TaskEnqueuer,
+	tenantID uint64,
+	knowledgeID string,
+	summaryModel string,
+	embeddingModel string,
+	parseGeneration int64,
+) error {
 	taskPayload := DataTableSummaryPayload{
-		TenantID:       tenantID,
-		KnowledgeID:    knowledgeID,
-		SummaryModel:   summaryModel,
-		EmbeddingModel: embeddingModel,
+		TenantID:        tenantID,
+		KnowledgeID:     knowledgeID,
+		SummaryModel:    summaryModel,
+		EmbeddingModel:  embeddingModel,
+		ParseGeneration: parseGeneration,
 	}
 	langfuse.InjectTracing(ctx, &taskPayload)
 	payload, err := json.Marshal(taskPayload)
@@ -158,8 +171,8 @@ func NewDataTableSummaryTask(
 		logger.Errorf(ctx, "failed to enqueue data table summary task: %v", err)
 		return fmt.Errorf("failed to enqueue data table summary task: %v", err)
 	}
-	logger.Infof(ctx, "enqueued data table summary task: id=%s queue=%s knowledge=%s",
-		info.ID, info.Queue, knowledgeID)
+	logger.Infof(ctx, "enqueued data table summary task: id=%s queue=%s knowledge=%s generation=%d",
+		info.ID, info.Queue, knowledgeID, parseGeneration)
 	return nil
 }
 
@@ -171,6 +184,7 @@ func enqueueDataTableSummaryIfNeeded(
 	tenantID uint64,
 	knowledgeID string,
 	fileName, fileType, summaryModelID, embeddingModelID string,
+	parseGeneration int64,
 ) {
 	ft := normalizeFileExtension(fileType)
 	if ft == "" && fileName != "" {
@@ -179,7 +193,7 @@ func enqueueDataTableSummaryIfNeeded(
 	if !isDataTableFileType(ft) {
 		return
 	}
-	if err := NewDataTableSummaryTask(ctx, client, tenantID, knowledgeID, summaryModelID, embeddingModelID); err != nil {
+	if err := newDataTableSummaryTaskWithGeneration(ctx, client, tenantID, knowledgeID, summaryModelID, embeddingModelID, parseGeneration); err != nil {
 		logger.Warnf(ctx, "Failed to enqueue data table summary task for knowledge %s: %v", knowledgeID, err)
 	}
 }
@@ -454,10 +468,11 @@ func (s *ChunkExtractService) Handle(ctx context.Context, t *asynq.Task) error {
 // DataTableSummaryPayload holds the inputs for a table summary task.
 type DataTableSummaryPayload struct {
 	types.TracingContext
-	TenantID       uint64 `json:"tenant_id"`
-	KnowledgeID    string `json:"knowledge_id"`
-	SummaryModel   string `json:"summary_model"`
-	EmbeddingModel string `json:"embedding_model"`
+	TenantID        uint64 `json:"tenant_id"`
+	KnowledgeID     string `json:"knowledge_id"`
+	SummaryModel    string `json:"summary_model"`
+	EmbeddingModel  string `json:"embedding_model"`
+	ParseGeneration int64  `json:"parse_generation,omitempty"`
 }
 
 // DataTableSummaryService is a service for extracting tables
@@ -535,6 +550,11 @@ func (s *DataTableSummaryService) Handle(ctx context.Context, t *asynq.Task) err
 			payload.KnowledgeID, knowledge.ParseStatus)
 		return nil
 	}
+	if knowledge != nil && knowledge.ActiveParseGeneration != payload.ParseGeneration {
+		logger.Infof(ctx, "Skipping stale table summary task for knowledge %s (payload_gen=%d active_gen=%d)",
+			payload.KnowledgeID, payload.ParseGeneration, knowledge.ActiveParseGeneration)
+		return nil
+	}
 
 	// 2. 准备所有必需的资源（知识、模型、引擎等）
 	resources, err := s.prepareResources(ctx, payload, knowledge)
@@ -556,11 +576,15 @@ func (s *DataTableSummaryService) Handle(ctx context.Context, t *asynq.Task) err
 
 	// 4. 索引到向量数据库
 	if err := s.indexToVectorDB(ctx, chunks, resources.retrieveEngine, resources.embeddingModel); err != nil {
+		if errors.Is(err, repository.ErrKnowledgeGenerationConflict) {
+			logger.Infof(ctx, "Skipping superseded table summary for knowledge %s (generation changed during extraction)", payload.KnowledgeID)
+			return nil
+		}
 		s.cleanupOnFailure(ctx, resources, chunks, err)
 		return err
 	}
 
-	s.promoteKnowledgeSummaryFromTable(ctx, payload.TenantID, payload.KnowledgeID, chunks)
+	s.promoteKnowledgeSummaryFromTable(ctx, payload.TenantID, payload.KnowledgeID, chunks, payload.ParseGeneration)
 
 	logger.Infof(ctx, "Table extraction completed for knowledge: %s", payload.KnowledgeID)
 	return nil
@@ -773,6 +797,7 @@ func (s *DataTableSummaryService) buildChunks(resources *extractionResources, ta
 		Content:         tableDescription,
 		ChunkIndex:      0,
 		IsEnabled:       true,
+		ParseGeneration: resources.knowledge.ActiveParseGeneration,
 		ChunkType:       types.ChunkTypeTableSummary,
 		Status:          int(types.ChunkStatusStored),
 	}
@@ -787,6 +812,7 @@ func (s *DataTableSummaryService) buildChunks(resources *extractionResources, ta
 		Content:         columnDescription,
 		ChunkIndex:      1,
 		IsEnabled:       true,
+		ParseGeneration: resources.knowledge.ActiveParseGeneration,
 		ChunkType:       types.ChunkTypeTableColumn,
 		ParentChunkID:   summaryChunk.ID,
 		Status:          int(types.ChunkStatusStored),
@@ -992,11 +1018,16 @@ func (s *DataTableSummaryService) buildSampleDataDescription(ctx context.Context
 	return builder.String()
 }
 
+type generationTableSummaryPromoter interface {
+	PromoteTableSummaryForGeneration(ctx context.Context, tenantID uint64, knowledgeID string, expectedGeneration int64, summary string) (bool, error)
+}
+
 func (s *DataTableSummaryService) promoteKnowledgeSummaryFromTable(
 	ctx context.Context,
 	tenantID uint64,
 	knowledgeID string,
 	chunks []*types.Chunk,
+	expectedGeneration int64,
 ) {
 	if s.knowledgeService == nil || s.knowledgeService.GetRepository() == nil {
 		return
@@ -1014,6 +1045,15 @@ func (s *DataTableSummaryService) promoteKnowledgeSummaryFromTable(
 	}
 
 	repo := s.knowledgeService.GetRepository()
+	if promoter, ok := repo.(generationTableSummaryPromoter); ok {
+		updated, err := promoter.PromoteTableSummaryForGeneration(ctx, tenantID, knowledgeID, expectedGeneration, summary)
+		if err != nil {
+			logger.Warnf(ctx, "Failed to promote summary status for table knowledge %s: %v", knowledgeID, err)
+		} else if !updated {
+			logger.Infof(ctx, "Table summary promotion skipped for %s (generation %d superseded or summary already set)", knowledgeID, expectedGeneration)
+		}
+		return
+	}
 	latest, err := repo.GetKnowledgeByID(ctx, tenantID, knowledgeID)
 	if err != nil {
 		if !errors.Is(err, repository.ErrKnowledgeNotFound) {
@@ -1025,6 +1065,9 @@ func (s *DataTableSummaryService) promoteKnowledgeSummaryFromTable(
 		return
 	}
 	if latest.ParseStatus == types.ParseStatusCancelled || latest.ParseStatus == types.ParseStatusDeleting {
+		return
+	}
+	if latest.ActiveParseGeneration != expectedGeneration {
 		return
 	}
 	if !shouldPromoteTableSummary(latest) {

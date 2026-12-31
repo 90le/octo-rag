@@ -408,6 +408,7 @@ func (s *ImageMultimodalService) processImage(
 			Content:         imageInfo.OCRText,
 			ChunkType:       types.ChunkTypeImageOCR,
 			ParentChunkID:   payload.ChunkID,
+			ParseGeneration: payload.ParseGeneration,
 			SourceLocators:  payload.SourceLocators,
 			IsEnabled:       true,
 			Flags:           types.ChunkFlagRecommended,
@@ -428,6 +429,7 @@ func (s *ImageMultimodalService) processImage(
 			Content:         imageInfo.Caption,
 			ChunkType:       types.ChunkTypeImageCaption,
 			ParentChunkID:   payload.ChunkID,
+			ParseGeneration: payload.ParseGeneration,
 			SourceLocators:  payload.SourceLocators,
 			IsEnabled:       true,
 			Flags:           types.ChunkFlagRecommended,
@@ -486,6 +488,12 @@ func (s *ImageMultimodalService) processImage(
 
 	// Persist chunks
 	if err := s.chunkService.GetRepository().CreateChunks(ctx, newChunks); err != nil {
+		if errors.Is(err, repository.ErrKnowledgeGenerationConflict) {
+			out["skipped"] = "generation_superseded"
+			logger.Infof(ctx, "[ImageMultimodal] Skipping stale multimodal chunks for %s (generation %d superseded)",
+				payload.KnowledgeID, payload.ParseGeneration)
+			return nil
+		}
 		handleErr = fmt.Errorf("create multimodal chunks: %w", err)
 		return handleErr
 	}
@@ -576,6 +584,9 @@ func (s *ImageMultimodalService) shouldDropOrphanedMultimodal(
 		}
 		switch k.ParseStatus {
 		case types.ParseStatusCancelled, types.ParseStatusDeleting:
+			return true, nil
+		}
+		if k.ActiveParseGeneration != payload.ParseGeneration {
 			return true, nil
 		}
 	}
@@ -849,6 +860,7 @@ func (s *ImageMultimodalService) indexImageVector(
 		Content:         source.Content,
 		ChunkType:       types.ChunkTypeImageVector,
 		ParentChunkID:   payload.ChunkID,
+		ParseGeneration: payload.ParseGeneration,
 		IsEnabled:       true,
 		Flags:           types.ChunkFlagRecommended,
 		ImageInfo:       source.ImageInfo,

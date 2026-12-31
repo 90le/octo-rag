@@ -249,6 +249,32 @@ func TestCancelTasksForKnowledgeBaseRemovesCancelledActiveRetry(t *testing.T) {
 	waitForTaskToLeaveLiveStates(t, inspector.inspector, taskID)
 }
 
+func TestMatchesKnowledgeBeforeAttempt(t *testing.T) {
+	p0 := []byte(`{"knowledge_id":"doc-1"}`)
+	p1 := []byte(`{"knowledge_id":"doc-1","attempt":1}`)
+	p2 := []byte(`{"knowledge_id":"doc-1","attempt":2}`)
+	pOther := []byte(`{"knowledge_id":"doc-2","attempt":1}`)
+
+	if !matchesKnowledgeBeforeAttempt(types.TypeDocumentProcess, p0, "doc-1", 2) {
+		t.Fatal("legacy task without attempt should be cancelled before attempt 2")
+	}
+	if !matchesKnowledgeBeforeAttempt(types.TypeDocumentProcess, p1, "doc-1", 2) {
+		t.Fatal("older attempt 1 should be cancelled before attempt 2")
+	}
+	if matchesKnowledgeBeforeAttempt(types.TypeDocumentProcess, p2, "doc-1", 2) {
+		t.Fatal("attempt 2 must NOT be cancelled by beforeAttempt=2")
+	}
+	if matchesKnowledgeBeforeAttempt(types.TypeManualProcess, p2, "doc-1", 1) {
+		t.Fatal("newer attempt 2 must NOT be cancelled by beforeAttempt=1")
+	}
+	if !matchesKnowledgeBeforeAttempt(types.TypeDocumentProcess, p2, "doc-1", 0) {
+		t.Fatal("unscoped cancel (beforeAttempt=0) must still match attempt 2")
+	}
+	if matchesKnowledgeBeforeAttempt(types.TypeDocumentProcess, pOther, "doc-1", 2) {
+		t.Fatal("other knowledge must never match")
+	}
+}
+
 func enqueueTask(t *testing.T, client *asynq.Client, taskType, payload, taskID string) {
 	t.Helper()
 	if _, err := client.Enqueue(

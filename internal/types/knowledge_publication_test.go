@@ -2,6 +2,7 @@ package types
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -59,5 +60,41 @@ func TestWikiSourceDocsCanonicalIDs(t *testing.T) {
 	for _, bad := range []string{"null", "[]", "[\"\"]", "[\"a|title\"]", "[\"b\",\"a\"]", "[\"a\",\"a\"]", "malformed"} {
 		_, ok = ParseWikiSourceDocs(bad)
 		require.False(t, ok, bad)
+	}
+}
+
+func TestCurrentReferenceChunkGeneration(t *testing.T) {
+	k := &Knowledge{ID: "doc", KnowledgeBaseID: "kb", TenantID: 1, EnableStatus: "enabled"}
+	c := &Chunk{ID: "id", KnowledgeID: k.ID, KnowledgeBaseID: "kb", TenantID: 1, IsEnabled: true, Content: "same", ChunkType: ChunkTypeText}
+	r := &SearchResult{ID: c.ID, KnowledgeID: k.ID, KnowledgeBaseID: "kb", Content: c.Content}
+	for _, tc := range []struct {
+		active, chunk int64
+		want          bool
+	}{{0, 0, true}, {2, 3, false}, {2, 1, false}, {2, 2, true}} {
+		k.ActiveParseGeneration, c.ParseGeneration = tc.active, tc.chunk
+		require.Equal(t, tc.want, IsCurrentReferenceChunk(k, c, r))
+		require.Equal(t, tc.want, IsCurrentCitedChunk(k, c, r))
+		require.Equal(t, tc.want, MatchesReferenceChunk(k, c, r))
+		require.Equal(t, tc.want, IsCurrentIMTextChunk(k, c, r))
+	}
+}
+
+func TestCancelledReparseRetainsOnlyPublishedReferences(t *testing.T) {
+	now := time.Now()
+	for _, gen := range []int64{0, 1} {
+		k := &Knowledge{ID: "doc", TenantID: 1, KnowledgeBaseID: "kb", EnableStatus: "enabled", ParseStatus: ParseStatusCancelled, ActiveParseGeneration: gen}
+		c := &Chunk{ID: "c", TenantID: 1, KnowledgeID: "doc", KnowledgeBaseID: "kb", Content: "live", ChunkType: ChunkTypeText, IsEnabled: true, ParseGeneration: gen}
+		r := &SearchResult{ID: "c", KnowledgeID: "doc", Content: "live"}
+		require.False(t, IsCurrentCitedChunk(k, c, r))
+		k.ProcessedAt = &now
+		require.True(t, IsCurrentCitedChunk(k, c, r))
+		c.ParseGeneration++
+		require.False(t, IsCurrentCitedChunk(k, c, r))
+		k.EnableStatus = "disabled"
+		require.False(t, IsCurrentReferenceDocument(k))
+		k.EnableStatus = "enabled"
+		k.Type = KnowledgeTypeManual
+		require.NoError(t, k.SetManualMetadata(NewManualKnowledgeMetadata("draft", ManualKnowledgeStatusDraft, 1)))
+		require.False(t, IsCurrentReferenceDocument(k))
 	}
 }

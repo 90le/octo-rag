@@ -28,6 +28,24 @@ type CompositeRetrieveEngine struct {
 	engineInfos []*engineInfo
 }
 
+// UsesLocalSQLStore reports whether the composite engine includes a local
+// PostgreSQL or SQLite retriever whose embeddings live in the app database.
+func (c *CompositeRetrieveEngine) UsesLocalSQLStore() bool {
+	if c == nil || len(c.engineInfos) == 0 {
+		return false
+	}
+	for _, info := range c.engineInfos {
+		if info == nil || info.retrieveEngine == nil {
+			continue
+		}
+		switch info.retrieveEngine.EngineType() {
+		case types.PostgresRetrieverEngineType, types.SQLiteRetrieverEngineType:
+			return true
+		}
+	}
+	return false
+}
+
 // Retrieve performs retrieval operations by delegating to the appropriate engine
 // based on the retriever type specified in the parameters.
 //

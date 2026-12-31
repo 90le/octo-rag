@@ -26,8 +26,13 @@ func IsPublishedKnowledgeForAnswer(k *Knowledge) bool {
 
 // IsCurrentReferenceDocument checks publication and removal, not read access.
 func IsCurrentReferenceDocument(k *Knowledge) bool {
-	return IsPublishedKnowledgeForAnswer(k) && !k.DeletedAt.Valid &&
-		k.ParseStatus != ParseStatusDeleting && k.ParseStatus != ParseStatusCancelled
+	if !IsPublishedKnowledgeForAnswer(k) || k.DeletedAt.Valid || k.ParseStatus == ParseStatusDeleting {
+		return false
+	}
+	// Cancellation stops the attempt, not the last published document. A
+	// successful switch sets processed_at (also true of legacy generation 0).
+	// A cancelled initial parse has no such publication and stays hidden.
+	return k.ParseStatus != ParseStatusCancelled || (k.ProcessedAt != nil && !k.ProcessedAt.IsZero())
 }
 
 // MatchesReferenceChunk assumes a currently published, authorized document.
@@ -63,6 +68,7 @@ func IsCurrentCitedChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
 
 func liveReferenceChunk(k *Knowledge, c *Chunk, r *SearchResult) bool {
 	return k != nil && c != nil && r != nil && k.TenantID != 0 && c.TenantID == k.TenantID &&
+		c.ParseGeneration == k.ActiveParseGeneration &&
 		k.ID != "" && r.KnowledgeID == k.ID && c.KnowledgeID == k.ID &&
 		k.KnowledgeBaseID != "" && c.KnowledgeBaseID == k.KnowledgeBaseID &&
 		(r.KnowledgeBaseID == "" || r.KnowledgeBaseID == k.KnowledgeBaseID) &&

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -187,14 +188,17 @@ func (g *pgRepository) BatchSave(
 
 // DeleteByChunkIDList deletes indices by chunk IDs
 func (g *pgRepository) DeleteByChunkIDList(ctx context.Context, chunkIDList []string, dimension int, knowledgeType string) error {
-	logger.GetLogger(ctx).Infof("[Postgres] Deleting indices by chunk IDs, count: %d", len(chunkIDList))
-	result := g.db.WithContext(ctx).Where("chunk_id IN ?", chunkIDList).Delete(&pgVector{})
-	if result.Error != nil {
-		logger.GetLogger(ctx).Errorf("[Postgres] Failed to delete indices by chunk IDs: %v", result.Error)
-		return result.Error
+	if len(chunkIDList) == 0 {
+		return nil
 	}
-	logger.GetLogger(ctx).Infof("[Postgres] Successfully deleted %d indices by chunk IDs", result.RowsAffected)
-	return nil
+	return g.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for ids := range slices.Chunk(chunkIDList, 1000) {
+			if err := tx.Where("chunk_id IN ?", ids).Delete(&pgVector{}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // DeleteBySourceIDList deletes indices by source IDs
@@ -754,34 +758,19 @@ func (g *pgRepository) BatchUpdateChunkEnabledStatus(ctx context.Context, chunkS
 		}
 	}
 
-	// Batch update enabled chunks
-	if len(enabledChunkIDs) > 0 {
-		result := g.db.WithContext(ctx).Model(&pgVector{}).
-			Where("chunk_id IN ?", enabledChunkIDs).
-			Update("is_enabled", true)
-		if result.Error != nil {
-			logger.GetLogger(ctx).Errorf("[Postgres] Failed to update enabled chunks: %v", result.Error)
-			return result.Error
+	return g.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, group := range []struct {
+			ids     []string
+			enabled bool
+		}{{enabledChunkIDs, true}, {disabledChunkIDs, false}} {
+			for ids := range slices.Chunk(group.ids, 1000) {
+				if err := tx.Model(&pgVector{}).Where("chunk_id IN ?", ids).Update("is_enabled", group.enabled).Error; err != nil {
+					return err
+				}
+			}
 		}
-		logger.GetLogger(ctx).
-			Infof("[Postgres] Updated %d chunks to enabled, rows affected: %d", len(enabledChunkIDs), result.RowsAffected)
-	}
-
-	// Batch update disabled chunks
-	if len(disabledChunkIDs) > 0 {
-		result := g.db.WithContext(ctx).Model(&pgVector{}).
-			Where("chunk_id IN ?", disabledChunkIDs).
-			Update("is_enabled", false)
-		if result.Error != nil {
-			logger.GetLogger(ctx).Errorf("[Postgres] Failed to update disabled chunks: %v", result.Error)
-			return result.Error
-		}
-		logger.GetLogger(ctx).
-			Infof("[Postgres] Updated %d chunks to disabled, rows affected: %d", len(disabledChunkIDs), result.RowsAffected)
-	}
-
-	logger.GetLogger(ctx).Infof("[Postgres] Successfully batch updated chunk enabled status")
-	return nil
+		return nil
+	})
 }
 
 // BatchUpdateChunkTagID updates the tag ID of chunks in batch

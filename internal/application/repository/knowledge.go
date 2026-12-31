@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/common"
+	"github.com/Tencent/WeKnora/internal/database/dialect"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -42,7 +45,7 @@ func escapeLikeKeyword(keyword string) string {
 // counter jump back up and never reach zero (the "stuck
 // pending_subtasks_count / never promoted to completed" bug). Omitting
 // the column here means Save can never touch it.
-var omitFieldsOnUpdate = []string{"DeletedAt", "PendingSubtasksCount"}
+var omitFieldsOnUpdate = []string{"DeletedAt", "PendingSubtasksCount", "ActiveParseGeneration"}
 
 // knowledgeRepository implements knowledge base and knowledge repository interface
 type knowledgeRepository struct {
@@ -1304,4 +1307,484 @@ func (r *knowledgeRepository) ListIDsByTagIDs(
 		Distinct("knowledges.id").
 		Pluck("knowledges.id", &ids).Error
 	return ids, err
+}
+
+// ErrKnowledgeGenerationConflict reports that the knowledge row's active
+// generation, status, or source file changed before a generation-scoped write.
+var ErrKnowledgeGenerationConflict = errors.New("knowledge parse generation conflict")
+
+// ErrStagedEmbeddingsIncomplete reports that not all expected staged text
+// embeddings were present in the local SQL index at commit time, so the publish
+// transaction rolled back without switching away from the previous generation.
+var ErrStagedEmbeddingsIncomplete = errors.New("staged knowledge embeddings incomplete")
+
+// GenerationExpectations captures ownership before any slow index work can
+// be published. All generation-scoped state transitions use the same guards.
+func GenerationExpectations(k *types.Knowledge, attempt int) (interfaces.KnowledgeGenerationPublishParams, error) {
+	p := interfaces.KnowledgeGenerationPublishParams{
+		TenantID: k.TenantID, KnowledgeID: k.ID, KnowledgeBaseID: k.KnowledgeBaseID,
+		ExpectedActiveGeneration: k.ActiveParseGeneration, ExpectedFilePath: k.FilePath, ExpectedAttempt: attempt, IsManual: k.IsManual(),
+	}
+	if p.IsManual {
+		meta, err := k.ManualMetadata()
+		if err != nil || meta == nil || meta.Status != types.ManualKnowledgeStatusPublish {
+			return p, ErrKnowledgeGenerationConflict
+		}
+		p.ExpectedManualVersion = meta.Version
+		p.ExpectedManualContent = meta.Content
+	}
+	return p, nil
+}
+
+func generationTarget(tx *gorm.DB, p interfaces.KnowledgeGenerationPublishParams) *gorm.DB {
+	q := tx.Model(&types.Knowledge{}).Where("id = ? AND tenant_id = ? AND knowledge_base_id = ? AND active_parse_generation = ?", p.KnowledgeID, p.TenantID, p.KnowledgeBaseID, p.ExpectedActiveGeneration)
+	if p.ExpectedFilePath != "" {
+		q = q.Where("file_path = ?", p.ExpectedFilePath)
+	}
+	return q
+}
+
+func generationOwner(tx *gorm.DB, p interfaces.KnowledgeGenerationPublishParams) *gorm.DB {
+	return generationTarget(tx, p).Where("parse_status NOT IN ?", []string{types.ParseStatusDeleting, types.ParseStatusCancelled, types.ManualKnowledgeStatusDraft})
+}
+
+func hasProcessingSpansTable(tx *gorm.DB) (bool, error) {
+	switch {
+	case dialect.IsPostgres(tx):
+		var exists bool
+		if err := tx.Raw("SELECT to_regclass('knowledge_processing_spans') IS NOT NULL").Scan(&exists).Error; err != nil {
+			return false, err
+		}
+		return exists, nil
+	case dialect.IsSQLite(tx):
+		var n int
+		if err := tx.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='knowledge_processing_spans'").Scan(&n).Error; err != nil {
+			return false, err
+		}
+		return n > 0, nil
+	default:
+		return false, nil
+	}
+}
+
+func checkGenerationAttempt(tx *gorm.DB, p interfaces.KnowledgeGenerationPublishParams) error {
+	if p.ExpectedAttempt <= 0 {
+		return nil
+	}
+	exists, err := hasProcessingSpansTable(tx)
+	if err != nil || !exists {
+		return err
+	}
+	var latest int
+	if err := tx.Raw("SELECT COALESCE(MAX(attempt),0) FROM knowledge_processing_spans WHERE knowledge_id=?", p.KnowledgeID).Scan(&latest).Error; err != nil {
+		return err
+	}
+	if latest > p.ExpectedAttempt {
+		return ErrKnowledgeGenerationConflict
+	}
+	return nil
+}
+
+// Lock first, then read the spans and manual metadata on this connection.
+// Only an explicit new pending attempt may restart a cancelled document.
+func lockGeneration(tx *gorm.DB, p interfaces.KnowledgeGenerationPublishParams, restart bool) (*types.Knowledge, error) {
+	q := generationOwner(tx, p)
+	if restart {
+		q = generationTarget(tx, p).Where("parse_status NOT IN ?", []string{types.ParseStatusDeleting, types.ManualKnowledgeStatusDraft})
+	}
+	if err := checkGenerationWrite(q.UpdateColumn("active_parse_generation", p.ExpectedActiveGeneration), 1); err != nil {
+		return nil, err
+	}
+	if err := checkGenerationAttempt(tx, p); err != nil {
+		return nil, err
+	}
+	var locked types.Knowledge
+	if err := generationTarget(tx, p).Select("type", "metadata", "storage_size").Take(&locked).Error; err != nil {
+		return nil, err
+	}
+	if p.IsManual || locked.IsManual() {
+		meta, err := locked.ManualMetadata()
+		if err != nil || meta == nil || !locked.IsManual() || meta.Status != types.ManualKnowledgeStatusPublish ||
+			(p.ExpectedManualVersion > 0 && meta.Version != p.ExpectedManualVersion) ||
+			(p.ExpectedManualContent != "" && meta.Content != p.ExpectedManualContent) {
+			return nil, ErrKnowledgeGenerationConflict
+		}
+	}
+	return &locked, nil
+}
+
+// BeginGenerationAttempt changes orchestration state without rewriting the
+// published snapshot. Managed documents bind their review to updated_at.
+func (r *knowledgeRepository) BeginGenerationAttempt(ctx context.Context, k *types.Knowledge, attempt int, overrides *types.KnowledgeProcessOverrides) error {
+	p, err := GenerationExpectations(k, attempt)
+	if err != nil {
+		return err
+	}
+	fields := map[string]any{"parse_status": k.ParseStatus, "error_message": ""}
+	if k.OctoLifecycle == nil {
+		fields["updated_at"] = k.UpdatedAt
+	}
+	restart := k.ParseStatus == types.ParseStatusPending
+	if restart {
+		fields["pending_subtasks_count"] = 0
+		// Preserve the initial-parse reset without a stale full-row Save. The
+		// generation check below rejects it if the first publish just landed.
+		if k.EnableStatus == "disabled" && k.ProcessedAt == nil && k.StorageSize <= 0 {
+			fields["enable_status"] = k.EnableStatus
+			fields["description"] = k.Description
+			fields["embedding_model_id"] = k.EmbeddingModelID
+		}
+	} else if k.ParseStatus != types.ParseStatusProcessing {
+		return ErrKnowledgeGenerationConflict
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		locked, err := lockGeneration(tx, p, restart)
+		if err != nil {
+			return err
+		}
+		if restart && overrides != nil {
+			if err := locked.SetProcessOverrides(overrides); err != nil {
+				return err
+			}
+			fields["metadata"] = locked.Metadata
+		}
+		return checkGenerationWrite(generationTarget(tx, p).UpdateColumns(fields), 1)
+	})
+}
+
+// ClaimGenerationAttempt atomically locks the knowledge row, verifies its
+// generation, manual version/content, and optional max-attempt baseline, opens
+// the next span attempt inside the same transaction when the spans table exists,
+// and transitions parse_status (pending for restart/reparse, or processing for
+// worker claim). Stale callers fail with ErrKnowledgeGenerationConflict before
+// writing any span row, so they cannot supersede a newer edit or reparse.
+func (r *knowledgeRepository) ClaimGenerationAttempt(
+	ctx context.Context,
+	k *types.Knowledge,
+	langfuseTraceID string,
+	overrides *types.KnowledgeProcessOverrides,
+	expectedMaxAttempt int,
+) (int, error) {
+	p, err := GenerationExpectations(k, 0)
+	if err != nil {
+		return 0, err
+	}
+	fields := map[string]any{"parse_status": k.ParseStatus, "error_message": ""}
+	if k.OctoLifecycle == nil {
+		fields["updated_at"] = k.UpdatedAt
+	}
+	restart := k.ParseStatus == types.ParseStatusPending
+	if restart {
+		fields["pending_subtasks_count"] = 0
+		if k.EnableStatus == "disabled" && k.ProcessedAt == nil && k.StorageSize <= 0 {
+			fields["enable_status"] = k.EnableStatus
+			fields["description"] = k.Description
+			fields["embedding_model_id"] = k.EmbeddingModelID
+		}
+	} else if k.ParseStatus != types.ParseStatusProcessing {
+		return 0, ErrKnowledgeGenerationConflict
+	}
+	var opened int
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		locked, err := lockGeneration(tx, p, restart)
+		if err != nil {
+			return err
+		}
+		if restart && overrides != nil {
+			if err := locked.SetProcessOverrides(overrides); err != nil {
+				return err
+			}
+			fields["metadata"] = locked.Metadata
+		}
+		hasSpans, err := hasProcessingSpansTable(tx)
+		if err != nil {
+			return err
+		}
+		if hasSpans {
+			var maxAttempt int
+			if err := tx.Raw("SELECT COALESCE(MAX(attempt), 0) FROM knowledge_processing_spans WHERE knowledge_id = ?", k.ID).Scan(&maxAttempt).Error; err != nil {
+				return err
+			}
+			if expectedMaxAttempt >= 0 && maxAttempt > expectedMaxAttempt {
+				return ErrKnowledgeGenerationConflict
+			}
+			attempt := maxAttempt + 1
+			now := time.Now().UTC()
+			if attempt > 1 {
+				if err := tx.Model(&types.KnowledgeProcessingSpan{}).
+					Where("knowledge_id = ? AND attempt < ? AND status IN ?", k.ID, attempt, []string{types.SpanStatusPending, types.SpanStatusRunning}).
+					Updates(map[string]any{
+						"status":        types.SpanStatusCancelled,
+						"error_code":    "ATTEMPT_SUPERSEDED",
+						"error_message": "superseded by a newer parse attempt",
+						"finished_at":   now,
+						"updated_at":    now,
+					}).Error; err != nil {
+					return err
+				}
+			}
+			meta := types.JSONMap{}
+			if langfuseTraceID != "" {
+				meta["langfuse_trace_id"] = langfuseTraceID
+			}
+			root := &types.KnowledgeProcessingSpan{
+				KnowledgeID: k.ID,
+				Attempt:     attempt,
+				SpanID:      strings.ReplaceAll(uuid.NewString(), "-", ""),
+				Name:        "knowledge_processing",
+				Kind:        types.SpanKindRoot,
+				Status:      types.SpanStatusRunning,
+				Metadata:    meta,
+				StartedAt:   &now,
+			}
+			if err := tx.Create(root).Error; err != nil {
+				return err
+			}
+			opened = attempt
+		}
+		return checkGenerationWrite(generationTarget(tx, p).UpdateColumns(fields), 1)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return opened, nil
+}
+
+// RecordGenerationFailure never writes a stale document snapshot over a winner.
+func (r *knowledgeRepository) RecordGenerationFailure(ctx context.Context, k *types.Knowledge, message string, attempt int) error {
+	p, err := GenerationExpectations(k, attempt)
+	if err != nil {
+		return err
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := lockGeneration(tx, p, false); err != nil {
+			return err
+		}
+		return checkGenerationWrite(generationOwner(tx, p).
+			Where("parse_status NOT IN ?", []string{types.ParseStatusCompleted, types.ParseStatusFinalizing}).
+			UpdateColumns(map[string]any{"parse_status": types.ParseStatusFailed, "error_message": common.CleanInvalidUTF8(message)}), 1)
+	})
+}
+
+func checkGenerationWrite(res *gorm.DB, expected int) error {
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != int64(expected) {
+		return ErrKnowledgeGenerationConflict
+	}
+	return nil
+}
+
+// PublishKnowledgeGeneration starts with a conditional write, not a read:
+// it serializes writers on PostgreSQL and avoids a SQLite lock upgrade.
+func (r *knowledgeRepository) PublishKnowledgeGeneration(ctx context.Context, p interfaces.KnowledgeGenerationPublishParams) (interfaces.KnowledgeGenerationPublishResult, error) {
+	var result interfaces.KnowledgeGenerationPublishResult
+	if p.NextGeneration <= 0 || p.NextGeneration != p.ExpectedActiveGeneration+1 || p.NewStorageSize < 0 {
+		return result, ErrKnowledgeGenerationConflict
+	}
+	if p.UpdatedAt.IsZero() {
+		p.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		locked, err := lockGeneration(tx, p, false)
+		if err != nil {
+			return err
+		}
+		result.PreviousStorageSize = max(int64(0), locked.StorageSize)
+		if err := switchGenerationChunks(tx, p, &result); err != nil {
+			return err
+		}
+		if err := switchGenerationEmbeddings(tx, p, &result); err != nil {
+			return err
+		}
+		fields := map[string]any{
+			"active_parse_generation": p.NextGeneration, "parse_status": p.ParseStatus, "summary_status": p.SummaryStatus,
+			"enable_status": p.EnableStatus, "storage_size": p.NewStorageSize, "processed_at": p.ProcessedAt, "updated_at": p.UpdatedAt,
+		}
+		if p.UpdateEmbeddingModelID {
+			fields["embedding_model_id"] = p.EmbeddingModelID
+		}
+		if p.UpdateDescription {
+			fields["description"] = p.Description
+		}
+		if p.SetContentUpdatedAt != nil {
+			if err := locked.SetContentUpdatedAt(*p.SetContentUpdatedAt); err != nil {
+				return err
+			}
+			fields["metadata"] = locked.Metadata
+		}
+		result.Metadata = locked.Metadata
+		if p.ClearErrorMessage {
+			fields["error_message"] = ""
+		} else if p.ErrorMessage != "" {
+			fields["error_message"] = common.CleanInvalidUTF8(p.ErrorMessage)
+		}
+		if err := checkGenerationWrite(generationOwner(tx, p).UpdateColumns(fields), 1); err != nil {
+			return err
+		}
+
+		result.StorageDelta = p.NewStorageSize - result.PreviousStorageSize
+		if delta := result.StorageDelta; delta != 0 {
+			res := tx.Table("tenants").Where("id = ?", p.TenantID).UpdateColumn("storage_used",
+				gorm.Expr("CASE WHEN storage_used + ? < 0 THEN 0 ELSE storage_used + ? END", delta, delta))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return errors.New("knowledge generation tenant missing")
+			}
+		}
+		var saved types.Knowledge
+		if err := tx.Select("updated_at").Where("tenant_id = ? AND id = ?", p.TenantID, p.KnowledgeID).Take(&saved).Error; err != nil {
+			return err
+		}
+		result.UpdatedAt = saved.UpdatedAt
+		return nil
+	})
+	if err != nil {
+		return interfaces.KnowledgeGenerationPublishResult{}, err
+	}
+	return result, nil
+}
+
+func switchGenerationChunks(tx *gorm.DB, p interfaces.KnowledgeGenerationPublishParams, result *interfaces.KnowledgeGenerationPublishResult) error {
+	chunks := func() *gorm.DB {
+		return tx.Model(&types.Chunk{}).Where("tenant_id = ? AND knowledge_id = ?", p.TenantID, p.KnowledgeID)
+	}
+	var live []string
+	if err := chunks().Pluck("id", &live).Error; err != nil {
+		return err
+	}
+	staged := make(map[string]bool, len(p.StagedChunkIDs))
+	for _, id := range p.StagedChunkIDs {
+		staged[id] = false
+	}
+	for _, id := range p.StagedTextChunkIDs {
+		if _, ok := staged[id]; !ok {
+			return ErrKnowledgeGenerationConflict
+		}
+		staged[id] = p.Indexed
+	}
+	var indexed, other []string
+	for _, id := range live {
+		switch text, ok := staged[id]; {
+		case !ok:
+			result.RetiredChunkIDs = append(result.RetiredChunkIDs, id)
+		case text:
+			indexed = append(indexed, id)
+		default:
+			other = append(other, id)
+		}
+	}
+	if len(indexed)+len(other) != len(staged) {
+		return ErrKnowledgeGenerationConflict
+	}
+
+	activate := func(ids []string, status types.ChunkStatus) error {
+		for batch := range slices.Chunk(ids, 500) {
+			res := chunks().Where("id IN ? AND parse_generation = ? AND is_enabled = ?", batch, p.NextGeneration, false).
+				UpdateColumns(map[string]any{"parse_generation": p.NextGeneration, "is_enabled": true, "status": int(status), "updated_at": p.UpdatedAt})
+			if err := checkGenerationWrite(res, len(batch)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := activate(indexed, types.ChunkStatusIndexed); err != nil {
+		return err
+	}
+	if err := activate(other, types.ChunkStatusDefault); err != nil {
+		return err
+	}
+	for batch := range slices.Chunk(result.RetiredChunkIDs, 500) {
+		if err := chunks().Where("id IN ?", batch).UpdateColumns(map[string]any{
+			"is_enabled": false, "deleted_at": p.UpdatedAt, "updated_at": p.UpdatedAt,
+		}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func switchGenerationEmbeddings(tx *gorm.DB, p interfaces.KnowledgeGenerationPublishParams, result *interfaces.KnowledgeGenerationPublishResult) error {
+	// Probe the catalog first. A missing-table error would poison the PostgreSQL transaction.
+	var table string
+	switch {
+	case dialect.IsPostgres(tx):
+		var exists bool
+		if err := tx.Raw("SELECT to_regclass('embeddings') IS NOT NULL").Scan(&exists).Error; err != nil || !exists {
+			if err == nil && p.ExpectLocalEmbeddings {
+				return ErrStagedEmbeddingsIncomplete
+			}
+			return err
+		}
+		table = "embeddings"
+	case dialect.IsSQLite(tx):
+		var count int
+		if err := tx.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'lite_embeddings'").Scan(&count).Error; err != nil || count == 0 {
+			if err == nil && p.ExpectLocalEmbeddings {
+				return ErrStagedEmbeddingsIncomplete
+			}
+			return err
+		}
+		table = "lite_embeddings"
+	default:
+		return nil
+	}
+	match := `EXISTS (SELECT 1 FROM chunks c WHERE c.id = ` + table + `.chunk_id AND c.tenant_id = ? AND c.knowledge_id = ?
+ AND c.parse_generation = ? AND c.deleted_at IS NULL AND c.is_enabled = TRUE)`
+	rows := func() *gorm.DB { return tx.Table(table).Where("knowledge_id = ?", p.KnowledgeID) }
+	enabled := rows().Where(match, p.TenantID, p.KnowledgeID, p.NextGeneration).UpdateColumn("is_enabled", true)
+	if enabled.Error != nil {
+		return enabled.Error
+	}
+	if p.Indexed && len(p.StagedTextChunkIDs) > 0 && (p.ExpectLocalEmbeddings || enabled.RowsAffected > 0) {
+		var present int64
+		for batch := range slices.Chunk(p.StagedTextChunkIDs, 500) {
+			var n int64
+			if err := rows().Where("chunk_id IN ? AND is_enabled = ?", batch, true).
+				Select("COUNT(DISTINCT chunk_id)").Scan(&n).Error; err != nil {
+				return err
+			}
+			present += n
+		}
+		if present != int64(len(p.StagedTextChunkIDs)) {
+			return ErrStagedEmbeddingsIncomplete
+		}
+	}
+	if err := rows().Where("(is_enabled IS NULL OR is_enabled = ?)", true).Where("NOT "+match, p.TenantID, p.KnowledgeID, p.NextGeneration).UpdateColumn("is_enabled", false).Error; err != nil {
+		return err
+	}
+	result.EmbeddingsSwitchedInTx = true
+	result.EmbeddingsEnabledCount = enabled.RowsAffected
+	return nil
+}
+
+// PromoteTableSummaryForGeneration atomically writes a spreadsheet table summary
+// only when the document still belongs to expectedGeneration, is not aborted,
+// and does not already have a summary description.
+func (r *knowledgeRepository) PromoteTableSummaryForGeneration(
+	ctx context.Context,
+	tenantID uint64,
+	knowledgeID string,
+	expectedGeneration int64,
+	summary string,
+) (bool, error) {
+	now := time.Now().UTC()
+	res := r.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Where(
+			"id = ? AND tenant_id = ? AND active_parse_generation = ? AND parse_status NOT IN ? AND TRIM(COALESCE(description, '')) = '' AND (summary_status IS NULL OR summary_status IN ?)",
+			knowledgeID,
+			tenantID,
+			expectedGeneration,
+			[]string{types.ParseStatusCancelled, types.ParseStatusDeleting},
+			[]string{"", types.SummaryStatusNone, types.SummaryStatusPending, types.SummaryStatusFailed, types.SummaryStatusProcessing},
+		).
+		UpdateColumns(map[string]any{
+			"description":    common.CleanInvalidUTF8(summary),
+			"summary_status": types.SummaryStatusCompleted,
+			"updated_at":     now,
+		})
+	return res.RowsAffected > 0, res.Error
 }

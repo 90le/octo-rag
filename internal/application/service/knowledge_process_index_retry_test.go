@@ -26,7 +26,7 @@ type indexRetryChunkRepo struct {
 	deletes int
 }
 
-func (s *indexRetryChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint64, string) error {
+func (s *indexRetryChunkRepo) DeleteChunks(context.Context, uint64, []string) error {
 	s.deletes++
 	return nil
 }
@@ -43,7 +43,7 @@ func (e *failingIndexEngine) BatchIndex(
 	return e.err
 }
 
-func (e *failingIndexEngine) DeleteByKnowledgeIDList(context.Context, []string, int, string) error {
+func (e *failingIndexEngine) DeleteByChunkIDList(context.Context, []string, int, string) error {
 	e.indexDeletes++
 	return nil
 }
@@ -112,8 +112,8 @@ func TestProcessChunksRetriesBatchIndexFailureBeforeLastAttempt(t *testing.T) {
 		require.NotEqual(t, types.ParseStatusFailed, update.ParseStatus)
 	}
 	// Partial chunks and vectors are still removed; the retry rebuilds them.
-	require.Equal(t, 2, chunks.deletes)
-	require.Equal(t, 2, engine.indexDeletes)
+	require.Equal(t, 1, chunks.deletes)
+	require.Equal(t, 1, engine.indexDeletes)
 	require.Zero(t, chunks.purges, "a failed index must retain soft-deleted history for recovery")
 }
 
@@ -135,8 +135,8 @@ func TestProcessChunksFailsKnowledgeOnLastBatchIndexAttempt(t *testing.T) {
 	last := repo.updates[len(repo.updates)-1]
 	require.Equal(t, types.ParseStatusFailed, last.ParseStatus)
 	require.Equal(t, "embedding endpoint unavailable", last.ErrorMessage)
-	require.Equal(t, 2, chunks.deletes)
-	require.Equal(t, 2, engine.indexDeletes)
+	require.Equal(t, 1, chunks.deletes)
+	require.Equal(t, 1, engine.indexDeletes)
 	require.Zero(t, chunks.purges, "a terminal index failure must retain soft-deleted history for recovery")
 }
 
@@ -144,12 +144,12 @@ func TestProcessChunksDoesNotRollBackReplacementOnBatchIndexFailure(t *testing.T
 	for _, retried := range []int{0, 3} {
 		ctx := withAttempt(types.WithTaskRetryMetadata(t.Context(), retried, 3), 1)
 		// Attempt 1 owns the initial swap. Attempt 2 takes over during indexing.
-		repo, chunks, engine, err := runProcessChunksWithFailingIndex(ctx, t, newAttemptTracker(1, 2))
+		repo, chunks, engine, err := runProcessChunksWithFailingIndex(ctx, t, newAttemptTracker(1, 1, 1, 2))
 
 		require.NoError(t, err)
 		require.Empty(t, repo.updates)
-		require.Equal(t, 1, chunks.deletes, "only the initial swap may delete chunks")
-		require.Equal(t, 1, engine.indexDeletes, "the replacement owns the new vectors")
+		require.Equal(t, 1, chunks.deletes, "discard only this attempt’s chunks")
+		require.Equal(t, 1, engine.indexDeletes, "discard only this attempt’s vectors")
 		require.Zero(t, chunks.purges)
 	}
 }
