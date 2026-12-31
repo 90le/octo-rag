@@ -126,6 +126,9 @@ func TestDockerIMIsolationIntegration(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, res.IsSuccess())
 			if first == "im-first" {
+				t.Run("command-lifecycle", func(t *testing.T) {
+					checkIMCommandLifecycle(t, WithIMRequireRunning(safe), im, sid, imID, filename)
+				})
 				webID = seed(sid, "old Web report")
 			}
 			require.NotEqual(t, webID, imID)
@@ -249,4 +252,58 @@ else:
 	check(true)
 	run(`printf 'A,2,6\nB,3,4\nC,4,7\n' > "$OCTO_SKILL_DIR/data.csv"`)
 	check(false)
+}
+
+// This subtest is selected by the isolation job's existing top-level filter.
+func checkIMCommandLifecycle(t *testing.T, ctx context.Context, im *SessionBoundManager, sid, id, file string) {
+	t.Helper()
+	want := sha256.Sum256([]byte("IM report"))
+	check := func() {
+		t.Helper()
+		live, err := im.EnsureIMSession(ctx, sid, false)
+		require.NoError(t, err)
+		require.Equal(t, id, live)
+		data, err := im.ReadSessionFileBounded(ctx, sid, file, 1024)
+		require.NoError(t, err)
+		require.Equal(t, want, sha256.Sum256(data))
+	}
+	run := func(cmd string, timeout time.Duration) *ExecuteResult {
+		t.Helper()
+		out, err := im.ExecIMShell(ctx, sid, id, cmd, SessionWorkspaceRoot, timeout, nil)
+		require.NoError(t, err)
+		return out
+	}
+	check()
+	// Model a detached browser helper. It must not hold Docker's output
+	// pipes open, and must be in a different session before the timeout.
+	out := run(`python3 -I -B -c '
+import os,subprocess
+null=subprocess.DEVNULL
+child=subprocess.Popen(["sleep","118"],start_new_session=True,stdin=null,stdout=null,stderr=null)
+assert os.getsid(child.pid)==child.pid and os.getsid(0)!=child.pid
+print("detached",flush=True)
+' || exit 1
+printf diagnostic >&2
+(trap '' TERM; exec sleep 119) & wait`, 2*time.Second)
+	require.True(t, out.Killed)
+	require.Equal(t, "detached\n", out.Stdout)
+	require.Equal(t, "diagnostic", out.Stderr)
+	check()
+	probe := run(`n=0; for p in /proc/[0-9]*; do
+		cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+		case "$cmd" in "sleep 119 "|"sleep 118 ") n=$((n+1));; esac
+	done; echo "$n"`, 15*time.Second)
+	require.True(t, probe.IsSuccess())
+	require.Equal(t, "0", strings.TrimSpace(probe.Stdout))
+	ctx, status := WithIMCommandStatus(ctx)
+	logs := run("python3 -c 'print(\"x\" * 220000); print(42)'", 15*time.Second)
+	require.True(t, logs.IsSuccess())
+	require.True(t, status.Truncated)
+	require.Contains(t, logs.Stdout, imTruncationMarker)
+	require.LessOrEqual(t, len(logs.Stdout), IMMaxOutputBytes/2)
+	require.True(t, strings.HasSuffix(logs.Stdout, "42\n"))
+	check()
+	read := run("cat "+ShellQuote(file), 15*time.Second)
+	require.True(t, read.IsSuccess())
+	require.Equal(t, want, sha256.Sum256([]byte(read.Stdout)))
 }

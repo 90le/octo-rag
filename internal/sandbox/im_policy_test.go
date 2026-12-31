@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	dockerimage "github.com/moby/docker-image-spec/specs-go/v1"
@@ -28,6 +30,228 @@ func (imTestDiskVerifier) VerifyIMSandboxDisk(
 	container.InspectResponse,
 ) error {
 	return nil
+}
+
+func imCommandFixture(t *testing.T) (*imBindingFixture, context.Context, string) {
+	t.Helper()
+	f := newIMBindingFixture(t)
+	ctx, err := f.mgr.PrepareIMBinding(f.ctx, f.key.SessionID, false)
+	require.NoError(t, err)
+	id, err := f.mgr.EnsureIMSession(ctx, f.key.SessionID, true)
+	require.NoError(t, err)
+	f.engine.inspect[id].State.Running = true
+	return f, WithIMRequireRunning(WithIMExpectedSandbox(ctx, f.key.SessionID, id)), id
+}
+
+func TestIMCommandWriterBoundsAndOrder(t *testing.T) {
+	const limit = IMMaxOutputBytes / 2
+	for _, n := range []int{0, limit - 1, limit, limit + 1, 3*limit + 173} {
+		input := strings.Repeat("0123456789", n/10+1)[:n]
+		for _, step := range []int{1, 8191, len(input) + 1} {
+			var w imCommandWriter
+			for i := 0; i < len(input); i += step {
+				block := input[i:min(i+step, n)]
+				got, err := io.WriteString(&w, block)
+				if got != len(block) || err != nil {
+					t.Fatal("short write")
+				}
+			}
+			want := input
+			if n > limit {
+				want = input[:limit/2-len(imTruncationMarker)] + imTruncationMarker + input[n-limit/2:]
+			}
+			require.Equal(t, n > limit, w.truncated)
+			require.Equal(t, want, w.String())
+		}
+	}
+}
+
+func TestIMTruncatedTextKeepsWholeRunes(t *testing.T) {
+	var w imCommandWriter
+	_, err := io.WriteString(&w, strings.Repeat("简体中文", 20000))
+	require.NoError(t, err)
+	require.True(t, utf8.ValidString(w.String()))
+	require.True(t, strings.HasSuffix(w.String(), "简体中文"))
+}
+
+func TestIMOptionalSnapshotDeadline(t *testing.T) {
+	f, ctx, id := imCommandFixture(t)
+	f.engine.execStreamStalls = true
+	probe, cancel := WithIMOutputSnapshotTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	items, err := f.mgr.ListIMSessionFiles(probe, f.key.SessionID, SessionOutputRoot)
+	require.Error(t, err)
+	require.Nil(t, items)
+	require.NoError(t, ctx.Err())
+	require.Empty(t, f.engine.stopped)
+	f.engine.execStreamStalls = false
+	again, err := f.mgr.ExecIMShell(ctx, f.key.SessionID, id, "true", SessionWorkspaceRoot, time.Second, nil)
+	require.NoError(t, err)
+	require.True(t, again.IsSuccess())
+}
+
+func TestIMSnapshotParentCancellationStopsContainer(t *testing.T) {
+	f, ctx, id := imCommandFixture(t)
+	parent, cancel := context.WithCancel(ctx)
+	defer cancel()
+	probe, end := WithIMOutputSnapshotTimeout(parent, 5*time.Second)
+	defer end()
+	f.engine.execCreateHook = func(client.ExecCreateOptions) { cancel() }
+	entries, err := f.mgr.ListIMSessionFiles(probe, f.key.SessionID, SessionOutputRoot)
+	require.Error(t, err)
+	require.Nil(t, entries)
+	require.False(t, IMOutputSnapshotExpired(probe))
+	require.Contains(t, f.engine.stopped, id)
+}
+
+// Exercise the exact cleanup program against synthetic process state. No
+// host process is inspected or signalled, including on Windows.
+func TestIMCommandLifecycleReap(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		python, err = exec.LookPath("python")
+	}
+	if err != nil {
+		t.Skip("Python is unavailable")
+	}
+	const fixture = `import io,os,signal,sys,time
+mode=sys.argv[2]
+tag=os.fsencode(sys.argv[1])
+signal.SIGKILL=9
+os.getpid=lambda: 2
+scans=0
+sent=[]
+def listing(path):
+ global scans
+ scans+=1
+ return ['self','1','2','3','4','5','6']
+def open(path,mode_flag):
+ pid=int(path.split('/')[2])
+ if pid in (1,2): raise AssertionError('protected pid')
+ if pid==3: return io.BytesIO(tag+b'-other\0')
+ if pid==4: raise FileNotFoundError
+ if mode=='denied': raise PermissionError
+ if pid in sent and mode!='stuck': return io.BytesIO(b'')
+ return io.BytesIO(b'X=1\0'+tag+b'\0')
+def kill(pid,sig):
+ assert pid in (5,6) and sig==9
+ sent.append(pid)
+ if pid==6: raise ProcessLookupError
+os.listdir=listing
+os.kill=kill
+time.sleep=lambda delay: None
+try:
+ exec(sys.argv[3])
+except SystemExit as result:
+ print(scans,sorted(set(sent)))
+ raise`
+	for _, mode := range []string{"reaped", "stuck", "denied"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, python, "-I", "-B", "-c", fixture,
+				"OCTO_EXEC_JOB_ID=test", mode, imCheckJob)
+			output, err := cmd.CombinedOutput()
+			if mode == "reaped" {
+				require.NoError(t, err, string(output))
+				require.Equal(t, "2 [5, 6]", strings.TrimSpace(string(output)))
+				return
+			}
+			var failure *exec.ExitError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, 1, failure.ExitCode(), string(output))
+			if mode == "stuck" {
+				require.Equal(t, "21 [5, 6]", strings.TrimSpace(string(output)))
+			} else {
+				require.Equal(t, "1 []", strings.TrimSpace(string(output)))
+			}
+		})
+	}
+}
+
+func TestIMCommandLifecycle(t *testing.T) {
+	for _, scenario := range []string{"timeout", "noisy", "survivor", "running", "overflow", "strict", "stalled"} {
+		t.Run(scenario, func(t *testing.T) {
+			f, ctx, id := imCommandFixture(t)
+			e := f.engine
+			f.mgr.config.DefaultTimeout = 300 * time.Second
+			const command = "run job"
+			e.execCreateHook = func(opt client.ExecCreateOptions) {
+				e.execStdout, e.execStderr, e.execExit = "", "", 0
+				switch {
+				case opt.Cmd[len(opt.Cmd)-1] == command:
+					require.Contains(t, opt.Cmd[2], "/usr/bin/timeout -s KILL 300 ")
+					require.Contains(t, strings.Join(opt.Env, " "), "OCTO_EXEC_JOB_ID=")
+					switch scenario {
+					case "timeout", "survivor":
+						e.execStdout, e.execStderr, e.execExit = "partial", "diagnostic", 124
+					case "running":
+						e.execInspectRunning.Store(10000)
+					case "noisy":
+						e.execStdout = "head" + strings.Repeat("a", 200<<10) + "tail"
+						e.execStderr = "head" + strings.Repeat("b", 200<<10) + "tail"
+					case "overflow":
+						e.execStdout = strings.Repeat("x", 17<<20)
+					case "stalled":
+						e.execStreamStalls = true
+					}
+				case strings.Contains(strings.Join(opt.Cmd, " "), "/proc/") && scenario == "survivor":
+					e.execExit = 1
+				case scenario == "strict" && strings.Contains(strings.Join(opt.Cmd, " "), "scandir"):
+					e.execStdout = strings.Repeat("x", 200<<10)
+				}
+			}
+			if scenario == "strict" {
+				items, err := f.mgr.ListIMSessionFiles(ctx, f.key.SessionID, SessionOutputRoot)
+				require.Error(t, err)
+				require.Nil(t, items)
+				require.Contains(t, e.stopped, id)
+				return
+			}
+			if scenario == "stalled" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+			}
+			run := func(cmd string, d time.Duration) (*ExecuteResult, error) {
+				return f.mgr.ExecIMShell(ctx, f.key.SessionID, id, cmd, SessionWorkspaceRoot, d, nil)
+			}
+			ctx, status := WithIMCommandStatus(ctx)
+			result, err := run(command, 0)
+			if scenario != "timeout" && scenario != "noisy" {
+				require.Error(t, err)
+				require.Nil(t, result)
+				require.Contains(t, e.stopped, id)
+				return
+			}
+			require.NoError(t, err)
+			require.Empty(t, e.stopped)
+			require.Equal(t, scenario == "noisy", status.Truncated)
+			require.True(t, status.WorkspaceIntact)
+			require.Equal(t, 300*time.Second, status.EffectiveTimeout)
+			if scenario == "timeout" {
+				require.True(t, result.Killed)
+				require.Equal(t, 124, result.ExitCode)
+				require.Equal(t, "partial", result.Stdout)
+				require.Equal(t, "diagnostic", result.Stderr)
+				require.Contains(t, result.Error, "/workspace")
+			} else {
+				require.True(t, result.IsSuccess())
+				for _, s := range []string{result.Stdout, result.Stderr} {
+					require.LessOrEqual(t, len(s), 128<<10)
+					require.True(t, strings.HasPrefix(s, "head") && strings.HasSuffix(s, "tail"))
+					require.Contains(t, s, "truncated")
+				}
+			}
+			again, err := run("true", time.Hour)
+			require.NoError(t, err)
+			require.True(t, again.IsSuccess())
+			require.Contains(t, e.execOptions[len(e.execOptions)-1].Cmd[2], "600")
+			require.Empty(t, e.stopped)
+			require.Len(t, e.created, 1)
+			require.Len(t, e.started, 1)
+		})
+	}
 }
 
 func TestIMPolicyLimitsAndIsolation(t *testing.T) {
@@ -63,7 +287,19 @@ func TestIMPolicyLimitsAndIsolation(t *testing.T) {
 	require.Equal(t, IMMaxCPU, cfg.DockerCPULimit)
 	require.Equal(t, IMMaxMemoryBytes, cfg.DockerMemoryBytes)
 	require.Equal(t, IMMaxPIDs, cfg.DockerPidsLimit)
-	require.Equal(t, IMMaxCommandTime, cfg.DefaultTimeout)
+	require.Equal(t, 600*time.Second, cfg.DefaultTimeout)
+	for seconds, want := range map[int]int{-1: 120, 0: 120, 45: 45, 300: 300, 600: 600, 601: 600} {
+		cfg.DefaultTimeout = time.Duration(seconds) * time.Second
+		require.NoError(t, restrictIMSandboxConfig(ctx, "cfg", tenant, cfg))
+		require.Equal(t, time.Duration(want)*time.Second, cfg.DefaultTimeout)
+	}
+	for seconds, want := range map[int]int{0: 120, 60: 60, 300: 300, 601: 600} {
+		tenant.DefaultTimeoutSec = seconds
+		resolved, err := ResolveEffectiveConfig(tenant, &Config{DefaultTimeout: DefaultTimeout})
+		require.NoError(t, err)
+		require.NoError(t, restrictIMSandboxConfig(ctx, "cfg", tenant, resolved))
+		require.Equal(t, time.Duration(want)*time.Second, resolved.DefaultTimeout)
+	}
 	tenant.VolumeMount = &types.VolumeMountConfig{}
 	require.Error(t, restrictIMSandboxConfig(ctx, "cfg", tenant, cfg))
 	tenant.VolumeMount = nil
@@ -355,8 +591,10 @@ func TestIMDockerManagerExecutesOnlyInspectedSession(t *testing.T) {
 	// A wedged Docker stream is stopped from outside the container, even if
 	// an attacker changed the in-container timeout executable.
 	priorStops := len(fake.stopped)
+	stalled, cancel := context.WithTimeout(safe, 100*time.Millisecond)
+	defer cancel()
 	fake.execStreamStalls = true
-	_, err = mgr.ExecIMShell(safe, "session", id, "sleep 100", SessionWorkspaceRoot, 20*time.Millisecond, nil)
+	_, err = mgr.ExecIMShell(stalled, "session", id, "sleep 100", SessionWorkspaceRoot, 20*time.Millisecond, nil)
 	require.Error(t, err)
 	require.Greater(t, len(fake.stopped), priorStops, "timeout must request another stop")
 	require.Contains(t, fake.stopped, id)

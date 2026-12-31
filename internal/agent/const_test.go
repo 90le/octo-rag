@@ -26,7 +26,10 @@ func TestCompletionBudgetFollowsModelOutputLimit(t *testing.T) {
 }
 
 func TestToolExecutionTimeout(t *testing.T) {
-	assert.Equal(t, 10*time.Minute+5*time.Second, toolExecutionTimeout("shell_exec"))
+	assert.Equal(t, 630*time.Second, toolExecutionTimeout("shell_exec"))
+	assert.Equal(t, 630*time.Second, toolExecutionTimeout("execute_approved_skill"))
+	assert.Equal(t, 120*time.Second, toolExecutionTimeout("list_sandbox_files"))
+	assert.Equal(t, 120*time.Second, toolExecutionTimeout("sandbox_ls"))
 	// web_fetch waits one slack longer than the page budget it shares with the
 	// fetcher, so the tool can return its own timeout result instead of being
 	// cancelled by the generic wrapper first.

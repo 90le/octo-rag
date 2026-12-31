@@ -38,6 +38,99 @@ func (b *pinningIMBackend) PinIMContainer(string) func() {
 	return func() { b.pins.Add(-1) }
 }
 
+type imCommandBackend struct {
+	*projectTurnTestContainer
+	run func(context.Context) (*sandbox.ExecuteResult, error)
+}
+
+func (b *imCommandBackend) ExecIMShell(ctx context.Context, _, id, _, _ string, _ time.Duration, _ map[string]string) (*sandbox.ExecuteResult, error) {
+	if !sandbox.IMRequireRunning(ctx) || id != "container-1" {
+		return nil, types.ErrIMSandboxDenied
+	}
+	return b.run(ctx)
+}
+
+func (b *imCommandBackend) ReadSessionFileBounded(_ context.Context, _, _ string, _ int64) ([]byte, error) {
+	return []byte(b.body), nil
+}
+
+func TestIMGuardedCommandLifecycle(t *testing.T) {
+	for _, scenario := range []string{"timeout", "noisy", "canceled", "revoked", "snapshot"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newIMWorkspaceTestFixture(t)
+			a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+			g, _ := types.IMSandboxGrantFromContext(a.ctx)
+			g.AllowShell = true
+			ctx, turn, b, _ := openContinuityTurn(withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, g), true), t, f, 1, "note.md")
+			defer func() { _ = types.SealIMSandboxTurn(ctx) }()
+			defer func() { _ = turn.Abort(ctx) }()
+			backend := &imCommandBackend{projectTurnTestContainer: b}
+			turn.guard.backend = backend
+			var revoked atomic.Bool
+			call, cancel := context.WithCancel(WithIMProjectSourceCheck(ctx, func(context.Context) error {
+				if revoked.Load() {
+					return types.ErrIMSandboxDenied
+				}
+				return nil
+			}))
+			defer cancel()
+			backend.run = func(context.Context) (*sandbox.ExecuteResult, error) {
+				b.body = "ready"
+				switch scenario {
+				case "canceled":
+					cancel()
+				case "revoked":
+					revoked.Store(true)
+				case "timeout":
+					return &sandbox.ExecuteResult{ExitCode: 124, Killed: true, Stdout: "partial"}, nil
+				case "noisy":
+					return &sandbox.ExecuteResult{Stdout: "head\n[output truncated]\ntail"}, nil
+				}
+				return &sandbox.ExecuteResult{}, nil
+			}
+			run := func() (*sandbox.ExecuteResult, error) {
+				return turn.guard.ExecShellCommand(call, a.session, "job", sandbox.SessionWorkspaceRoot, time.Second, nil)
+			}
+			res, err := run()
+			if scenario == "revoked" || scenario == "canceled" {
+				require.Error(t, err)
+				require.Nil(t, res)
+				require.Positive(t, b.stops.Load())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, scenario == "timeout", res.Killed)
+			if scenario == "noisy" {
+				require.Contains(t, res.Stdout, "truncated")
+			}
+			if scenario == "snapshot" {
+				ensure := b.ensureFn
+				b.ensureFn = func(ctx context.Context, _ string, create bool) (string, error) {
+					require.False(t, create)
+					<-ctx.Done()
+					return "", ctx.Err()
+				}
+				probe, done := sandbox.WithIMOutputSnapshotTimeout(call, 50*time.Millisecond)
+				_, err = turn.guard.ListSessionFiles(probe, a.session, sandbox.SessionOutputRoot)
+				done()
+				require.Error(t, err)
+				b.ensureFn = ensure
+			}
+			require.False(t, turn.direct.failed.Load())
+			require.Zero(t, b.stops.Load())
+			data, err := turn.guard.ReadSessionFile(call, a.session, sandbox.SessionOutputRoot+"/note.md")
+			require.NoError(t, err)
+			require.Equal(t, "ready", string(data))
+			backend.run = func(context.Context) (*sandbox.ExecuteResult, error) { return &sandbox.ExecuteResult{}, nil }
+			next, err := run()
+			require.NoError(t, err)
+			require.True(t, next.IsSuccess())
+			require.Equal(t, int32(1), b.starts.Load())
+			require.Zero(t, b.stops.Load())
+		})
+	}
+}
+
 func TestIMSandboxTurnPins(t *testing.T) {
 	f := newIMWorkspaceTestFixture(t)
 	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})

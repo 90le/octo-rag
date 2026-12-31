@@ -266,6 +266,12 @@ type RemoteExecRequest struct {
 	// combine Shell=true with a non-empty Args.
 	Shell bool
 
+	// Only ordinary IM commands may retain a workspace after a confirmed
+	// timeout and drain verbose output. Fixed helpers require complete bytes.
+	SoftTimeout    bool `json:"-"`
+	TruncateOutput bool `json:"-"`
+	outputSnapshot bool
+
 	// Stdin is written to the process before it starts reading.
 	Stdin string
 
@@ -303,11 +309,12 @@ const DefaultSandboxExecUser = "root"
 
 // RemoteExecResult is the neutral shape returned by Exec.
 type RemoteExecResult struct {
-	Stdout   string
-	Stderr   string
-	ExitCode int
-	Duration time.Duration
-	Killed   bool
+	Stdout    string
+	Stderr    string
+	ExitCode  int
+	Duration  time.Duration
+	Killed    bool
+	Truncated bool
 }
 
 // RemoteDirEntry describes one entry inside a directory listing.

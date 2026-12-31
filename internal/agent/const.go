@@ -41,9 +41,9 @@ const (
 	// shellExecToolTimeout is slightly longer than shell_exec's own hard
 	// 600-second command timeout so the tool can return a structured timeout
 	// result instead of being cancelled first by the generic agent wrapper.
-	shellExecToolTimeout = 10*time.Minute + 5*time.Second
+	shellExecToolTimeout = 10*time.Minute + 30*time.Second
 	// webFetchToolSlack is how much longer the agent wrapper waits than the
-	// shared page-fetch budget. Same 5s headroom as shell_exec, so web_fetch can
+	// shared page-fetch budget. The extra 5s let web_fetch
 	// return its own timeout result instead of being cancelled first.
 	webFetchToolSlack = 5 * time.Second
 	// workWaitToolSlack is added to work_wait's own wait so the final detailed
@@ -161,7 +161,7 @@ func toolExecutionTimeout(toolName string, arguments ...string) time.Duration {
 		// The channel, agent and existing root deadline can impose a shorter
 		// bound. The tool wrapper must not cut a permitted long task short.
 		return types.MaxCollaborationTimeoutSeconds * time.Second
-	case "shell_exec":
+	case "shell_exec", agenttools.ToolExecuteApprovedSkill:
 		return shellExecToolTimeout
 	case "try_agent":
 		return tryAgentToolTimeout
@@ -169,7 +169,7 @@ func toolExecutionTimeout(toolName string, arguments ...string) time.Duration {
 		return webfetch.PageFetchTimeout() + webFetchToolSlack
 	}
 	switch toolName {
-	case "write_sandbox_file", "edit_sandbox_file", "sandbox_ls":
+	case "write_sandbox_file", "edit_sandbox_file", "sandbox_ls", "list_sandbox_files":
 		return 120 * time.Second
 	}
 	return defaultToolExecTimeout

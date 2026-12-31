@@ -1,12 +1,15 @@
 package tools
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -49,6 +52,89 @@ func (f *fakeShellExecutor) ExecShellCommand(
 
 func shellExecTestContext() context.Context {
 	return WithToolExecContext(context.Background(), &ToolExecContext{SessionID: "session-1"})
+}
+
+type stalledOutputSnapshot struct {
+	fakeShellExecutor
+	expired bool
+}
+
+func (e *stalledOutputSnapshot) ListSessionFiles(ctx context.Context, _, _ string) ([]sandbox.RemoteDirEntry, error) {
+	<-ctx.Done()
+	e.expired = sandbox.IMOutputSnapshotExpired(ctx)
+	return nil, ctx.Err()
+}
+
+func TestIMOutputSnapshotDoesNotConsumeParentDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		start := time.Now()
+		executor := &stalledOutputSnapshot{}
+		snapshot, ok := sandboxOutputSnapshot(ctx, executor, "session", sandbox.SessionOutputRoot)
+		require.False(t, ok)
+		require.Nil(t, snapshot)
+		require.True(t, executor.expired)
+		require.Equal(t, 5*time.Second, time.Since(start))
+		require.NoError(t, ctx.Err())
+	})
+}
+
+type timeoutSkillExecutor struct{ timeout time.Duration }
+
+func (e *timeoutSkillExecutor) ExecApprovedSkill(_ context.Context, _, _, _ string, timeout time.Duration, _ map[string]string) (*sandbox.ExecuteResult, error) {
+	e.timeout = timeout
+	return &sandbox.ExecuteResult{}, nil
+}
+
+func TestIMApprovedSkillCommandTimeout(t *testing.T) {
+	var bundle bytes.Buffer
+	w := zip.NewWriter(&bundle)
+	for _, name := range []string{"SKILL.md", "build.py"} {
+		_, err := w.Create(name)
+		require.NoError(t, err)
+	}
+	require.NoError(t, w.Close())
+	ctx := types.WithSessionID(t.Context(), "session")
+	manager := skills.NewManager(&skills.ManagerConfig{Enabled: true, AllowedSkills: []string{"report"}}, nil).
+		WithTenantSource(skills.NewTenantSkillSource([]*types.TenantSkillEntity{
+			{Name: "report", Status: types.SkillStatusReady, Enabled: true},
+		}, func(*types.TenantSkillEntity) ([]byte, error) { return bundle.Bytes(), nil }))
+	require.NoError(t, manager.Initialize(ctx))
+	executor := &timeoutSkillExecutor{}
+	tool := NewIMSkillExecTool(manager, executor, func(context.Context, string) error { return nil })
+	require.True(t, json.Valid(tool.Parameters()))
+	require.Contains(t, string(tool.Parameters()), "timeout_sec")
+	for seconds, want := range map[int]int{0: 0, 300: 300, 600: 600, 901: 600} {
+		args := map[string]any{"skill_name": "report", "script": "build.py"}
+		if seconds != 0 {
+			args["timeout_sec"] = seconds
+		}
+		raw, err := json.Marshal(args)
+		require.NoError(t, err)
+		result, err := tool.Execute(ctx, raw)
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Error)
+		require.Equal(t, time.Duration(want)*time.Second, executor.timeout)
+	}
+}
+
+func TestIMShellExecCommandStatus(t *testing.T) {
+	ctx := types.WithIMKnowledgeScope(shellExecTestContext(), []string{"kb"})
+	executor := &fakeShellExecutor{result: &sandbox.ExecuteResult{Killed: true, ExitCode: 124, Stdout: "partial"}}
+	result, err := NewShellExecTool(executor, nil).Execute(ctx, json.RawMessage(`{"command":"build"}`))
+	require.NoError(t, err)
+	require.Zero(t, executor.timeout, "the manager resolves the configured default")
+	require.False(t, result.Success)
+	require.Equal(t, true, result.Data["timed_out"])
+	require.Equal(t, "partial", result.Data["stdout"])
+	require.NotContains(t, result.Data, "workspace_intact", "an unconfirmed result must not claim recovery")
+	addIMCommandStatus(result.Data, &sandbox.IMCommandStatus{
+		EffectiveTimeout: 300 * time.Second, WorkspaceIntact: true, Truncated: true,
+	}, executor.result, 0)
+	require.Equal(t, 300, result.Data["effective_timeout_sec"])
+	require.Equal(t, true, result.Data["workspace_intact"])
+	require.Equal(t, true, result.Data["truncated"])
 }
 
 func TestShellExecAllowsWorkDirOutsideWorkspace(t *testing.T) {
