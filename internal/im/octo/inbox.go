@@ -21,7 +21,114 @@ const (
 	fileDeliveryGuardKey = "octo_file_delivery_guard_v1"
 	turnAssistantKey     = "octo_turn_assistant_v1"
 	turnSessionKey       = "octo_turn_session_v1"
+	steeredIntoKey       = "octo_steered_into"
 )
+
+var _ im.SteerInboxCoordinator = (*Adapter)(nil)
+
+// VerifyAndReserveSteer confirms that the follow-up message is already durably
+// persisted in octo_message_inbox, the target turn is still actively
+// processing with no delivery/ambiguous receipt, and live authorization
+// (AuthorizeExecution + permitsReply) permits both rows.
+func (a *Adapter) VerifyAndReserveSteer(
+	ctx context.Context,
+	followup *im.IncomingMessage,
+	targetMessageID string,
+) (*im.ExecutionScope, error) {
+	if a == nil || followup == nil || followup.MessageID == "" || targetMessageID == "" || followup.MessageID == targetMessageID {
+		return nil, errors.New("invalid steer reference")
+	}
+	if a.db == nil {
+		return a.AuthorizeExecution(ctx, nil, followup)
+	}
+	var followupRow Inbox
+	if err := a.inboxQuery(ctx, followup.MessageID).First(&followupRow).Error; err != nil {
+		return nil, errors.New("steer follow-up not persisted in inbox")
+	}
+	if followupRow.State != "queued" && followupRow.State != "processing" {
+		return nil, errors.New("steer follow-up inbox state ineligible")
+	}
+	var followupStored im.IncomingMessage
+	if json.Unmarshal([]byte(followupRow.Input), &followupStored) != nil ||
+		followupStored.MessageID != followup.MessageID ||
+		followupStored.Extra[nativeAckKey] != "" {
+		return nil, errors.New("steer follow-up has invalid or ambiguous receipt")
+	}
+
+	var targetRow Inbox
+	if err := a.inboxQuery(ctx, targetMessageID).First(&targetRow).Error; err != nil {
+		return nil, errors.New("steer target not found in inbox")
+	}
+	if targetRow.State != "processing" {
+		return nil, errors.New("steer target is not in processing state")
+	}
+	var targetStored im.IncomingMessage
+	if json.Unmarshal([]byte(targetRow.Input), &targetStored) != nil ||
+		targetStored.MessageID != targetMessageID ||
+		targetStored.Extra[nativeAckKey] != "" ||
+		targetStored.Extra[teamClaimKey] != "" ||
+		targetStored.Extra[relayReplyClaim] != "" {
+		return nil, errors.New("steer target has delivery receipt or team claim")
+	}
+
+	scope, err := a.AuthorizeExecution(ctx, nil, followup)
+	if err != nil {
+		return nil, err
+	}
+	if !permitsReply(followupRow.Authority, scope) || !permitsReply(targetRow.Authority, scope) {
+		return nil, im.ErrScopeDenied
+	}
+	return scope, nil
+}
+
+// CompleteSteeredFollowup records that a persisted follow-up inbox row was
+// cleanly merged into targetMessageID so recovery will never re-dispatch it
+// or mark it as a missing reply.
+func (a *Adapter) CompleteSteeredFollowup(ctx context.Context, followupMessageID, targetMessageID string) error {
+	if a == nil || a.db == nil || followupMessageID == "" || targetMessageID == "" {
+		return nil
+	}
+	return a.db.Session(&gorm.Session{Logger: gormlogger.Discard}).
+		WithContext(ctx).
+		Transaction(func(tx *gorm.DB) error {
+			var row Inbox
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("tenant_id = ? AND channel_id = ? AND message_id = ? AND state IN ?",
+					a.tenantID, a.channelID, followupMessageID, []string{"queued", "processing"}).
+				First(&row).Error; err != nil {
+				return err
+			}
+			var original map[string]json.RawMessage
+			if json.Unmarshal([]byte(row.Input), &original) != nil || original == nil {
+				return errors.New("invalid stored Octo input")
+			}
+			extra := map[string]string{}
+			if raw := original["Extra"]; len(raw) > 0 && string(raw) != "null" {
+				if err := json.Unmarshal(raw, &extra); err != nil || extra == nil {
+					return errors.New("invalid stored Octo metadata")
+				}
+			}
+			extra[steeredIntoKey] = targetMessageID
+			encodedExtra, err := json.Marshal(extra)
+			if err != nil {
+				return err
+			}
+			original["Extra"] = encodedExtra
+			encoded, err := json.Marshal(original)
+			if err != nil {
+				return err
+			}
+			return tx.Model(&Inbox{}).
+				Where("tenant_id = ? AND channel_id = ? AND message_id = ? AND state IN ?",
+					a.tenantID, a.channelID, followupMessageID, []string{"queued", "processing"}).
+				Updates(map[string]any{
+					"state":      "finished",
+					"error_code": "",
+					"input":      string(encoded),
+					"updated_at": time.Now(),
+				}).Error
+		})
+}
 
 // Inbox persists authenticated input before the transport acknowledges it. It
 // also stores the completed reply, so delivery retries never run the model or

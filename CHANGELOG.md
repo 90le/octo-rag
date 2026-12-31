@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 新增
+
+- **Octo IM 语音转写（默认关闭）、原生指令菜单发布与纯生成阶段安全纠偏（Steer）**　新增独立渠道开关 `allow_voice_transcription`（默认 `false`，User Bot `bf_` 专用并拒绝 App Bot），支持调用 `/v1/bot/voice/transcribe`（≤ 20 MiB 音频、CDN 白名单、有界响应与实时权限复核）转写直发及引用语音并送入普通问答，转写文本永不自动执行斜杠或管理指令且失败如实回报，同时提供仅限已核验创建者真人私聊的 `/v1/bot/voice/context`（≤ 10,000 字符）封装；User Bot 启动时异步发布 `/v1/bot/setCommands` 安全原生指令菜单，加固斜杠解析以放行多段 POSIX 绝对路径（如 `/usr/local/bin/foo`、`/etc/hosts`）；新增可选渠道模式 `send_mode`（默认 `queue` 保持按会话 FIFO 排队，显式开启 `steer` 后仅在纯模型生成阶段先验 `octo_message_inbox` 落盘与实时权限再融合同发送者纯文本补充，单轮最多 4 次，触发工具/子任务/沙箱/投递或回执不明时 fail-closed 并回退排队）；前端渠道设置同步暴露两项开关与三语（`zh-CN`/`zh-TW`/`en-US`）文案。
+
 ### 改进
 
 - **Octo IM 连接池与回合级鉴权去重优化**　为 Octo Bot API 与 CDN 附件下载启用独立 HTTP/2 Keep-Alive 连接池（保留无跳转、CDN 域名锁定、SSRF 校验与大小上限）；将回合级 `TurnAuthCache` 扩展至普通问答、多段投递、联系人解析、文件投递与私聊转询，在每次真实外部写入前保留强制实时复核并引入单写边界去重（`CheckCompletionEvidence` 不再跨网络/数据库持锁，单段群问答 `/members` 调用降至 ≤3 次、5 段回复降至 ≤6 次，撤权与关闭文件投递保持零发送 fail-closed）；新增联系人批量解析（`POST /v1/bot/users/batch` + 5 分钟有界档案缓存，自动回退 `/v1/bot/user/info`）、卡片能力 5 分钟缓存（HTTP 400/403 立即失效）、群/子区说明 10 秒缓存、仅限进度卡瞬态编辑与输入态心跳的 5 秒只读 `AdmissionTicket`，以及租户级转询目标存在性缓存与 Pub/Sub 活跃期的 WebSocket 租约低频数据库对账。

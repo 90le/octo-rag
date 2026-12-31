@@ -284,3 +284,9 @@ type FileDownloader interface {
 type InlineImageProvider interface {
 	InlineImages(msg *IncomingMessage) ([]*IncomingMessage, error)
 }
+
+// VoiceTranscriber is an optional interface that adapters can implement to
+// transcribe inbound voice messages when explicitly enabled on the channel.
+type VoiceTranscriber interface {
+	TranscribeVoice(ctx context.Context, msg *IncomingMessage, audioURL string, audioSize int64) (string, error)
+}

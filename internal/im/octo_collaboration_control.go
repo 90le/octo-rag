@@ -49,7 +49,7 @@ func cutTeamField(s string) (string, string) {
 // such as "请说明如何停止任务" cannot control a run. Confirmation and approval
 // always stay on the existing authenticated confirmation path.
 func parseOctoTeamCommand(msg *IncomingMessage) octoTeamCommand {
-	if msg == nil || msg.Platform != platformOcto {
+	if msg == nil || msg.Platform != platformOcto || isVoiceTranscribed(msg) {
 		return octoTeamCommand{}
 	}
 	c := octoTeamCommand{fromCard: msg.Extra["octo_progress_control"] == "true"}

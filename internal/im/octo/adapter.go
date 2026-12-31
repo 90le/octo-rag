@@ -59,6 +59,7 @@ type Adapter struct {
 	business               *octobusiness.Service
 	productExecutor        *ProductBotExecutor
 	uid                    string
+	verifiedOwner          string
 	policy                 func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
 	receiptPolicy          func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error)
 	recoveryPolicy         func(context.Context) im.OctoRecoveryPolicy
@@ -241,9 +242,9 @@ func (a *Adapter) Normalize(raw *wire.Message) (*im.IncomingMessage, error) {
 			if text, changed := questionWithoutBotMention(m.Content, p.Mention.Entities, a.uid); changed {
 				m.Extra[im.OctoQuestionTextKey] = text
 			}
-		}
-		if command, ok := leadingNativeCommandText(m.Content, p.Mention.Entities, a.uid); ok {
-			m.Extra["octo_command_text"] = command
+			if command, ok := leadingNativeCommandText(m.Content, p.Mention.Entities, a.uid); ok {
+				m.Extra["octo_command_text"] = command
+			}
 		}
 	}
 	switch p.Type {
@@ -274,6 +275,14 @@ func (a *Adapter) Normalize(raw *wire.Message) (*im.IncomingMessage, error) {
 		}
 		m.Content = ""
 		m.Extra["raw_msgtype"] = "audio"
+		if p.Type == 4 {
+			if resolved, err := resolveOctoCDNURL(p.URL); err == nil && resolved != "" {
+				m.Extra["octo_voice_url"] = resolved
+			}
+			if p.Size > 0 {
+				m.Extra["octo_voice_size"] = strconv.FormatInt(p.Size, 10)
+			}
+		}
 		if p.Type == 5 {
 			m.Extra["raw_msgtype"] = "video"
 		}
@@ -289,6 +298,14 @@ func (a *Adapter) Normalize(raw *wire.Message) (*im.IncomingMessage, error) {
 		}
 		if p.Reply.Payload != nil {
 			describeQuotedAttachment(m.Quote, p.Reply.Payload)
+			if p.Reply.Payload.Type == 4 {
+				if resolved, err := resolveOctoCDNURL(p.Reply.Payload.URL); err == nil && resolved != "" {
+					m.Extra["octo_quoted_voice_url"] = resolved
+				}
+				if p.Reply.Payload.Size > 0 {
+					m.Extra["octo_quoted_voice_size"] = strconv.FormatInt(p.Reply.Payload.Size, 10)
+				}
+			}
 			if m.Quote.Content == "" && m.Quote.NonTextType == "" {
 				m.Quote.NonTextType = "attachment"
 			}

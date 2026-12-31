@@ -273,6 +273,11 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if channel.isOcto() {
 		frozen := cloneOctoIncoming(msg)
 		msg = &frozen
+		if handled, voiceErr := s.handleIncomingVoiceTranscription(ctx, adapter, channel, msg, scope); voiceErr != nil {
+			return voiceErr
+		} else if handled {
+			return nil
+		}
 	}
 	teamCommand := parseOctoTeamCommand(msg)
 	if teamCommand.fromCard && (!teamCommand.valid() || msg.Content != teamStop+" "+teamCommand.id) {
@@ -487,6 +492,20 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	// Freeze the request before the worker can mutate its agent config.
 	// Rejected turns must leave the previous conversation defaults intact.
 	lastState := buildIMLastRequestState(agentID, customAgent, nil)
+
+	// Opt-in safe mid-turn steer (Octo send_mode == "steer" only).
+	// Eligible plain-text follow-ups from the exact same verified sender & route
+	// merge into the active pure-generation turn after inbox & live-auth checks;
+	// anything ineligible falls back cleanly to FIFO lane queueing below.
+	if channel.isOcto() && channel.octoSendMode() == OctoSendModeSteer && followup == nil {
+		steered, steerErr := s.trySteerActiveTurn(sessionCtx, adapter, channel, msg, session, scope, commandText, teamCommand)
+		if steerErr != nil {
+			return steerErr
+		}
+		if steered {
+			return nil
+		}
+	}
 
 	// 5. Enqueue the QA request into the bounded worker pool.
 	// The worker pool controls LLM concurrency and provides backpressure.
