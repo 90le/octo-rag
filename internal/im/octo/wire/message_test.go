@@ -6,6 +6,7 @@ import (
 )
 
 func TestSubareaIsNotConversationThread(t *testing.T) {
+	t.Parallel()
 	s, err := ParseScope("group____2098355867442221056", 5)
 	if err != nil || s.Group != "group" || s.Subarea != "2098355867442221056" {
 		t.Fatal("subarea lost")
@@ -21,6 +22,7 @@ func TestSubareaIsNotConversationThread(t *testing.T) {
 }
 
 func TestIDsAndNativeMentions(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{`"2098355867442221056"`, `2098355867442221056`} {
 		if ReadID(json.RawMessage(raw)) != "2098355867442221056" {
 			t.Fatal("precision lost")
@@ -42,6 +44,7 @@ func TestIDsAndNativeMentions(t *testing.T) {
 }
 
 func TestRichTextFallbackPreservesTextAndImagePlaceholders(t *testing.T) {
+	t.Parallel()
 	p := Payload{Type: 14, Content: json.RawMessage(`[
 		{"type":"text","text":"请比较"},
 		{"type":"image","url":"a.png"},

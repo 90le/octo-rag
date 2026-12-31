@@ -15,6 +15,7 @@ import (
 )
 
 func TestGeneratedFileWithResultSVGFallback(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, _ := journalFixture(t)
 	data := []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"><text>你好</text></svg>")
 	gets, puts, sends := 0, 0, 0
@@ -75,6 +76,7 @@ func TestGeneratedFileWithResultSVGFallback(t *testing.T) {
 }
 
 func TestGeneratedFileFallbackUniversalZip(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -123,6 +125,7 @@ func TestGeneratedFileFallbackUniversalZip(t *testing.T) {
 }
 
 func TestGeneratedFileFallbackFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, data, code string
 		status           int
@@ -154,6 +157,7 @@ func TestGeneratedFileFallbackFailsClosed(t *testing.T) {
 }
 
 func TestGeneratedFileFallbackUploadUnknownDoesNotRetry(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, _ := journalFixture(t)
 	gets, puts := 0, 0
 	a.api.http.Transport = fileRoundTripper(func(r *http.Request) (*http.Response, error) {
@@ -187,6 +191,7 @@ func TestGeneratedFileFallbackUploadUnknownDoesNotRetry(t *testing.T) {
 }
 
 func TestGeneratedFileFallbackRechecksAuthorization(t *testing.T) {
+	t.Parallel()
 	a, msg, ctx, _ := journalFixture(t)
 	calls := 0
 	a.api.http.Transport = fileRoundTripper(func(*http.Request) (*http.Response, error) {
@@ -205,6 +210,7 @@ func TestGeneratedFileFallbackRechecksAuthorization(t *testing.T) {
 }
 
 func TestGeneratedFileWithResultReturnsSentName(t *testing.T) {
+	t.Parallel()
 	a, msg := generatedFileFixture(t)
 	a.api.http.Transport = fileRoundTripper(func(r *http.Request) (*http.Response, error) {
 		switch r.Method {

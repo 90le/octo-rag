@@ -11,6 +11,7 @@ import (
 )
 
 func TestInboxRetryExhaustionIsTerminalWithoutRestart(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	ctx := context.Background()
 	require.NoError(t, a.accept(ctx, msg, func(context.Context, *im.IncomingMessage) error { return nil }))
@@ -33,6 +34,7 @@ func TestInboxRetryExhaustionIsTerminalWithoutRestart(t *testing.T) {
 }
 
 func TestInboxExhaustionSweepIsScopedAndKeepsDeliveredRows(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	ctx := context.Background()
 	for _, row := range []Inbox{

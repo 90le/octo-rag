@@ -70,6 +70,7 @@ func observeExpert(t *testing.T, f *relayFlow, clarification bool) func() []stri
 }
 
 func TestRelayExpertCorrection(t *testing.T) {
+	t.Parallel()
 	for _, suffix := range []string{"", "，只问一次"} {
 		t.Run("original"+suffix, func(t *testing.T) {
 			f := newRelayFlow(t)
@@ -95,6 +96,7 @@ func TestRelayExpertCorrection(t *testing.T) {
 }
 
 func TestRelayExpertMetricComparison(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	activateExpert(t, f, "auto")
 	f.activate(t, "Sample", "second_bot")
@@ -116,6 +118,7 @@ func TestRelayExpertMetricComparison(t *testing.T) {
 }
 
 func TestRelayExpertPausedPeerStaysLocal(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	path := activateExpert(t, f, "auto")
 	f.activate(t, "Sample", "second_bot")
@@ -131,6 +134,7 @@ func TestRelayExpertPausedPeerStaysLocal(t *testing.T) {
 }
 
 func TestRelayExpertMissingPeerStaysLocal(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	activateExpert(t, f, "auto")
 	_, _ = f.run(t, f.question(t, "42", "alice", "Example 和 Sample 的曝光量为什么不一致？"))
@@ -139,6 +143,7 @@ func TestRelayExpertMissingPeerStaysLocal(t *testing.T) {
 }
 
 func TestRelayExpertScopeIntersection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, strategy, question string
 		send                     bool
@@ -227,6 +232,7 @@ func TestRelayExpertScopeIntersection(t *testing.T) {
 }
 
 func TestRelayExpertFreshAndBudget(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	activateExpert(t, f, "fresh")
 	observeExpert(t, f, true)
@@ -250,6 +256,7 @@ func TestRelayExpertFreshAndBudget(t *testing.T) {
 }
 
 func TestRelayExpertSplitPunctuation(t *testing.T) {
+	t.Parallel()
 	for _, q := range []string{"Example 如何配置？；Sample 如何使用？", "Example 如何配置？\nSample 如何使用？"} {
 		f := newRelayFlow(t)
 		f.activate(t, "Example", "expert_bot")
@@ -263,6 +270,7 @@ func TestRelayExpertSplitPunctuation(t *testing.T) {
 }
 
 func TestRelayExpertRevokeDuringPreflight(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	platform := f.platform(t)

@@ -94,6 +94,7 @@ func deletionFixture(t *testing.T) (*Adapter, *im.IncomingMessage, *bool, *bool,
 }
 
 func TestCompletedDeletionLastKBReceiptDoesNotInvokeAgentOrRepeatBusiness(t *testing.T) {
+	t.Parallel()
 	a, msg, _, _, sent := deletionFixture(t)
 	ctx := context.Background()
 	if _, err := a.AuthorizeExecution(ctx, nil, msg); !errors.Is(err, im.ErrScopeDenied) {
@@ -122,6 +123,7 @@ func TestCompletedDeletionLastKBReceiptDoesNotInvokeAgentOrRepeatBusiness(t *tes
 }
 
 func TestCompletedDeletionReceiptRetryPersistsOnlyFixedText(t *testing.T) {
+	t.Parallel()
 	a, msg, _, fail, sent := deletionFixture(t)
 	ctx := context.Background()
 	*fail = true
@@ -147,6 +149,7 @@ func TestCompletedDeletionReceiptRetryPersistsOnlyFixedText(t *testing.T) {
 }
 
 func TestDeletionReceiptRejectsForeignAndNonCompletedOperations(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, query string }{
 		{"foreign-user", `UPDATE octo_knowledge_proposals SET user_id='other'`},
 		{"foreign-tenant", `UPDATE octo_knowledge_proposals SET tenant_id=2`},
@@ -177,6 +180,7 @@ func TestDeletionReceiptRejectsForeignAndNonCompletedOperations(t *testing.T) {
 }
 
 func TestDeletionReceiptStillRequiresNativeCommandAndCurrentMembership(t *testing.T) {
+	t.Parallel()
 	a, msg, member, _, sent := deletionFixture(t)
 	ctx := context.Background()
 	for _, bad := range []string{"请确认 " + deleteOP, "取消 " + deleteOP, "确认"} {
@@ -198,6 +202,7 @@ func TestDeletionReceiptStillRequiresNativeCommandAndCurrentMembership(t *testin
 }
 
 func TestDeletionReceiptFinishesOriginalExecutionAfterLastGrantRemoved(t *testing.T) {
+	t.Parallel()
 	a, msg, _, _, sent := deletionFixture(t)
 	ctx := context.Background()
 	if err := a.db.Exec("UPDATE knowledge_bases SET deleted_at=NULL").Error; err != nil {
@@ -234,6 +239,7 @@ func TestDeletionReceiptFinishesOriginalExecutionAfterLastGrantRemoved(t *testin
 }
 
 func TestDeletionPendingReceiptIsBlockedAfterNativeMembershipRevocation(t *testing.T) {
+	t.Parallel()
 	a, msg, member, fail, sent := deletionFixture(t)
 	ctx := context.Background()
 	*fail = true

@@ -17,6 +17,7 @@ import (
 )
 
 func TestTeamProgressClaimSurvivesReceiverReplacement(t *testing.T) {
+	t.Parallel()
 	fixture := newTeamCardFixture(t, supportedProgressProfile)
 	ctx := t.Context()
 	a, msg := fixture.adapter, fixture.msg
@@ -56,6 +57,7 @@ func TestTeamProgressClaimSurvivesReceiverReplacement(t *testing.T) {
 }
 
 func TestTeamProgressAbandonedClaimClosesOriginalCard(t *testing.T) {
+	t.Parallel()
 	fixture := newTeamCardFixture(t, supportedProgressProfile)
 	ctx := t.Context()
 	a, msg := fixture.adapter, fixture.msg
@@ -94,6 +96,7 @@ func TestTeamProgressAbandonedClaimClosesOriginalCard(t *testing.T) {
 // Use an explicit disposable loopback PostgreSQL database. The temporary
 // relation shadows any namesake and all data is rolled back after the test.
 func TestTeamProgressPostgresMetadataCAS(t *testing.T) {
+	t.Parallel()
 	dsn := os.Getenv("OCTO_TEAM_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("local disposable PostgreSQL DSN not configured")
@@ -141,6 +144,7 @@ func TestTeamProgressPostgresMetadataCAS(t *testing.T) {
 
 // Exercise the production dialect even on CI jobs without a database.
 func TestTeamProgressPostgresSnapshotPredicate(t *testing.T) {
+	t.Parallel()
 	pool, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pool.Close() })

@@ -19,6 +19,7 @@ import (
 )
 
 func TestConfirmationCardTerminalUpdateAndRetry(t *testing.T) {
+	t.Parallel()
 	a, p, _ := confirmationFixture(t)
 	clientID := confirmationCardClientID(p.ID)
 	update := map[string]any{"client_msg_no": clientID, "updated_at": time.Now().Add(-time.Minute)}
@@ -80,6 +81,7 @@ func TestConfirmationCardTerminalUpdateAndRetry(t *testing.T) {
 }
 
 func TestConfirmationCardTerminalEditHonorsTaskSideEffectGuard(t *testing.T) {
+	t.Parallel()
 	a, p, _ := confirmationFixture(t)
 	require.NoError(t, a.db.Model(&confirmationCard{}).
 		Where("channel_id = ? AND proposal_id = ?", a.channelID, p.ID).
@@ -109,6 +111,7 @@ func TestConfirmationCardTerminalEditHonorsTaskSideEffectGuard(t *testing.T) {
 }
 
 func TestConfirmationCardTerminalRespectsExpiryAuthorizationAndHistory(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"legacy", "unexpired", "revoked", "expired", "uncertain"} {
 		t.Run(scenario, func(t *testing.T) {
 			a, p, _ := confirmationFixture(t)
@@ -172,6 +175,7 @@ func TestConfirmationCardTerminalRespectsExpiryAuthorizationAndHistory(t *testin
 }
 
 func TestConfirmationTerminalDeletionIsNotClaimedFullyCleaned(t *testing.T) {
+	t.Parallel()
 	p := &octobusiness.Proposal{Action: "delete_kb", Status: "completed"}
 	if text := confirmationTerminalText(p, time.Now()); text != deletionReceiptText {
 		t.Fatalf("deletion status: %q", text)
@@ -179,6 +183,7 @@ func TestConfirmationTerminalDeletionIsNotClaimedFullyCleaned(t *testing.T) {
 }
 
 func TestConfirmationTerminalDeletionRequiresCurrentMembership(t *testing.T) {
+	t.Parallel()
 	a, msg, _, _, _ := deletionFixture(t)
 	a.business = octobusiness.NewService(a.db, nil, nil)
 	if err := a.db.AutoMigrate(&confirmationCard{}); err != nil {
@@ -248,6 +253,7 @@ func TestConfirmationTerminalDeletionRequiresCurrentMembership(t *testing.T) {
 }
 
 func TestLiveUnbindCardReconciliation(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"completed", "other KB", "manager revoked", "grant revoked", "scope changed"} {
 		t.Run(scenario, func(t *testing.T) {
 			a, p, _ := confirmationFixture(t)

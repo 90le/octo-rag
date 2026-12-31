@@ -9,11 +9,13 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
 func TestRelayAPIPureReadRetryAndZeroAuthRetry(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 
 	t.Run("pure read GET retries 502/503/429 and succeeds", func(t *testing.T) {
@@ -34,6 +36,7 @@ func TestRelayAPIPureReadRetryAndZeroAuthRetry(t *testing.T) {
 		client, err := newAPI("bf_test_token_123")
 		require.NoError(t, err)
 		client.base = srv.URL
+		client.readBackoffs = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
 		var out map[string]bool
 		require.NoError(t, client.request(ctx, http.MethodGet, "/v1/bot/test", nil, &out))
 		require.True(t, out["ok"])
@@ -54,6 +57,7 @@ func TestRelayAPIPureReadRetryAndZeroAuthRetry(t *testing.T) {
 		client, err := newAPI("bf_test_token_123")
 		require.NoError(t, err)
 		client.base = srv.URL
+		client.readBackoffs = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
 		var out map[string]any
 		require.NoError(t, client.request(ctx, http.MethodPost, "/v1/bot/messages/sync", map[string]any{}, &out))
 		require.EqualValues(t, 2, calls.Load())
@@ -93,6 +97,7 @@ func TestRelayAPIPureReadRetryAndZeroAuthRetry(t *testing.T) {
 }
 
 func TestRelayCreateThreadReconciliation(t *testing.T) {
+	t.Parallel()
 	const group = "1234567890abcdef1234567890abcdef"
 	const key = "create-key-1"
 	const child = "1234567890123456"
@@ -137,6 +142,7 @@ func TestRelayCreateThreadReconciliation(t *testing.T) {
 }
 
 func TestRelaySendQuestionMissingSeqBackoff(t *testing.T) {
+	t.Parallel()
 	const group = "1234567890abcdef1234567890abcdef"
 	const child = "1234567890123456"
 	const botUID = "beta_bot"
@@ -185,6 +191,7 @@ func TestRelaySendQuestionMissingSeqBackoff(t *testing.T) {
 	a, err := NewAdapter("bf_test_token_123", "alpha_bot")
 	require.NoError(t, err)
 	a.api.base = srv.URL
+	a.setRelaySeqBackoffsForTest([]time.Duration{time.Millisecond, time.Millisecond, time.Millisecond})
 
 	receipt, err := a.sendRelayQuestionFrom(context.Background(), group, child, botUID, text, 5)
 	require.NoError(t, err)
@@ -195,6 +202,7 @@ func TestRelaySendQuestionMissingSeqBackoff(t *testing.T) {
 }
 
 func TestRelayAdaptiveCardUnknownPresentationFields(t *testing.T) {
+	t.Parallel()
 	validCard := `{
 		"profile": "octo/v2",
 		"card_version": "1.5",

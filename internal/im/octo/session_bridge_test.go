@@ -9,6 +9,7 @@ import (
 )
 
 func TestSplitOctoMessagePreservesParagraphsAndCodeFences(t *testing.T) {
+	t.Parallel()
 	p1 := strings.Repeat("甲", 180)
 	p2 := "```go\n" + strings.Repeat("fmt.Println(1)\n", 15) + "```"
 	p3 := strings.Repeat("乙", 160)
@@ -24,6 +25,7 @@ func TestSplitOctoMessagePreservesParagraphsAndCodeFences(t *testing.T) {
 }
 
 func TestBuildBridgeTextPayloadNativeMention(t *testing.T) {
+	t.Parallel()
 	// Subarea (5) and Group (2) must include native mention UID + UTF-16 entity
 	p := buildBridgeTextPayload(5, "你好", "uid-42", "丘彬彬")
 	require.Equal(t, "@丘彬彬 你好", p["content"])

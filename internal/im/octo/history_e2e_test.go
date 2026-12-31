@@ -23,6 +23,7 @@ const (
 // Replay persisted turns through the actual single-agent entry points. The
 // model and transports stay local. No caller supplies a collaboration query.
 func TestOctoHistoryTurnReplay(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		platform string
 		scoped   bool
@@ -34,6 +35,7 @@ func TestOctoHistoryTurnReplay(t *testing.T) {
 			name += "_scoped"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			model := &turnProbe{teamModel: &teamModel{}}
 			b := newTeamBot(t, teamScenario{mode: "off", chatOverride: model})
 			id, ask := b.historyEntry(tc.platform, tc.scoped)

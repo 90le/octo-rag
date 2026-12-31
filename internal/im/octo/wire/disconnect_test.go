@@ -8,6 +8,7 @@ import (
 )
 
 func TestServerDisconnectReasonClassificationAndSanitization(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []byte{0, 1, 2, 12, 14, 15, 17, 18, 19, 22, 255} {
 		b := bytes.NewBuffer([]byte{reason})
 		_ = putString(b, "secret-server-detail")

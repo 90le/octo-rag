@@ -14,6 +14,7 @@ import (
 )
 
 func TestManualDirectReplyChecksCurrentPolicyAfterPreview(t *testing.T) {
+	t.Parallel()
 	a, _ := scheduledAdapter(t)
 	ctx := context.Background()
 	require.NoError(t, a.db.AutoMigrate(&Inbox{}))
@@ -93,6 +94,7 @@ func TestManualDirectReplyChecksCurrentPolicyAfterPreview(t *testing.T) {
 }
 
 func TestManualGroupReplyRecipientName(t *testing.T) {
+	t.Parallel()
 	const uid, channel, mid = "feedback-author", "group", "2098355867442221056"
 	for _, tc := range []struct {
 		test, memberName, profileUID, want string

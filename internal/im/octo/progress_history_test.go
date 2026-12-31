@@ -10,6 +10,7 @@ import (
 )
 
 func TestProgressFinalIsCollapsedAndKeepsSafeObservedSteps(t *testing.T) {
+	t.Parallel()
 	data := progressData(
 		"fixture",
 		"completed",
@@ -42,6 +43,7 @@ func TestProgressFinalIsCollapsedAndKeepsSafeObservedSteps(t *testing.T) {
 }
 
 func TestProgressHistoryIsBoundedAndMarksOmittedSteps(t *testing.T) {
+	t.Parallel()
 	p := &progressCard{updates: make(chan struct{}, 1)}
 	for _, stage := range []string{
 		"configuration", "configuration:done", "knowledge", "knowledge:done", "documents", "documents:done",
@@ -56,6 +58,7 @@ func TestProgressHistoryIsBoundedAndMarksOmittedSteps(t *testing.T) {
 }
 
 func TestProgressRetryCoalescesOnlyTheSameFailedInvocation(t *testing.T) {
+	t.Parallel()
 	p := &progressCard{updates: make(chan struct{}, 1)}
 	for _, stage := range []string{
 		"configuration", "configuration:done", "preview", "preview:failed", "preview:retry", "preview:done", "answer",
@@ -85,6 +88,7 @@ func TestProgressRetryCoalescesOnlyTheSameFailedInvocation(t *testing.T) {
 }
 
 func TestProgressUsesSafeActionsAndObservedResults(t *testing.T) {
+	t.Parallel()
 	for stage, label := range map[string]string{
 		"sandbox": "准备独立工作区", "attachment": "读取本轮附件", "relay": "等待产品助手答复",
 		"shell": "在工作区执行任务", "shell_async": "提交后台任务", "save": "保存文件原件",
@@ -111,6 +115,7 @@ func TestProgressUsesSafeActionsAndObservedResults(t *testing.T) {
 }
 
 func TestProgressParentHistoryRespectsToolPolicy(t *testing.T) {
+	t.Parallel()
 	p := &progressCard{team: &teamProgress{}, updates: make(chan struct{}, 1)}
 	p.Report("shell")
 	p.team.ShowTools = true
@@ -124,6 +129,7 @@ func TestProgressParentHistoryRespectsToolPolicy(t *testing.T) {
 }
 
 func TestProgressQuietReminderPreservesAlerts(t *testing.T) {
+	t.Parallel()
 	data := progressData("id", "reasoning", []string{"shell"}, false, time.Minute)
 	if markProgressQuiet(data, 44*time.Second) || !markProgressQuiet(data, 45*time.Second) ||
 		!strings.Contains(data["collapsedSummary"].(string), "暂无新进度") ||
@@ -139,6 +145,7 @@ func TestProgressQuietReminderPreservesAlerts(t *testing.T) {
 }
 
 func TestProgressCancellationPreservesQueuedDeliveryResult(t *testing.T) {
+	t.Parallel()
 	for _, result := range []im.ProcessingResult{im.ProcessingCompleted, im.ProcessingStopped, im.ProcessingFailed} {
 		p := &progressCard{finish: make(chan im.ProcessingResult, 1)}
 		p.Finish(result)

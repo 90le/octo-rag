@@ -115,6 +115,7 @@ func (m *openManualModel) ChatStream(ctx context.Context, msgs []chat.Message, o
 }
 
 func TestOpenManualNativeQuestion(t *testing.T) {
+	t.Parallel()
 	pages := map[string]string{"open": "AutoLab manual v4 - reach 42%", "draft": "AutoLab manual v4 - reach 999%", "revoked": "AutoLab manual v4 - reach 888%", "restricted": "AutoLab manual v4 - reach 777%"}
 	if dir := os.Getenv("OCTO_TEST_MANUAL_DIR"); dir != "" {
 		raw, err := os.ReadFile(filepath.Join(dir, "manual-pages.json"))

@@ -85,6 +85,7 @@ func generatedFileFixture(t *testing.T) (*Adapter, *im.IncomingMessage) {
 }
 
 func TestGeneratedFilePresignedUploadUsesOriginalTargetAndStableIdentity(t *testing.T) {
+	t.Parallel()
 	a, msg := generatedFileFixture(t)
 	data := []byte("<h1>Report</h1>")
 	name := "report generated.html"
@@ -164,6 +165,7 @@ func TestGeneratedFilePresignedUploadUsesOriginalTargetAndStableIdentity(t *test
 }
 
 func TestGeneratedFileRechecksAccessBeforeAndAfterStorage(t *testing.T) {
+	t.Parallel()
 	for _, denyAt := range []int{1, 2, 3} {
 		t.Run(fmt.Sprint(denyAt), func(t *testing.T) {
 			a, msg := generatedFileFixture(t)
@@ -200,6 +202,7 @@ func TestGeneratedFileRechecksAccessBeforeAndAfterStorage(t *testing.T) {
 }
 
 func TestGeneratedFileRejectsChangedReportAuthorityAtEveryStage(t *testing.T) {
+	t.Parallel()
 	for _, revokeAt := range []int{1, 2, 3} {
 		t.Run(fmt.Sprint(revokeAt), func(t *testing.T) {
 			a, msg := generatedFileFixture(t)
@@ -254,6 +257,7 @@ func boolCount(v bool) int {
 }
 
 func TestFileDeliveryToolUsesOriginalConversationAndStopsAtEveryRevocation(t *testing.T) {
+	t.Parallel()
 	for _, revokeAt := range []int{0, 1, 2, 3} {
 		t.Run(fmt.Sprint("revokeAt=", revokeAt), func(t *testing.T) {
 			a, msg := generatedFileFixture(t)
@@ -328,6 +332,7 @@ func TestFileDeliveryToolUsesOriginalConversationAndStopsAtEveryRevocation(t *te
 }
 
 func TestBinaryFileDeliveryAuthorityStopsAtEveryRevocation(t *testing.T) {
+	t.Parallel()
 	for _, revokeAt := range []int{0, 1, 2, 3} {
 		t.Run(fmt.Sprint("revokeAt=", revokeAt), func(t *testing.T) {
 			a, msg := generatedFileFixture(t)
@@ -383,6 +388,7 @@ func TestBinaryFileDeliveryAuthorityStopsAtEveryRevocation(t *testing.T) {
 }
 
 func TestGeneratedFileRejectsUnsafeMetadataBeforeNetwork(t *testing.T) {
+	t.Parallel()
 	a, msg := generatedFileFixture(t)
 	a.api.http.Transport = fileRoundTripper(func(*http.Request) (*http.Response, error) {
 		t.Error("invalid artifact reached network")
@@ -410,6 +416,7 @@ func TestGeneratedFileRejectsUnsafeMetadataBeforeNetwork(t *testing.T) {
 }
 
 func TestGeneratedFileRejectsUntrustedPresignsBeforeStorage(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, field string
 		value       any
@@ -464,6 +471,7 @@ func TestGeneratedFileRejectsUntrustedPresignsBeforeStorage(t *testing.T) {
 }
 
 func TestGeneratedFileStorageRedirectAndErrorsAreSafe(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"redirect", "network", "rejected"} {
 		t.Run(mode, func(t *testing.T) {
 			a, msg := generatedFileFixture(t)
@@ -497,6 +505,7 @@ func TestGeneratedFileStorageRedirectAndErrorsAreSafe(t *testing.T) {
 }
 
 func TestScheduledFileDoesNotInventOriginalQuote(t *testing.T) {
+	t.Parallel()
 	a, _ := generatedFileFixture(t)
 	msg := &im.IncomingMessage{UserID: "owner", MessageID: "schedule-run", Extra: map[string]string{"octo_channel_type": "1", "octo_channel_id": "owner"}}
 	a.api.http.Transport = fileRoundTripper(func(r *http.Request) (*http.Response, error) {
@@ -529,6 +538,7 @@ func TestScheduledFileDoesNotInventOriginalQuote(t *testing.T) {
 }
 
 func TestGeneratedFileBinaryFormatsAndMIMEHints(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, filename, supplied, hint, signedType string
 		data                                       []byte
@@ -624,6 +634,7 @@ func TestGeneratedFileBinaryFormatsAndMIMEHints(t *testing.T) {
 }
 
 func TestGeneratedFileLocalSizeBoundary(t *testing.T) {
+	t.Parallel()
 	a, msg := generatedFileFixture(t)
 	// One allocation also exercises a file above the old 2 MiB limit and the
 	// exact 20 MiB boundary without retaining copies of multiple large files.
@@ -668,6 +679,7 @@ func TestGeneratedFileLocalSizeBoundary(t *testing.T) {
 }
 
 func TestGeneratedFileHonorsServerRejections(t *testing.T) {
+	t.Parallel()
 	// The server's dynamic allowlist and size limit are authoritative. The fake
 	// rejects an executable, an unsupported extension, and an oversized file.
 	for _, tc := range []struct {
@@ -706,6 +718,7 @@ func TestGeneratedFileHonorsServerRejections(t *testing.T) {
 }
 
 func TestGeneratedFileRetryIdentityIncludesContentsAndConversation(t *testing.T) {
+	t.Parallel()
 	a, msg := generatedFileFixture(t)
 	originalMessageID := msg.MessageID
 	var ids []string

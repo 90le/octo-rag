@@ -43,6 +43,7 @@ func relayProbeFixture(t *testing.T, group, roster string, status int) (*Adapter
 }
 
 func TestRelayPreflightReadOnlyAudience(t *testing.T) {
+	t.Parallel()
 	probe := func(members ...string) string {
 		t.Helper()
 		a, calls := relayProbeFixture(t, relayActiveGroup, `{"success":true,"data":[`+strings.Join(members, ",")+`]}`, 200)
@@ -63,6 +64,7 @@ func TestRelayPreflightReadOnlyAudience(t *testing.T) {
 }
 
 func TestRelayPreflightRejectsUnknownOrChangedMembership(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, group, roster string
 		status              int
@@ -90,6 +92,7 @@ func TestRelayPreflightRejectsUnknownOrChangedMembership(t *testing.T) {
 }
 
 func TestRelayPreflightRejectsBeforeNetwork(t *testing.T) {
+	t.Parallel()
 	a, calls := relayProbeFixture(t, "", "", 200)
 	for _, tc := range [][3]string{
 		{"other", "1234567890abcdef1234567890abcdef", "expert_bot"},
@@ -115,6 +118,7 @@ func TestRelayPreflightRejectsBeforeNetwork(t *testing.T) {
 }
 
 func TestRelayPreflightListsOnlyOtherActiveUserBots(t *testing.T) {
+	t.Parallel()
 	members := []string{
 		relayViewer, relaySender, strings.Replace(relayExpert, "{", `{"name":"  Helper\nBot ",`, 1),
 		`{"uid":"other","role":0,"robot":1,"owner_uid":"owner"}`,

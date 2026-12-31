@@ -23,6 +23,7 @@ import (
 )
 
 func TestLeadAdditionalMemberUsesSeparateReceipt(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	f.activate(t, "Sample", "second_bot")
@@ -75,6 +76,7 @@ func TestLeadAdditionalMemberUsesSeparateReceipt(t *testing.T) {
 }
 
 func TestLeadCollectAcrossMembersAndFollowups(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.additionalFlow = true
 	for _, p := range [][2]string{{"Example", "expert_bot"}, {"Sample", "second_bot"}, {"Third", "third_bot"}} {
@@ -133,8 +135,10 @@ func TestLeadCollectAcrossMembersAndFollowups(t *testing.T) {
 }
 
 func TestLeadReconcileCollectedMembers(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"recover", "edited", "missing", "expired", "unknown", "revoked", "stop", "answer"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			f := newRelayFlow(t)
 			f.additionalFlow = true
 			f.activate(t, "Example", "expert_bot")
@@ -238,6 +242,7 @@ func TestLeadReconcileCollectedMembers(t *testing.T) {
 }
 
 func TestRecoveredAnswerUsesFrozenReadyMask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		readyMask uint32
@@ -249,6 +254,7 @@ func TestRecoveredAnswerUsesFrozenReadyMask(t *testing.T) {
 		{"late_ready_member_excluded", 2, [2]string{"ready", "ready"}, "参考设置说明", "第二份资料"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRelayFlow(t)
 			f.additionalFlow = true
 			f.activate(t, "Example", "expert_bot")
@@ -340,6 +346,7 @@ func TestRecoveredAnswerUsesFrozenReadyMask(t *testing.T) {
 }
 
 func TestPinnedExternalBudgetCompatibility(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		receipt       string
 		total, member int
@@ -361,7 +368,11 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func TestRelayAdditionalWakeupResponsiveness(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
+	// Keep production backoff schedule here so the <200ms wakeup assertion
+	// strictly proves event-driven wakeup rather than fast polling.
+	f.a.setRelayMemberPollBoundsForTest(defaultRelayMemberPollInit, defaultRelayMemberPollMax)
 	f.additionalFlow = true
 	f.activate(t, "Example", "expert_bot")
 	f.activate(t, "Sample", "second_bot")
@@ -500,6 +511,7 @@ func TestRelayAdditionalWakeupResponsiveness(t *testing.T) {
 }
 
 func TestRelaySingleFirstBatchThenMultiAdditionalBatch(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.additionalFlow = true
 	registerTestProductExecutor(t, f)

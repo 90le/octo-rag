@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,8 +11,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 type privateFriendRoundTrip func(*http.Request) (*http.Response, error)
@@ -21,17 +18,14 @@ type privateFriendRoundTrip func(*http.Request) (*http.Response, error)
 func (f privateFriendRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestOctoFriendRevocationBlocksAnAlreadyAdmittedReply(t *testing.T) {
+	t.Parallel()
 	t.Run("explicit", func(t *testing.T) { testFriendRevocation(t, false) })
 	t.Run("tenant public only", func(t *testing.T) { testFriendRevocation(t, true) })
 }
 
 func testFriendRevocation(t *testing.T, publicOnly bool) {
 	ctx := context.Background()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "private-friends.db")), &gorm.Config{})
-	require.NoError(t, err)
-	sql, err := db.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sql.Close() })
+	db := openFastMemorySQLite(t, false)
 	require.NoError(t, db.AutoMigrate(&octointegration.Connection{}, &Inbox{}))
 	for _, statement := range []string{
 		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, enabled BOOLEAN, credentials TEXT, ` +

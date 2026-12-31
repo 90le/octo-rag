@@ -7,31 +7,22 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func durableAdapter(t *testing.T) (*Adapter, *im.IncomingMessage) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "inbox.db")), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, _ := db.DB()
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err = db.AutoMigrate(&Inbox{}, &fileDeliveryEntry{}); err != nil {
-		t.Fatal(err)
-	}
+	db := openFastMemorySQLite(t, true)
+	applyCachedDDL(t, db, cachedDurableInboxDDL(t))
 	a, err := NewAdapter("bf_test", "bot")
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.setSegmentDelayForTest(0)
 	a.db, a.channelID, a.tenantID = db, "channel", 1
 	a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
 		return &im.ExecutionScope{KnowledgeBaseIDs: []string{"kb"}}, nil
@@ -48,6 +39,7 @@ func durableAdapter(t *testing.T) (*Adapter, *im.IncomingMessage) {
 }
 
 func TestInboxRequiresCurrentBotMentionForGroupAndSubarea(t *testing.T) {
+	t.Parallel()
 	a, _ := durableAdapter(t)
 	ctx := context.Background()
 	for _, target := range []struct {
@@ -98,6 +90,7 @@ func TestInboxRequiresCurrentBotMentionForGroupAndSubarea(t *testing.T) {
 }
 
 func TestInboxDiscardsLegacyUnmentionedWorkOnRecoveryAndRedelivery(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	msg.Extra["octo_addressed"] = "false"
 	msg.Quote = &im.QuotedMessage{IsBotMessage: true}
@@ -169,6 +162,7 @@ func inboxRow(t *testing.T, a *Adapter, id string) Inbox {
 }
 
 func TestInboxDeduplicatesAcrossAdapterRestart(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	ctx := context.Background()
 	calls := 0
@@ -202,6 +196,7 @@ func TestInboxDeduplicatesAcrossAdapterRestart(t *testing.T) {
 }
 
 func TestInboxDeliveryRetryRestoresReplyWithoutRerunningHandler(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	ctx := context.Background()
 	var mu sync.Mutex
@@ -255,6 +250,7 @@ func TestInboxDeliveryRetryRestoresReplyWithoutRerunningHandler(t *testing.T) {
 }
 
 func TestInboxDeniedInputIsNotRetainedAndRevokedReplyIsNotSent(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	ctx := context.Background()
 	denied := func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
@@ -295,6 +291,7 @@ func TestInboxDeniedInputIsNotRetainedAndRevokedReplyIsNotSent(t *testing.T) {
 }
 
 func TestInboxDispatchFailureIsObservable(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	err := a.accept(context.Background(), msg, func(context.Context, *im.IncomingMessage) error { return errors.New("queue unavailable") })
 	if err == nil {
@@ -306,6 +303,7 @@ func TestInboxDispatchFailureIsObservable(t *testing.T) {
 }
 
 func TestInboxInterruptedWorkIsNotMarkedCompleted(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := a.accept(ctx, msg, func(context.Context, *im.IncomingMessage) error { return nil }); err != nil {
@@ -320,6 +318,7 @@ func TestInboxInterruptedWorkIsNotMarkedCompleted(t *testing.T) {
 }
 
 func TestInboxExecutionFinishedPreservesDeliveryAndFailsMissingReply(t *testing.T) {
+	t.Parallel()
 	t.Run("delivered reply remains delivered", func(t *testing.T) {
 		a, msg := durableAdapter(t)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -364,6 +363,7 @@ func TestInboxExecutionFinishedPreservesDeliveryAndFailsMissingReply(t *testing.
 }
 
 func TestInboxExplicitNoReplyRemainsFinished(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	if err := a.accept(context.Background(), msg, func(context.Context, *im.IncomingMessage) error { return nil }); err != nil {
 		t.Fatal(err)
@@ -378,6 +378,7 @@ func TestInboxExplicitNoReplyRemainsFinished(t *testing.T) {
 }
 
 func TestInboxRecoveryPagesWithoutCrossTenantOrChannelDispatch(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	ctx := context.Background()
 	calls := 0
@@ -411,6 +412,7 @@ func TestInboxRecoveryPagesWithoutCrossTenantOrChannelDispatch(t *testing.T) {
 }
 
 func TestInboxRecoveryMakesCorruptionAndRetryExhaustionVisible(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	raw, _ := json.Marshal(msg)
 	for _, row := range []Inbox{{ChannelID: a.channelID, TenantID: 1, MessageID: msg.MessageID, Input: string(raw), State: "reply_pending", Attempts: 3, Reply: "stored"}, {ChannelID: a.channelID, TenantID: 1, MessageID: "broken", Input: "{", State: "processing"}} {
@@ -431,6 +433,7 @@ func TestInboxRecoveryMakesCorruptionAndRetryExhaustionVisible(t *testing.T) {
 }
 
 func TestInboxExecutionFailureCode(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"processing", "delivered", "reply_pending"} {
 		t.Run(state, func(t *testing.T) {
 			a, msg := durableAdapter(t)

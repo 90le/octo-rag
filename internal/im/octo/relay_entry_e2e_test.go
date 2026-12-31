@@ -183,6 +183,7 @@ func (m *nativeLeadProbe) ChatStream(ctx context.Context, msgs []chat.Message, o
 }
 
 func TestRelayLeadRejectsInventedCompletion(t *testing.T) {
+	t.Parallel()
 	for _, receipt := range []string{"已受理", "等待本人确认", "状态未知", "已导出", "权限不足"} {
 		t.Run(receipt, func(t *testing.T) {
 			m := &nativeLeadProbe{teamModel: &teamModel{}, receipt: receipt}
@@ -208,6 +209,7 @@ func TestRelayLeadRejectsInventedCompletion(t *testing.T) {
 }
 
 func TestRelayLeadNativeAgentLoop(t *testing.T) {
+	t.Parallel()
 	t.Run("direct", func(t *testing.T) { checkNativeLead(t, false) })
 	t.Run("list_wrong_route_correct", func(t *testing.T) { checkNativeLead(t, true) })
 }
@@ -267,6 +269,7 @@ func (m *nativeLeadProbe) mixedTurn(msgs []chat.Message, opts *chat.ChatOptions,
 }
 
 func TestRelayLeadMixedAgentLoop(t *testing.T) {
+	t.Parallel()
 	m := &nativeLeadProbe{teamModel: &teamModel{}, mixed: true}
 	b := newTeamBot(t, teamScenario{mode: "auto", chatOverride: m, leadProbe: m, roster: &types.CollaborationConfig{Mode: "auto", Members: []types.CollaborationMember{{Name: "checker", Role: "校对计算"}}}})
 	b.input("102", "user", "维度有哪些？能举例吗，另请校对员核算乘积。", true)
@@ -285,6 +288,7 @@ func TestRelayLeadMixedAgentLoop(t *testing.T) {
 }
 
 func TestRelayLeadLongAnswerOriginal(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat("维度与口径。", 2600) + "\n|字段|单位|\n|---|---|\n|cost|元|\n" + strings.Repeat("请注意例外。", 2400) + "\n[链接](https://example.org/doc)"
 	m := &nativeLeadProbe{teamModel: &teamModel{}, original: body}
 	b := newTeamBot(t, teamScenario{mode: "auto", chatOverride: m, leadProbe: m})

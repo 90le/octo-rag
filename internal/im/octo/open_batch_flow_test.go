@@ -339,6 +339,7 @@ func batchReply(t *testing.T, b *teamBot, id string) {
 }
 
 func TestOpenBatchNativeQuestion(t *testing.T) {
+	t.Parallel()
 	root := os.Getenv("OCTO_TEST_BATCH_DIR")
 	if os.Getenv("OCTO_TEST_BATCH_EVIDENCE") != "" {
 		require.NotEmpty(t, root, "cannot produce release evidence without the frozen corpus")
@@ -349,9 +350,22 @@ func TestOpenBatchNativeQuestion(t *testing.T) {
 		Sent              int               `json:"sent"`
 		AfterInterruption int               `json:"after_interruption,omitempty"`
 	}
+	var reportMu sync.Mutex
 	report := map[string]evidence{}
+	t.Cleanup(func() {
+		if out := os.Getenv("OCTO_TEST_BATCH_EVIDENCE"); out != "" && !t.Failed() {
+			reportMu.Lock()
+			defer reportMu.Unlock()
+			require.Len(t, report, 5)
+			data, err := json.MarshalIndent(report, "", "  ")
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(out, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(out, "U10-batch.json"), data, 0o600))
+		}
+	})
 	for _, mode := range []string{"zip", "resume", "unknown", "revoke", "revoke-partial", "read-error", "list-only"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			model := &batchEntryModel{teamModel: &teamModel{}}
 			docs := &batchSource{openManualSource: &openManualSource{originalSourceFixture: &originalSourceFixture{}}, data: map[string][]byte{}}
 			files := filesvc.NewLocalFileService(t.TempDir(), "")
@@ -395,7 +409,9 @@ func TestOpenBatchNativeQuestion(t *testing.T) {
 			if mode == "list-only" {
 				require.Zero(t, attempts)
 				require.Empty(t, uploads)
+				reportMu.Lock()
 				report[mode] = evidence{}
+				reportMu.Unlock()
 				return
 			}
 			var snapshot struct {
@@ -412,7 +428,9 @@ func TestOpenBatchNativeQuestion(t *testing.T) {
 				require.Equal(t, 1, attempts)
 				require.Empty(t, uploads, "revoked before upload")
 				if mode == "revoke" {
+					reportMu.Lock()
 					report[mode] = ev
+					reportMu.Unlock()
 				}
 				return
 			}
@@ -484,21 +502,17 @@ func TestOpenBatchNativeQuestion(t *testing.T) {
 			require.Equal(t, len(uploads), sent)
 			ev.Sent = sent
 			if mode != "read-error" {
+				reportMu.Lock()
 				report[mode] = ev
+				reportMu.Unlock()
 			}
 			t.Logf("U10 mode=%s logical=20 distinct=19 uploads=%d sent=%d manifest=%s", mode, len(uploads), sent, snapshot.ManifestHash)
 		})
 	}
-	if out := os.Getenv("OCTO_TEST_BATCH_EVIDENCE"); out != "" && !t.Failed() {
-		require.Len(t, report, 5)
-		data, err := json.MarshalIndent(report, "", "  ")
-		require.NoError(t, err)
-		require.NoError(t, os.MkdirAll(out, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(out, "U10-batch.json"), data, 0o600))
-	}
 }
 
 func TestOpenBatchNativePrivacyAndNegation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, question string
 		private        bool
@@ -507,6 +521,7 @@ func TestOpenBatchNativePrivacyAndNegation(t *testing.T) {
 		{"negative", "请把 batch 目录的所有原件按类别打包，但别发到本群", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			model := &batchEntryModel{teamModel: &teamModel{}}
 			docs := &batchSource{openManualSource: &openManualSource{originalSourceFixture: &originalSourceFixture{}}, data: map[string][]byte{}}
 			files := filesvc.NewLocalFileService(t.TempDir(), "")

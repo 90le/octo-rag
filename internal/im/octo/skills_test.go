@@ -3,6 +3,7 @@ package octo
 import "testing"
 
 func TestChannelSkillsUseNativeParserAndRejectExecution(t *testing.T) {
+	t.Parallel()
 	s := &ChannelSkillSource{}
 	metadata, err := s.DiscoverSkills()
 	if err != nil || len(metadata) != 2 {

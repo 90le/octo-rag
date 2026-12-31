@@ -14,6 +14,7 @@ import (
 )
 
 func TestFraming(t *testing.T) {
+	t.Parallel()
 	packet := frame(0x50, bytes.Repeat([]byte{42}, 200))
 	for i := 0; i < len(packet); i++ {
 		_, _, n, err := Next(packet[:i])
@@ -36,6 +37,7 @@ func TestFraming(t *testing.T) {
 }
 
 func TestHandshakeEncryptedReceiveAndAck(t *testing.T) {
+	t.Parallel()
 	s, err := NewSession()
 	if err != nil {
 		t.Fatal(err)

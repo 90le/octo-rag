@@ -32,6 +32,7 @@ func registerTestProductExecutor(t *testing.T, f *relayFlow) *collaboration.Runt
 }
 
 func TestOctoProductBotExecutorChannelFlow(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	rt := registerTestProductExecutor(t, f)
 	f.activate(t, "Example", "expert_bot")
@@ -110,6 +111,7 @@ func (m *syntheticRelayReviewer) Chat(_ context.Context, msgs []chat.Message, op
 }
 
 func TestOctoProductBotExecutorEntryChecksEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, reply, want string }{
 		{"supported", "参考设置说明", "请查阅配置指南"},
 		{"unrelated", "另一项业务的年度总结", "暂时无法核实"},
@@ -146,6 +148,7 @@ func TestOctoProductBotExecutorEntryChecksEvidence(t *testing.T) {
 }
 
 func TestOctoProductBotExecutorLostReceiptNoReplay(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	rt := registerTestProductExecutor(t, f)
 	f.activate(t, "Example", "expert_bot")
@@ -178,6 +181,7 @@ func TestOctoProductBotExecutorLostReceiptNoReplay(t *testing.T) {
 // runtime must reconstruct authority from the original inbox, never resend
 // the question or reuse the first runtime's credentials.
 func TestOctoProductBotExecutorRestartsFromReceipt(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"legacy", "lead", "composed", "edited"} {
 		t.Run(mode, func(t *testing.T) {
 			lead := mode != "legacy"
@@ -394,6 +398,7 @@ func (h *durableSingleHarness) persistControl(t *testing.T, change func(*relayWi
 }
 
 func TestDurableSingleStopBeforeAskAndDelivery(t *testing.T) {
+	t.Parallel()
 	t.Run("before_ask", func(t *testing.T) {
 		h := newDurableSingleHarness(t)
 		h.persistControl(t, func(w *relayWindow) error {
@@ -443,6 +448,7 @@ func TestDurableSingleStopBeforeAskAndDelivery(t *testing.T) {
 }
 
 func TestRelaySinglePreSendControlCancelsAndDeliversAtMostOneGap(t *testing.T) {
+	t.Parallel()
 	for _, choice := range []string{"answer", "stop"} {
 		t.Run(choice, func(t *testing.T) {
 			h := newDurableSingleHarness(t)
@@ -477,6 +483,7 @@ func TestRelaySinglePreSendControlCancelsAndDeliversAtMostOneGap(t *testing.T) {
 }
 
 func TestDurableSinglePreSendControlReleasesTurnAndDeliversOneGap(t *testing.T) {
+	t.Parallel()
 	for _, choice := range []string{"answer", "stop"} {
 		t.Run(choice, func(t *testing.T) {
 			h := newDurableSingleHarness(t)
@@ -514,6 +521,7 @@ func TestDurableSinglePreSendControlReleasesTurnAndDeliversOneGap(t *testing.T) 
 }
 
 func TestDurableSingleExpiryPreservesCommittedResultOrDeliversOneGap(t *testing.T) {
+	t.Parallel()
 	t.Run("all_expired_owner_continues", func(t *testing.T) {
 		h := newDurableSingleHarness(t)
 		h.flow.wantReply = "无法确认本题结论"
@@ -560,6 +568,7 @@ func TestDurableSingleExpiryPreservesCommittedResultOrDeliversOneGap(t *testing.
 }
 
 func TestDurableSingleExpiredAnswerAndStopRecoverAfterRestart(t *testing.T) {
+	t.Parallel()
 	for _, choice := range []string{"answer", "stop"} {
 		t.Run(choice, func(t *testing.T) {
 			h := newDurableSingleHarness(t)
@@ -659,6 +668,7 @@ func waitForBarrier(t *testing.T, ch <-chan struct{}, description string) {
 }
 
 func TestRelayPreSendContextCancellationCancelsTurnInsteadOfUnknown(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		deadline bool
@@ -724,6 +734,7 @@ func TestRelayPreSendContextCancellationCancelsTurnInsteadOfUnknown(t *testing.T
 }
 
 func TestDurableSinglePreflightControlBarrierCancelsWithoutNativeSend(t *testing.T) {
+	t.Parallel()
 	for _, choice := range []string{"answer", "stop"} {
 		t.Run(choice, func(t *testing.T) {
 			h := newDurableSingleHarness(t)
@@ -783,6 +794,7 @@ func TestDurableSinglePreflightControlBarrierCancelsWithoutNativeSend(t *testing
 }
 
 func TestRelayMemberExecutorPreservesReadyTurnOnSynthesisFailure(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		state      string
@@ -805,6 +817,7 @@ func TestRelayMemberExecutorPreservesReadyTurnOnSynthesisFailure(t *testing.T) {
 }
 
 func TestProductBotExecutorSharesAuthCacheWithLiveGuard(t *testing.T) {
+	t.Parallel()
 	flow := newRelayFlow(t)
 	path := flow.activate(t, "Example", "expert_bot")
 	in := flow.question(t, "42", "alice", "Example 如何配置")

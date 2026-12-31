@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,8 +11,6 @@ import (
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 // Synthetic grants and a simulated terminal event deliberately live only in
@@ -104,6 +101,7 @@ func (f *relayLoopback) ReplayReplies(ctx context.Context, t oi.RelayTarget, chi
 }
 
 func TestRelayConfiguredLoopback(t *testing.T) {
+	t.Parallel()
 	var creates, sends atomic.Int32
 	const groupPath = "/v1/bot/groups/" + testRelayGroup
 	a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
@@ -128,11 +126,7 @@ func TestRelayConfiguredLoopback(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	})
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "relay.db")), &gorm.Config{})
-	require.NoError(t, err)
-	raw, err := db.DB()
-	require.NoError(t, err)
-	defer func() { require.NoError(t, raw.Close()) }()
+	db := openFastMemorySQLite(t, false)
 	require.NoError(t, db.AutoMigrate(&oi.Connection{}, &oi.Scope{}, &types.AuditLog{}))
 	for _, name := range []string{"000084_octo_relay", "000085_octo_relay_rule"} {
 		sql, err := os.ReadFile("../../../migrations/sqlite/" + name + ".up.sql")
@@ -152,6 +146,7 @@ func TestRelayConfiguredLoopback(t *testing.T) {
 	o := oi.RelayOrigin{ChannelID: "channel", ScopeID: "scope", SessionID: "session", UserID: "user", Generation: 1}
 	grant := &relayLoopback{native: a, source: o, finalID: "84"}
 	s := oi.NewStore(db).Relay(grant)
+	var err error
 	grant.target, err = s.RegisterTarget(ctx, 1, "test", testRelayGroup, "other_bot")
 	require.NoError(t, err)
 	require.NoError(t, db.Model(&oi.RelayTarget{}).Where("id = ?", grant.target.ID).UpdateColumn("rule_json", `{"name":"Example","responsibility":"配置","scope_ids":["scope"],"roles":["member"],"strategy":"auto"}`).Error)

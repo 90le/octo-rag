@@ -14,6 +14,7 @@ import (
 )
 
 func TestRelayHealthCrossInstance(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	file := filepath.Join(t.TempDir(), "claims.db")
 	a := relayHealth{claims: openNativeClaims(t, file), target: oi.RelayTarget{TenantID: 1, ID: "one", AccountID: "conn", ConnectionRevision: "v1", Enabled: true, Revision: 2}, owner: "a"}
@@ -83,6 +84,7 @@ func TestRelayHealthCrossInstance(t *testing.T) {
 }
 
 func TestRelayHealthChannelCooldown(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	var target oi.RelayTarget
@@ -111,6 +113,7 @@ func TestRelayHealthChannelCooldown(t *testing.T) {
 }
 
 func TestRelayHealthPausedBeforeTrial(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	path := f.activate(t, "Example", "expert_bot")
 	var target oi.RelayTarget
@@ -130,6 +133,7 @@ func TestRelayHealthPausedBeforeTrial(t *testing.T) {
 }
 
 func TestRelayHealthDedupAndHalfOpenRelease(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	file := filepath.Join(t.TempDir(), "claims.db")
 	claims := openNativeClaims(t, file)
@@ -176,6 +180,7 @@ func TestRelayHealthDedupAndHalfOpenRelease(t *testing.T) {
 }
 
 func TestRelayHealthSteppedBackoffAndRemainingCooldown(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	file := filepath.Join(t.TempDir(), "claims.db")
 	claims := openNativeClaims(t, file)

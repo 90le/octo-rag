@@ -22,6 +22,7 @@ import (
 )
 
 func TestTurnAuthCacheCrossAccountIsolation(t *testing.T) {
+	t.Parallel()
 	const group = "1234567890abcdef1234567890abcdef"
 	const path = "/v1/bot/groups/" + group + "/members"
 	const tokAlpha = "bf_synthetic_alpha_token"
@@ -76,6 +77,7 @@ func TestTurnAuthCacheCrossAccountIsolation(t *testing.T) {
 }
 
 func TestTurnAuthCacheReplaysPaginationHeaders(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		headers map[string]string
@@ -128,6 +130,7 @@ func TestTurnAuthCacheReplaysPaginationHeaders(t *testing.T) {
 }
 
 func TestTurnAuthCacheTTLExpiryAndForceFreshEviction(t *testing.T) {
+	t.Parallel()
 	const group = "1234567890abcdef1234567890abcdef"
 	const path = "/v1/bot/groups/" + group + "/members"
 
@@ -202,9 +205,7 @@ func TestTurnAuthCacheTTLExpiryAndForceFreshEviction(t *testing.T) {
 	require.NoError(t, client.request(readCtx, http.MethodGet, path, nil, &out))
 	require.EqualValues(t, 5, calls.Load())
 	mode.Store(2)
-	prevBackoffs := pureReadBackoffs
-	pureReadBackoffs = []time.Duration{time.Millisecond}
-	defer func() { pureReadBackoffs = prevBackoffs }()
+	client.readBackoffs = []time.Duration{time.Millisecond}
 	err = client.request(freshCtx, http.MethodGet, path, nil, &out)
 	require.Error(t, err)
 	mode.Store(0)
@@ -215,6 +216,7 @@ func TestTurnAuthCacheTTLExpiryAndForceFreshEviction(t *testing.T) {
 }
 
 func TestRelayReconcileCreatedThreadPaginated(t *testing.T) {
+	t.Parallel()
 	const group = "1234567890abcdef1234567890abcdef"
 	const key = "paginated-create-key"
 	const child = "1234567890123499"
@@ -309,10 +311,7 @@ func TestRelayReconcileCreatedThreadPaginated(t *testing.T) {
 }
 
 func TestReadRelayPageGapRetryAndFailClosed(t *testing.T) {
-	prev := relayGapRetryBackoffs
-	relayGapRetryBackoffs = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
-	defer func() { relayGapRetryBackoffs = prev }()
-
+	t.Parallel()
 	msgJSON := func(seq int, id, text string) string {
 		return fmt.Sprintf(`{"channel_id":"%s","channel_type":5,"message_id":"%s","message_seq":%d,"from_uid":"beta_bot","payload":{"type":1,"content":"%s"}}`, testRelayChannel, id, seq, text)
 	}
@@ -326,6 +325,7 @@ func TestReadRelayPageGapRetryAndFailClosed(t *testing.T) {
 			}
 			writeRelayFixture(t, w, `{"messages":[%s,%s,%s]}`, msgJSON(1, "101", "one"), msgJSON(2, "102", "two"), msgJSON(3, "103", "three"))
 		})
+		a.setRelayGapBackoffsForTest([]time.Duration{5 * time.Millisecond, 10 * time.Millisecond})
 		page, err := a.ReadRelayPage(t.Context(), testRelayGroup, testRelayChild, 0)
 		require.NoError(t, err)
 		require.Len(t, page, 3)
@@ -339,6 +339,7 @@ func TestReadRelayPageGapRetryAndFailClosed(t *testing.T) {
 			syncs.Add(1)
 			writeRelayFixture(t, w, `{"messages":[%s,%s]}`, msgJSON(1, "101", "one"), msgJSON(3, "103", "three"))
 		})
+		a.setRelayGapBackoffsForTest([]time.Duration{5 * time.Millisecond, 10 * time.Millisecond})
 		_, err := a.ReadRelayPage(t.Context(), testRelayGroup, testRelayChild, 0)
 		require.ErrorIs(t, err, errRelaySequenceGap)
 		require.EqualValues(t, 3, syncs.Load())
@@ -352,6 +353,7 @@ func TestReadRelayPageGapRetryAndFailClosed(t *testing.T) {
 }
 
 func TestRelayNativeNonDoneReplySkipsThirdSync(t *testing.T) {
+	t.Parallel()
 	var syncs atomic.Int32
 	n, target, _ := nativeFixture(t)
 	n.dedicated = true
@@ -373,6 +375,7 @@ func TestRelayNativeNonDoneReplySkipsThirdSync(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
+	n.Adapter.setRelaySettleWaitForTest(time.Millisecond)
 
 	page, err := n.SyncReplies(t.Context(), target, testRelayChild, id, 0)
 	require.NoError(t, err)
@@ -525,6 +528,7 @@ func subareaQuestion(t *testing.T, f *relayFlow, id, user, question string, suba
 }
 
 func TestRelayHTTPRatchetDiscovery(t *testing.T) {
+	t.Parallel()
 	for _, subarea := range []bool{false, true} {
 		mode := "group"
 		limit := 8
@@ -556,6 +560,7 @@ func TestRelayHTTPRatchetDiscovery(t *testing.T) {
 }
 
 func TestRelayHTTPRatchetSingleAndThreeWayBatch(t *testing.T) {
+	t.Parallel()
 	t.Run("single_group", func(t *testing.T) {
 		f, counter := newRatchetSubareaFlow(t, false)
 		f.activate(t, "Example", "expert_bot")
@@ -647,6 +652,7 @@ func TestRelayHTTPRatchetSingleAndThreeWayBatch(t *testing.T) {
 }
 
 func TestRelaySourceFreshInspectReusesAuthorizeMembers(t *testing.T) {
+	t.Parallel()
 	var memberCalls atomic.Int32
 	s, _ := newRelaySourceFixture(t, 0)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

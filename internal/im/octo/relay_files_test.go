@@ -9,6 +9,7 @@ import (
 )
 
 func TestNativeRelayAttachmentIdentity(t *testing.T) {
+	t.Parallel()
 	target := oi.RelayTarget{GroupID: "group", BotUID: "expert_bot"}
 	var entry syncedGroupMessage
 	require.NoError(t, json.Unmarshal([]byte(`{"message_id":501,"message_seq":2,"from_uid":"expert_bot","channel_type":5,"payload":{"type":8,"name":"report.pdf","url":"/test/private.pdf","size":19,"reply":{"message_id":500}}}`), &entry))

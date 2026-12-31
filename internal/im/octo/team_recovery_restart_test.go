@@ -18,6 +18,7 @@ import (
 // own safe wait. A separate SQLite snapshot at that instant models an abrupt
 // process exit without running the first process's shutdown hooks against it.
 func TestOctoTeamRecoveryRestart(t *testing.T) {
+	t.Parallel()
 	tc := teamScenario{mode: "required", members: []string{"analyst_1", "analyst_2"}, deferScheduling: true}
 	source := newTeamBot(t, tc)
 	source.input("101", "user", "请介绍这份材料。", true)
