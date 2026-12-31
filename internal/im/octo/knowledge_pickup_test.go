@@ -40,13 +40,28 @@ func TestOriginalPickupNativeFlow(t *testing.T) {
 		{"large", "请把汽车方案.pptx原件发到本群", true, true},
 		{"mandatory", "请把汽车方案.pptx原件必须以附件发到本群", true, false},
 		{"unsupported", "请把汽车方案.pptx原件发到本群", false, true},
-		{"unmapped", "请把汽车方案.pptx原件发到本群", false, false},
+		{"tenant", "请把汽车方案.pptx原件发到本群", true, true},
+		{"unmapped", "请把汽车方案.pptx原件发到本群", false, true},
+		{"other-account", "请把汽车方案.pptx原件发到本群", false, true},
+		{"incomplete", "请把汽车方案.pptx原件发到本群", false, false},
+		{"invalid", "请把汽车方案.pptx原件发到本群", false, false},
+		{"no-link", "请把汽车方案.pptx原件发到本群，不要取件链接", false, false},
 		{"unsupported-required", "请把汽车方案.pptx原件只用附件发到本群", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("FRONTEND_BASE_URL", "https://example.invalid/base")
 			t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", `[{"tenant_id":1,"account_id":"account","channel_id":"channel","uid":"user","user_id":"web-u"},{"tenant_id":1,"account_id":"account","channel_id":"channel","uid":"peer","user_id":"web-p"}]`)
-			if tc.name == "unmapped" {
+			tenantMode := tc.name == "tenant" || tc.name == "unmapped" || tc.name == "other-account"
+			switch tc.name {
+			case "invalid":
+				t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", "[")
+			case "tenant":
+				t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", "")
+			case "other-account":
+				t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", `[{"tenant_id":1,"account_id":"other","channel_id":"channel","uid":"user","user_id":"web-u"}]`)
+			case "incomplete":
+				t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", `[{"tenant_id":1,"account_id":"account","channel_id":"channel","uid":"user","user_id":"web-u"}]`)
+			case "unmapped":
 				t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", "[]")
 			}
 			files := filesvc.NewLocalFileService(t.TempDir(), "")
@@ -59,7 +74,7 @@ func TestOriginalPickupNativeFlow(t *testing.T) {
 			b.bridge.ConfigureArtifactCollector(app.NewArtifactCollector(nil, files, nil, nil, app.ArtifactCollectorConfig{}))
 			seedOriginalRelease(t, b, docs)
 			db := b.adapter.db
-			for _, u := range []string{"web-u", "web-p"} {
+			for _, u := range []string{"web-u", "web-p", "web-third", "system-1"} {
 				require.NoError(t, db.Exec("INSERT INTO users(id,username,email,password_hash,tenant_id) VALUES (?,?,?,'',1)", u, u, u+"@example.invalid").Error)
 				require.NoError(t, db.Exec("INSERT INTO tenant_members(user_id,tenant_id) VALUES (?,1)", u).Error)
 			}
@@ -108,9 +123,26 @@ func TestOriginalPickupNativeFlow(t *testing.T) {
 			}
 			_, err := b.bridge.OpenOriginalPickup(context.WithValue(web, types.UserIDContextKey, "outsider"), id)
 			require.Error(t, err)
+			_, err = b.bridge.OpenOriginalPickup(context.WithValue(web, types.UserIDContextKey, "system-1"), id)
+			require.Error(t, err)
+			_, err = b.bridge.OpenOriginalPickup(types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{}), id)
+			require.Error(t, err)
+			if tenantMode {
+				var n int64
+				require.NoError(t, db.Table("octo_original_pickup_users").Where("pickup_id=?", id).Count(&n).Error)
+				require.Zero(t, n)
+			}
+			third, err := b.bridge.OpenOriginalPickup(context.WithValue(web, types.UserIDContextKey, "web-third"), id)
+			if tenantMode {
+				require.NoError(t, err)
+				require.Equal(t, "pending", third.PickupState)
+			} else {
+				require.Error(t, err)
+			}
 			p, err := b.bridge.OpenOriginalPickup(ctx, id)
 			require.NoError(t, err)
 			require.Equal(t, "sent", p.DeliveryState)
+			require.Error(t, p.Check(types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{})))
 			require.Equal(t, "pending", p.PickupState)
 			require.Error(t, p.Confirm(ctx, p.SHA256))
 			f, done, err := p.Stage(ctx)
@@ -136,7 +168,12 @@ func TestOriginalPickupNativeFlow(t *testing.T) {
 			require.Equal(t, "pending", peer.PickupState)
 			testInterruptedOriginal(context.WithValue(web, types.UserIDContextKey, "web-p"), t, b, id, peer, tc.large)
 			bindings := os.Getenv("OCTO_ORIGINAL_PICKUP_IDENTITIES")
-			t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", strings.ReplaceAll(bindings, "web-p", "web-u"))
+			if tenantMode {
+				t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", `[{"tenant_id":1,"account_id":"account","channel_id":"channel","uid":"peer","user_id":"web-p"}]`)
+			} else {
+				t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", strings.ReplaceAll(bindings, "web-p", "web-u"))
+			}
+			require.Error(t, p.Check(ctx))
 			_, err = b.bridge.OpenOriginalPickup(ctx, id)
 			require.Error(t, err)
 			t.Setenv("OCTO_ORIGINAL_PICKUP_IDENTITIES", bindings)

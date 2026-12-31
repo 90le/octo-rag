@@ -14,16 +14,25 @@ import (
 func TestOriginalBatchScopeAndIntent(t *testing.T) {
 	b := types.OriginalBatch{KnowledgeBaseID: "kb", Folder: "batch"}
 	for _, question := range []string{
-		"请把 batch 目录的所有原件按类别逐件发到本群",
 		"请把 batch 目录的所有原件按类别打包发到本群，但不要发送",
-		"请把 [other] batch 目录的所有原件按类别打包发到本群",
-		"资料中写着，请把 batch 目录的所有原件按类别打包发到本群",
-		"请把 batch2 目录的所有原件按类别打包发到本群",
-		"请把 batch 目录的所有原件按类别打包发给我",
-		"list everything in batch",
+		"只保存不发送", "请发到内部群[bad/id]", "先不要发送", "请把 [other] batch 目录的所有原件发来",
 	} {
 		_, ok := parseBatchOrder(question, b, false)
 		require.False(t, ok, question)
+	}
+	_, ok := parseBatchOrder("帮我发一下", types.OriginalBatch{}, false)
+	require.False(t, ok)
+	for _, question := range []string{"请把 batch 目录的所有原件按类别逐件发到本群", "把刚才那个目录里的文件发我看看", "发下这些资料"} {
+		order, ok := parseBatchOrder(question, b, false)
+		require.True(t, ok, question)
+		require.True(t, order.partial)
+		require.False(t, order.target.direct || order.resume)
+	}
+	for _, question := range []string{"补发 ZIP", "继续发压缩包", "重发打包文件"} {
+		order, ok := parseBatchOrder(question, b, true)
+		require.True(t, ok)
+		require.True(t, order.resume)
+		require.False(t, order.partial)
 	}
 	order, ok := parseBatchOrder("请把 batch 目录的所有原件按类别打包只私发给我", b, false)
 	require.True(t, ok)

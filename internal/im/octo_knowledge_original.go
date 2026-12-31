@@ -40,7 +40,7 @@ func (m *IncomingMessage) privateOriginal(scope *ExecutionScope) bool {
 	if strings.HasPrefix(text, "/") {
 		return false
 	}
-	for _, s := range []string{"仅私聊", "只私聊", "只在私聊", "仅在私聊", "僅私聊", "只发给我", "私发给我", "私信给我", "只发我", "单独发给我", "私發給我", "tomeprivately", "sendprivately", "仅发给我", "不要发到群", "不要在群里发", "发给@", "發給@"} {
+	for _, s := range []string{"仅私聊", "只私聊", "只在私聊", "仅在私聊", "僅私聊", "只发给我", "私发给我", "私信给我", "只发我", "单独发给我", "私發給我", "tomeprivately", "sendprivately", "仅发给我", "不要发到群", "不要在群里发", "发给@", "发送给@", "發給@"} {
 		if strings.Contains(text, s) {
 			return true
 		}

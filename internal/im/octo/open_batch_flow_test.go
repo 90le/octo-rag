@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ import (
 )
 
 const (
-	batchSend     = "请把 batch 目录的所有原件按类别逐件发到本群，允许部分交付"
+	batchSend     = "把 batch 里的资料都发我看看"
 	batchContinue = "请继续把 batch 目录的所有原件按类别逐件发到本群，允许部分交付"
 	batchArchive  = "请把 batch 目录的所有原件按类别打包发到本群"
 )
@@ -91,10 +92,14 @@ func (m *batchEntryModel) ChatStream(_ context.Context, msgs []chat.Message, opt
 
 type batchSource struct {
 	*openManualSource
-	data map[string][]byte
+	data     map[string][]byte
+	failRead atomic.Bool
 }
 
 func (f *batchSource) GetKnowledgeFile(_ context.Context, id string) (io.ReadCloser, string, error) {
+	if id == "source-07" && f.failRead.Swap(false) {
+		return nil, "", io.ErrUnexpectedEOF
+	}
 	data, ok := f.data[id]
 	if !ok {
 		return nil, "", fmt.Errorf("unknown source %s", id)
@@ -170,13 +175,14 @@ type (
 		data []byte
 	}
 	batchTransport struct {
-		bot     *teamBot
-		mu      sync.Mutex
-		mode    string
-		presign int
-		last    string
-		receipt string
-		uploads []batchUpload
+		bot      *teamBot
+		mu       sync.Mutex
+		mode     string
+		presign  int
+		failRead *atomic.Bool
+		last     string
+		receipt  string
+		uploads  []batchUpload
 	}
 )
 
@@ -186,6 +192,9 @@ func (p *batchTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch {
 	case req.URL.Path == "/v1/bot/upload/presigned":
 		p.presign++
+		if p.presign == 1 && p.failRead != nil {
+			p.failRead.Store(true)
+		}
 		p.last = req.URL.Query().Get("filename")
 		size, err := strconv.Atoi(req.URL.Query().Get("fileSize"))
 		if err != nil {
@@ -194,7 +203,7 @@ func (p *batchTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if p.mode == "resume" && p.presign == 8 {
 			return fileResponse(403, nil), nil
 		}
-		if p.mode == "revoke" {
+		if p.mode == "revoke" || p.mode == "revoke-partial" {
 			if err := p.bot.adapter.db.Exec("UPDATE knowledges SET enable_status='disabled' WHERE id='source-19'").Error; err != nil {
 				return nil, err
 			}
@@ -341,7 +350,7 @@ func TestOpenBatchNativeQuestion(t *testing.T) {
 		AfterInterruption int               `json:"after_interruption,omitempty"`
 	}
 	report := map[string]evidence{}
-	for _, mode := range []string{"zip", "resume", "unknown", "revoke", "list-only"} {
+	for _, mode := range []string{"zip", "resume", "unknown", "revoke", "revoke-partial", "read-error", "list-only"} {
 		t.Run(mode, func(t *testing.T) {
 			model := &batchEntryModel{teamModel: &teamModel{}}
 			docs := &batchSource{openManualSource: &openManualSource{originalSourceFixture: &originalSourceFixture{}}, data: map[string][]byte{}}
@@ -350,6 +359,9 @@ func TestOpenBatchNativeQuestion(t *testing.T) {
 			b.bridge.ConfigureArtifactCollector(app.NewArtifactCollector(nil, files, nil, nil, app.ArtifactCollectorConfig{}))
 			seedBatchRelease(t, b, docs, root)
 			transport := &batchTransport{bot: b, mode: mode}
+			if mode == "read-error" {
+				transport.failRead = &docs.failRead
+			}
 			b.adapter.api.http.Transport = transport
 			db := b.adapter.db
 			ask := func(id, question string) {
@@ -396,21 +408,41 @@ func TestOpenBatchNativeQuestion(t *testing.T) {
 			require.Equal(t, snapshot.ManifestHash, fmt.Sprintf("%x", sha256.Sum256([]byte(snapshot.Manifest))))
 			paths := checkBatchItems(t, []byte(snapshot.Manifest), docs)
 			ev := evidence{Paths: paths, Manifest: snapshot.ManifestHash}
-			if mode == "revoke" {
+			if mode == "revoke" || mode == "revoke-partial" {
 				require.Equal(t, 1, attempts)
-				require.Empty(t, uploads, "revoked after archive preparation but before upload")
-				report[mode] = ev
+				require.Empty(t, uploads, "revoked before upload")
+				if mode == "revoke" {
+					report[mode] = ev
+				}
 				return
 			}
 			if mode == "zip" {
 				require.Len(t, uploads, 1)
 				checkBatchZip(t, uploads[0], docs, snapshot.ManifestHash)
 			} else {
-				require.Len(t, uploads, 7)
+				expected := 7
+				if mode == "resume" || mode == "read-error" {
+					expected = 18
+					if mode == "resume" {
+						require.Equal(t, 19, attempts)
+					} else {
+						require.Equal(t, 18, attempts)
+					}
+					var reply string
+					for _, frame := range b.platform.snapshot() {
+						reply += frame.Payload.Content
+					}
+					require.Contains(t, reply, "平台已接受 18 个文件")
+					require.Contains(t, reply, "1 个文件发送失败（case.md）")
+					require.Len(t, uploads, expected)
+					require.Equal(t, docs.data["source-08"], uploads[7].data)
+					require.Equal(t, docs.data["source-18"], uploads[17].data)
+				}
+				require.Len(t, uploads, expected)
 				ev.AfterInterruption = len(uploads)
 				b.input("501", "user", question, true)
 				duplicate, _, _ := transport.snapshot()
-				require.Len(t, duplicate, 7, "repeated incoming message must be idempotent")
+				require.Len(t, duplicate, expected, "repeated incoming message must be idempotent")
 				if mode == "unknown" {
 					require.NotEmpty(t, receipt)
 					ask("502", batchContinue)
@@ -451,7 +483,9 @@ func TestOpenBatchNativeQuestion(t *testing.T) {
 			}
 			require.Equal(t, len(uploads), sent)
 			ev.Sent = sent
-			report[mode] = ev
+			if mode != "read-error" {
+				report[mode] = ev
+			}
 			t.Logf("U10 mode=%s logical=20 distinct=19 uploads=%d sent=%d manifest=%s", mode, len(uploads), sent, snapshot.ManifestHash)
 		})
 	}

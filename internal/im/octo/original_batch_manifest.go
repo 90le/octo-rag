@@ -32,41 +32,25 @@ type batchOrder struct {
 // This only validates the native instruction after the entry model chose
 // deliver_artifact. A model-supplied mode, subset or address cannot grant it.
 func parseBatchOrder(text string, b types.OriginalBatch, dm bool) (batchOrder, bool) {
-	var order batchOrder
-	text = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(text), "。！!"))
-	if strings.ContainsAny(text, "\r\n") {
-		return order, false
+	target, ok := resolveOriginalOrder(text, dm)
+	if !ok || strings.TrimSpace(b.Folder) == "" {
+		return batchOrder{}, false
 	}
-	text = strings.TrimPrefix(text, "请")
-	text = strings.TrimPrefix(text, "帮我")
-	if strings.HasPrefix(text, "继续") {
-		order.resume = true
-		text = strings.TrimPrefix(text, "继续")
+	order := batchOrder{
+		target:  target,
+		partial: !hasOrderMarker(strings.ToLower(text), "打包", "压缩包", "zip"),
+		resume:  hasOrderMarker(text, "继续", "补发", "重发"),
 	}
-	text, ok := strings.CutPrefix(text, "把")
-	if !ok {
-		return order, false
+	// Only an explicit KB qualifier on this folder can disambiguate duplicate folders.
+	if prefix, _, found := strings.Cut(text, "] "+b.Folder); found {
+		if i := strings.LastIndex(prefix, "["); i >= 0 && !strings.HasSuffix(prefix[:i], "内部群") {
+			if prefix[i+1:] != b.KnowledgeBaseID {
+				return batchOrder{}, false
+			}
+			order.kb = b.KnowledgeBaseID
+		}
 	}
-	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "["+b.KnowledgeBaseID+"] ") {
-		order.kb = b.KnowledgeBaseID
-		text = strings.TrimPrefix(text, "["+b.KnowledgeBaseID+"] ")
-	}
-	folder, tail, ok := strings.Cut(text, "目录的所有原件按类别")
-	if !ok || strings.TrimSpace(folder) != b.Folder || b.Folder == "" || strings.ContainsAny(folder, "，。；!?！？,;@[]") {
-		return order, false
-	}
-	switch {
-	case strings.HasPrefix(tail, "逐件") && strings.HasSuffix(tail, "，允许部分交付"):
-		order.partial = true
-		tail = strings.TrimSuffix(strings.TrimPrefix(tail, "逐件"), "，允许部分交付")
-	case strings.HasPrefix(tail, "打包"):
-		tail = strings.TrimPrefix(tail, "打包")
-	default:
-		return order, false
-	}
-	order.target, ok = parseOriginalOrder("batch "+tail, "batch", dm)
-	return order, ok
+	return order, true
 }
 
 type batchEntry struct {

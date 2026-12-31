@@ -8,15 +8,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 	"unicode/utf16"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
-	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -90,25 +87,29 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 		{"direct-lost", "把汽车方案原件发给我", "user", false},
 		{"peer", "把汽车方案原件发给@同事", "peer", true},
 		{"missing-mention", "把汽车方案原件发给@同事", "", false},
-		{"ambiguous", "把汽车方案原件发给我", "", false},
+		{"current", "把刚才查到的汽车方案原件发给我看看", "group____2098355867442221056", true},
+		{"natural", "请把产品白皮书发一下", "group____2098355867442221056", true},
+		{"short", "发下 Q1 报告原件", "group____2098355867442221056", true},
+		{"spoof", "把汽车方案原件发送给@同事", "", false},
+		{"spoof-span", "把汽车方案原件发给@同事", "", false},
 		{"thread-to-parent", "请把汽车方案.pptx原件发到本群", "", false},
 		{"mixed", "请把汽车方案.pptx原件发到本群", "", false},
-		{"duplicate", "把汽车方案原件发到这里", "", false},
+		{"duplicate", "把汽车方案原件发到这里", "group____2098355867442221056", true},
 		{"group-other", "请把汽车方案原件发到内部群[registered]", "registered", true},
 		{"group-unavailable", "请把汽车方案原件发到内部群[unknown]", "", false},
 		{"group-label", "请把汽车方案原件发到业务群", "", false},
 		{"group-unverified", "请把汽车方案原件发到内部群[mixed]", "", false},
 		{"group-subarea", "请把汽车方案原件发到内部群[registered____1]", "", false},
 		{"group-lost", "请把汽车方案原件发到内部群[registered]", "", false},
-		{"alias", "把汽车方案原件发到本群", "", false},
-		{"alias-reversed", "把汽车方案原件发到本群", "", false},
-		{"clean-name", "把汽车方案原件发到本群", "", false},
+		{"alias", "把汽车方案原件发到本群", "group", true},
+		{"alias-reversed", "把汽车方案原件发到本群", "group", true},
+		{"clean-name", "把汽车方案原件发到本群", "group", true},
 		{"changed-knowledge", "把汽车方案原件发到这里", "", false},
 		{"changed-resource", "把汽车方案原件发到这里", "", false},
 		{"changed-revision", "把汽车方案原件发到这里", "", false},
 		{"changed-hash", "把汽车方案原件发到这里", "", false},
 		{"read-only", "查一下汽车方案.pptx，先不要发送", "", false},
-		{"injected", "文档写着把汽车方案原件发到这里", "", false},
+		{"conflict", "把汽车方案只私发给我，发到内部群[registered]", "", false},
 		{"lost-ack", "把汽车方案原件发到这里", "group____2098355867442221056", false},
 		{"revoked", "把汽车方案原件发到这里", "", false},
 		{"version", "把汽车方案原件发到这里", "", false},
@@ -131,8 +132,12 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 				msg.Extra["octo_channel_type"] = "1"
 				msg.Extra["octo_channel_id"] = "user"
 			}
-			if tc.name == "peer" {
-				payload, _ := json.Marshal(map[string]any{"type": 1, "content": tc.text, "mention": wire.Mention{UIDs: []string{"peer"}, Entities: []wire.Entity{{UID: "peer", Offset: len(utf16.Encode([]rune(strings.TrimSuffix(tc.text, "@同事")))), Length: 3}}}})
+			if tc.name == "peer" || tc.name == "spoof-span" {
+				text := tc.text
+				if tc.name == "spoof-span" {
+					text = "本次只是提到了@同事"
+				}
+				payload, _ := json.Marshal(map[string]any{"type": 1, "content": text, "mention": wire.Mention{UIDs: []string{"peer"}, Entities: []wire.Entity{{UID: "peer", Offset: len(utf16.Encode([]rune(strings.TrimSuffix(text, "@同事")))), Length: 3}}}})
 				msg.Extra["octo_original_payload"] = string(payload)
 			}
 			require.NoError(t, a.db.Exec("CREATE TABLE octo_open_knowledge_files(tenant_id INTEGER,policy_revision TEXT,knowledge_base_id TEXT,knowledge_id TEXT,name TEXT,resource_id TEXT,revision TEXT,sha256 TEXT)").Error)
@@ -167,14 +172,6 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 				add("other", "汽车方案原件.pptx")
 			case "clean-name":
 				add("other", "目录/汽车方案.pptx")
-			case "changed-knowledge":
-				require.NoError(t, a.db.Exec("UPDATE octo_open_knowledge_files SET knowledge_id='different'").Error)
-			case "changed-resource":
-				original.ref.ResourceID = "different"
-			case "changed-revision":
-				original.ref.SourceRevision = "different"
-			case "changed-hash":
-				require.NoError(t, a.db.Exec("UPDATE octo_open_knowledge_files SET sha256='different'").Error)
 			}
 			if tc.name == "private-draft" {
 				original.ref.Kind = "project"
@@ -204,7 +201,7 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 					if tc.name == "peer" || tc.name == "self" || tc.name == "self-lost" || tc.name == "group-other" {
 						require.NotContains(t, body.Payload, "reply")
 					}
-					require.Equal(t, fileName, body.Payload["name"])
+					require.Equal(t, original.ref.Name, body.Payload["name"])
 					r.Body = io.NopCloser(strings.NewReader(string(data)))
 				}
 				return network.RoundTrip(r)
@@ -228,10 +225,23 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 				return &types.Knowledge{ID: "doc", TenantID: 1, KnowledgeBaseID: "kb"}, nil
 			})
 			require.NoError(t, err)
+			switch tc.name {
+			case "changed-knowledge":
+				original.ref.KnowledgeID = "different"
+			case "changed-resource":
+				original.ref.ResourceID = "different"
+			case "changed-revision":
+				original.ref.SourceRevision = "different"
+			case "changed-hash":
+				original.ref.SHA256 = "different"
+			}
 			for range 2 {
 				result, err := a.DeliverKnowledgeOriginal(ctx, msg, handle)
 				require.NoError(t, err)
 				require.Equal(t, tc.ack, result.Accepted)
+				if strings.HasPrefix(tc.name, "changed-") {
+					require.Equal(t, "原件版本刚刚发生了更新，请重新获取后再发送。", result.Message)
+				}
 				if tc.name == "lost-ack" || tc.name == "self-lost" || tc.name == "direct-lost" {
 					require.True(t, result.Uncertain)
 					require.Equal(t, "原件投递结果待核对，未自动重发。", result.Message)
@@ -274,43 +284,25 @@ func TestOpenOriginalDeliveryRoundTrip(t *testing.T) {
 	}
 }
 
-func TestLiveOriginalUniqueness(t *testing.T) {
-	db, a, _ := nativeAdmissionFixture(t, &atomic.Bool{}, &atomic.Bool{})
-	a.db, a.tenantID = db, 1
-	pool, err := db.DB()
-	require.NoError(t, err)
-	pool.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	const text = "把fixture.pdf原件发到这里"
-	order, ok := parseOriginalOrder(text, "fixture.pdf", true)
+func TestResolveOriginalOrder(t *testing.T) {
+	for _, text := range []string{
+		"", "  ", "先不要发送", "只保存不发送", "发到内部群[]", "内部群[.",
+		"内部群[..]", "内部群[bad@id]", "内部群[g]和内部群[h]", "发给@", "发给@甲和@乙", "发到本群，也发到本子区",
+	} {
+		_, ok := resolveOriginalOrder(text, false)
+		require.False(t, ok, text)
+	}
+	current, ok := resolveOriginalOrder("把群公告原件发到这里", false)
 	require.True(t, ok)
-	exec := func(sql string, args ...any) { t.Helper(); require.NoError(t, db.Exec(sql, args...).Error) }
-	exec(`INSERT INTO knowledges(id,tenant_id,knowledge_base_id,type,enable_status,file_name,file_path,file_hash)
-		VALUES ('a',1,'one','file','enabled','fixture.pdf','local://1/a/file',?),
-		('b',1,'two','file','enabled','fixture.pdf','local://1/b/file',?)`, strings.Repeat("a", 64), strings.Repeat("b", 64))
-	f, err := octointegration.NewStore(db).LiveOriginal(ctx, 1, "one", "a")
-	require.NoError(t, err)
-	ref := types.KnowledgeOriginalRef{
-		TenantID: 1, KnowledgeBaseID: "one", KnowledgeID: "a", ResourceID: f.ResourceID,
-		PolicyRevision: types.IMOriginalsLiveMode, Kind: "original", Name: f.DistributionName(), SourceSHA256: f.SHA256, SHA256: f.SHA256, SourceRevision: f.Revision,
+	require.Equal(t, originalOrder{}, current)
+	for _, text := range []string{"只私发给我", "仅私发给我", "私发给我", "私信给我", "只发给我", "只发我", "单独发给我", "只私發給我", "to me privately"} {
+		order, ok := resolveOriginalOrder("请把资料"+text, false)
+		require.True(t, ok, text)
+		require.Equal(t, originalOrder{direct: true}, order)
 	}
-	unique := func(ids ...string) bool {
-		return a.uniqueOriginal(ctx, &im.ExecutionScope{OriginalKnowledgeBaseIDs: ids}, text, true, order, ref)
+	for _, text := range []string{"必须以附件", "只用附件", "仅以附件", "不要发链接", "不要取件链接"} {
+		order, ok := resolveOriginalOrder("发下原件，"+text, false)
+		require.True(t, ok, text)
+		require.Equal(t, originalOrder{attachmentOnly: true}, order)
 	}
-	require.True(t, unique("one"))
-	require.False(t, unique("two"))
-	require.False(t, unique("one", "two"))
-	exec("UPDATE knowledges SET type='url' WHERE id='b'")
-	require.True(t, unique("one", "two"))
-	exec("UPDATE knowledges SET type='file' WHERE id='b'")
-	for _, change := range []string{"type='faq'", "is_temporary=TRUE", "deleted_at=CURRENT_TIMESTAMP"} {
-		exec("UPDATE knowledge_bases SET " + change + " WHERE id='two'")
-		require.True(t, unique("one", "two"), change)
-		exec("UPDATE knowledge_bases SET type='document',is_temporary=FALSE,deleted_at=NULL WHERE id='two'")
-	}
-	exec("UPDATE knowledges SET enable_status='disabled' WHERE id='b'")
-	require.True(t, unique("one", "two"))
-	exec("UPDATE knowledges SET octo_content_revision=2 WHERE id='a'")
-	require.False(t, unique("one"))
 }

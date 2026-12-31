@@ -59,6 +59,7 @@ type pickupSnapshot struct {
 	Ref            types.KnowledgeOriginalRef
 	Source, Target pickupRoute
 	Origin         string
+	TenantScoped   bool `json:"tenant_scoped,omitempty"`
 }
 
 func pickupOrigin() string {
@@ -79,12 +80,18 @@ func pickupBindings(row pickupRecord) map[string]string {
 		Native  string `json:"uid"`
 		User    string `json:"user_id"`
 	}
-	if json.Unmarshal([]byte(os.Getenv("OCTO_ORIGINAL_PICKUP_IDENTITIES")), &list) != nil {
+	// A nil map signals invalid configuration. Only a valid empty roster
+	// (including an unset variable) permits tenant membership as the boundary.
+	raw := strings.TrimSpace(os.Getenv("OCTO_ORIGINAL_PICKUP_IDENTITIES"))
+	if raw != "" && (json.Unmarshal([]byte(raw), &list) != nil || list == nil) {
 		return nil
 	}
 	ids := map[string]string{}
 	seen := map[string]bool{}
 	for _, pair := range list {
+		if pair.Tenant == 0 || pair.Channel == "" || pair.Account == "" {
+			return nil
+		}
 		if pair.Tenant != row.TenantID || pair.Channel != row.ChannelID || pair.Account != row.AccountID {
 			continue
 		}
@@ -114,13 +121,26 @@ func PrepareOriginalPickup(ctx context.Context, db *gorm.DB, channel, key, no st
 	if db == nil || origin == "" || in == nil || dest == nil || scope == nil || scope.AccountID == "" || !scope.AllowOriginalDelivery || scope.OpenOriginals != ref.PolicyRevision || !slices.Contains(scope.OriginalKnowledgeBaseIDs, ref.KnowledgeBaseID) || ref.TenantID == 0 || ref.Kind != "original" || ref.Size <= 0 || ref.Size > maxPickupBytes {
 		return "", ErrScopeDenied
 	}
-	raw, _ := json.Marshal(pickupSnapshot{ref, pickupRouteOf(in), pickupRouteOf(dest), origin})
-	row := pickupRecord{ID: uuid.NewString(), TenantID: ref.TenantID, ChannelID: channel, AccountID: scope.AccountID, SourceMessageID: in.MessageID, FileKey: key, ClientMsgNo: no, Snapshot: string(raw), ExpiresAt: time.Now().UTC().Add(time.Hour)}
+	row := pickupRecord{ID: uuid.NewString(), TenantID: ref.TenantID, ChannelID: channel, AccountID: scope.AccountID, SourceMessageID: in.MessageID, FileKey: key, ClientMsgNo: no, ExpiresAt: time.Now().UTC().Add(time.Hour)}
 	roster := scope.OriginalAudience
 	if dest.ChatType == ChatTypeDirect {
 		roster = []string{dest.UserID}
 	}
 	ids := pickupBindings(row)
+	if ids == nil {
+		return "", ErrScopeDenied
+	}
+	tenantScoped := len(ids) == 0
+	raw, err := json.Marshal(pickupSnapshot{
+		Ref: ref, Source: pickupRouteOf(in), Target: pickupRouteOf(dest), Origin: origin, TenantScoped: tenantScoped,
+	})
+	if err != nil {
+		return "", ErrScopeDenied
+	}
+	row.Snapshot = string(raw)
+	if tenantScoped {
+		roster = nil // Progress is created only after a member passes the live checks.
+	}
 	users := make([]pickupUser, 0, len(roster))
 	web := make([]string, 0, len(roster))
 	for _, uid := range roster {
@@ -130,8 +150,8 @@ func PrepareOriginalPickup(ctx context.Context, db *gorm.DB, channel, key, no st
 		users = append(users, pickupUser{PickupID: row.ID, UserID: ids[uid], NativeUID: uid})
 		web = append(web, ids[uid])
 	}
-	err := pickupDB(ctx, db).Transaction(func(tx *gorm.DB) error {
-		if !activePickupUsers(tx, row.TenantID, web) {
+	err = pickupDB(ctx, db).Transaction(func(tx *gorm.DB) error {
+		if !tenantScoped && !activePickupUsers(tx, row.TenantID, web) {
 			return ErrScopeDenied
 		}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
@@ -139,11 +159,18 @@ func PrepareOriginalPickup(ctx context.Context, db *gorm.DB, channel, key, no st
 			return result.Error
 		}
 		if result.RowsAffected == 1 {
+			if tenantScoped {
+				return nil
+			}
 			return tx.CreateInBatches(users, 100).Error
 		}
 		var old pickupRecord
 		if tx.Where("tenant_id=? AND channel_id=? AND source_message_id=? AND file_key=?", row.TenantID, channel, in.MessageID, key).Take(&old).Error != nil || old.ClientMsgNo != no || old.AccountID != row.AccountID || old.Snapshot != row.Snapshot || !old.ExpiresAt.After(time.Now()) {
 			return ErrScopeDenied
+		}
+		row.ID = old.ID
+		if tenantScoped {
+			return nil
 		}
 		var existing []pickupUser
 		if tx.Where("pickup_id=?", old.ID).Find(&existing).Error != nil || len(existing) != len(users) {
@@ -154,7 +181,6 @@ func PrepareOriginalPickup(ctx context.Context, db *gorm.DB, channel, key, no st
 				return ErrScopeDenied
 			}
 		}
-		row.ID = old.ID
 		return nil
 	})
 	if err != nil {
@@ -179,19 +205,28 @@ type OriginalPickup struct {
 
 const maxPickupBytes int64 = 4 << 30
 
-// OpenOriginalPickup requires a normal authenticated web session. The URL
-// identifies a record only. A caller cannot supply a recipient UID.
-func (s *Service) OpenOriginalPickup(ctx context.Context, id string) (*OriginalPickup, error) {
+func pickupWebUser(ctx context.Context) (uint64, string, bool) {
 	tenant, _ := types.TenantIDFromContext(ctx)
 	user, ok := types.PrincipalFromContext(ctx)
 	_, key := types.TenantAPIKeyScopeFromContext(ctx)
 	_, dispatch := types.InternalDispatchFromContext(ctx)
-	if tenant == 0 || dispatch || key || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceWeb || !ok || user.Type != types.PrincipalWebUser || user.ID == "" || types.IsSyntheticUserID(user.ID) || uuid.Validate(id) != nil || s == nil || s.db == nil {
+	if tenant == 0 || dispatch || key || ctx.Err() != nil || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceWeb ||
+		!ok || user.Type != types.PrincipalWebUser || user.ID == "" || types.IsSyntheticUserID(user.ID) {
+		return 0, "", false
+	}
+	return tenant, user.ID, true
+}
+
+// OpenOriginalPickup requires a normal authenticated web session. The URL
+// identifies a record only. A caller cannot supply a recipient UID.
+func (s *Service) OpenOriginalPickup(ctx context.Context, id string) (*OriginalPickup, error) {
+	tenant, userID, ok := pickupWebUser(ctx)
+	if !ok || uuid.Validate(id) != nil || s == nil || s.db == nil {
 		return nil, ErrScopeDenied
 	}
 	db := pickupDB(ctx, s.db)
 	p := &OriginalPickup{service: s}
-	if db.Where("tenant_id=? AND id=? AND expires_at>?", tenant, id, time.Now().UTC()).Take(&p.row).Error != nil || db.Where("pickup_id=? AND user_id=?", id, user.ID).Take(&p.user).Error != nil || json.Unmarshal([]byte(p.row.Snapshot), &p.snap) != nil {
+	if db.Where("tenant_id=? AND id=? AND expires_at>?", tenant, id, time.Now().UTC()).Take(&p.row).Error != nil || json.Unmarshal([]byte(p.row.Snapshot), &p.snap) != nil {
 		return nil, ErrScopeDenied
 	}
 	ref := p.snap.Ref
@@ -213,6 +248,24 @@ func (s *Service) OpenOriginalPickup(ctx context.Context, id string) (*OriginalP
 	default:
 		return nil, ErrScopeDenied
 	}
+	progress := db.Where("pickup_id=? AND user_id=?", id, userID)
+	p.user = pickupUser{PickupID: id, UserID: userID}
+	if !p.snap.TenantScoped && progress.Take(&p.user).Error != nil {
+		return nil, ErrScopeDenied
+	}
+	if err := p.Check(ctx); err != nil {
+		return nil, ErrScopeDenied
+	}
+	if p.snap.TenantScoped {
+		// Both schemas require a unique, non-null (pickup_id, native_uid).
+		// This storage key never identifies a native recipient or grants access.
+		row := p.user
+		row.NativeUID = "web:" + userID
+		if db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error != nil ||
+			progress.Where("native_uid=?", row.NativeUID).Omit("native_uid").Take(&p.user).Error != nil {
+			return nil, ErrScopeDenied
+		}
+	}
 	p.Name, p.Size, p.SHA256, p.ExpiresAt = ref.Name, ref.Size, ref.SHA256, p.row.ExpiresAt
 	p.PickupState = "pending"
 	switch {
@@ -223,31 +276,31 @@ func (s *Service) OpenOriginalPickup(ctx context.Context, id string) (*OriginalP
 	case p.user.Streamed > 0 || p.user.TailFrom != nil:
 		p.PickupState = "partial"
 	}
-	if err := p.Check(ctx); err != nil {
-		return nil, ErrScopeDenied
-	}
 	return p, nil
 }
 
-// Check validates current source and target membership. The caller must still
-// belong to the frozen audience as well as the live native group.
+// Check revalidates Web membership and both native routes. A mapped pickup
+// additionally requires the frozen identity and live recipient membership.
 func (p *OriginalPickup) Check(ctx context.Context) error {
 	if p == nil || p.service == nil || p.service.db == nil {
 		return ErrScopeDenied
 	}
 	ref := p.snap.Ref
 	db := pickupDB(ctx, p.service.db)
-	caller, ok := types.PrincipalFromContext(ctx)
-	tenant, _ := types.TenantIDFromContext(ctx)
-	if types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceWeb || ctx.Err() != nil || !ok || caller.Type != types.PrincipalWebUser || caller.ID != p.user.UserID || tenant != ref.TenantID {
+	tenant, userID, ok := pickupWebUser(ctx)
+	if !ok || userID != p.user.UserID || tenant != ref.TenantID || tenant != p.row.TenantID {
 		return ErrScopeDenied
 	}
-	if !p.row.ExpiresAt.After(time.Now()) || pickupOrigin() != p.snap.Origin || p.snap.Origin == "" || pickupBindings(p.row)[p.user.NativeUID] != p.user.UserID || !activePickupUsers(db, tenant, []string{caller.ID}) {
+	if !p.row.ExpiresAt.After(time.Now()) || pickupOrigin() != p.snap.Origin || p.snap.Origin == "" || !activePickupUsers(db, tenant, []string{userID}) {
+		return ErrScopeDenied
+	}
+	ids := pickupBindings(p.row)
+	if ids == nil || (p.snap.TenantScoped && len(ids) != 0) || (!p.snap.TenantScoped && ids[p.user.NativeUID] != p.user.UserID) {
 		return ErrScopeDenied
 	}
 	adapter, ch, active := p.service.GetChannelAdapter(p.row.ChannelID)
 	auth, can := adapter.(ExecutionAuthorizer)
-	if !active || !can || ch == nil || ch.TenantID != tenant || ch.Platform != string(platformOcto) {
+	if !active || !can || ch == nil || !ch.Enabled || ch.TenantID != tenant || ch.Platform != string(platformOcto) {
 		return ErrScopeDenied
 	}
 	routes := []pickupRoute{p.snap.Source}
@@ -259,7 +312,7 @@ func (p *OriginalPickup) Check(ctx context.Context) error {
 		if err != nil || scope == nil || scope.AccountID != p.row.AccountID || !scope.AllowOriginalDelivery || scope.OpenOriginals != ref.PolicyRevision || !slices.Contains(scope.OriginalKnowledgeBaseIDs, ref.KnowledgeBaseID) {
 			return ErrScopeDenied
 		}
-		if r == p.snap.Target {
+		if !p.snap.TenantScoped && r == p.snap.Target {
 			if (r.Kind == "1" && r.UID != p.user.NativeUID) || (r.Kind != "1" && !slices.Contains(scope.OriginalAudience, p.user.NativeUID)) {
 				return ErrScopeDenied
 			}

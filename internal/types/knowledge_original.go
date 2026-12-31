@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -60,11 +61,12 @@ type (
 	originalEntry      struct {
 		ref     KnowledgeOriginalRef
 		recheck func(context.Context) (*Knowledge, error)
+		// Compatibility with staging and batch consumers that still compare a timestamp.
 		expires time.Time
 	}
 )
 
-// KnowledgeOriginalCatalog holds short-lived opaque selections for a single turn.
+// KnowledgeOriginalCatalog holds opaque selections for a single turn.
 type KnowledgeOriginalCatalog struct {
 	mu      sync.Mutex
 	reader  KnowledgeOriginalReader
@@ -92,7 +94,23 @@ func OriginalCatalog(ctx context.Context) *KnowledgeOriginalCatalog {
 // distributable original. I/O and authorization errors must not use it.
 var ErrOriginalNotReleased = errors.New("no approved original in release")
 
+// ErrOriginalVersionChanged means the selected document changed during this turn.
+// Discard any staged bytes and select the document again before delivery.
+var ErrOriginalVersionChanged = errors.New("knowledge original version changed during turn")
+
 var errOriginalUnavailable = errors.New("knowledge original unavailable")
+
+// Preserve errors.Is for authorization failures without exposing storage errors.
+type originalFailure struct{ cause error }
+
+// Error keeps source details out of delivery errors.
+func (originalFailure) Error() string { return errOriginalUnavailable.Error() }
+
+// Unwrap preserves the underlying failure for scope and receipt checks.
+func (e originalFailure) Unwrap() error { return e.cause }
+
+// Is retains the existing unavailable classification.
+func (originalFailure) Is(target error) bool { return target == errOriginalUnavailable }
 
 // CanShowCandidates checks the server-bound recipient intent, never a model flag.
 func (c *KnowledgeOriginalCatalog) CanShowCandidates() bool {
@@ -127,7 +145,7 @@ func (c *KnowledgeOriginalCatalog) Select(ctx context.Context, imageIndex int, r
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	handle := "original://" + uuid.NewString()
-	c.entries[handle] = originalEntry{ref, recheck, time.Now().Add(2 * time.Minute)}
+	c.entries[handle] = originalEntry{ref: ref, recheck: recheck, expires: time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)}
 	return handle, ref, nil
 }
 
@@ -141,32 +159,65 @@ func SelectedOriginal(ctx context.Context, handle string) (KnowledgeOriginalRef,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[handle]
-	if !ok || !time.Now().Before(e.expires) || !IMOriginalScopeAllows(ctx, e.ref.KnowledgeBaseID) {
+	if !ok || !IMOriginalScopeAllows(ctx, e.ref.KnowledgeBaseID) {
 		return KnowledgeOriginalRef{}, errOriginalUnavailable
 	}
 	return e.ref, nil
+}
+
+// OriginalBatchForDelivery retrieves a frozen batch for the lifetime of its
+// issuing turn. Unlike the legacy timed lookup, it checks every handle against
+// the turn catalog. Each file still requires ResolveKnowledgeOriginal.
+func OriginalBatchForDelivery(ctx context.Context, handle string) (OriginalBatch, bool) {
+	c := OriginalCatalog(ctx)
+	if c == nil {
+		return OriginalBatch{}, false
+	}
+	c.mu.Lock()
+	b, ok := c.batches[handle]
+	c.mu.Unlock()
+	if !ok || !IMOriginalScopeAllows(ctx, b.KnowledgeBaseID) || c.Check(ctx) != nil {
+		return OriginalBatch{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, item := range b.Entries {
+		entry, found := c.entries[item.Handle]
+		if !found || entry.ref != item.Ref || entry.ref.KnowledgeBaseID != b.KnowledgeBaseID {
+			return OriginalBatch{}, false
+		}
+	}
+	b.Entries = slices.Clone(b.Entries)
+	b.Omitted = slices.Clone(b.Omitted)
+	return b, true
 }
 
 // ResolveKnowledgeOriginal verifies the exact selected object, never the latest
 // replacement. The writer MUST be a staging destination, discarded on error.
 func ResolveKnowledgeOriginal(ctx context.Context, handle string, stage io.Writer) (KnowledgeOriginalRef, error) {
 	c := OriginalCatalog(ctx)
-	if stage == nil || c.Check(ctx) != nil {
+	if err := c.Check(ctx); err != nil {
+		return KnowledgeOriginalRef{}, originalFailure{err}
+	}
+	if stage == nil {
 		return KnowledgeOriginalRef{}, errOriginalUnavailable
 	}
 	c.mu.Lock()
 	entry, found := c.entries[handle]
 	c.mu.Unlock()
-	if !found || !time.Now().Before(entry.expires) || !IMOriginalScopeAllows(ctx, entry.ref.KnowledgeBaseID) {
+	if !found || !IMOriginalScopeAllows(ctx, entry.ref.KnowledgeBaseID) {
 		return KnowledgeOriginalRef{}, errOriginalUnavailable
 	}
 	k, err := entry.recheck(ctx)
 	if err != nil || k == nil || !IMOriginalScopeAllows(ctx, k.KnowledgeBaseID) {
-		return KnowledgeOriginalRef{}, errOriginalUnavailable
+		return KnowledgeOriginalRef{}, originalFailure{err}
 	}
 	ref, err := c.reader.Read(ctx, k, entry.ref.ImageIndex, stage)
-	if err != nil || ref != entry.ref || !time.Now().Before(entry.expires) {
-		return KnowledgeOriginalRef{}, errOriginalUnavailable
+	if err != nil {
+		return KnowledgeOriginalRef{}, originalFailure{err}
+	}
+	if ref != entry.ref {
+		return KnowledgeOriginalRef{}, ErrOriginalVersionChanged
 	}
 	return ref, nil
 }
