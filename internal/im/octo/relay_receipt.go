@@ -129,60 +129,42 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 				return "", errors.New("missing Octo reply target")
 			}
 			opts := a.replySplitOptions(&source, kind, nil)
-			segments := splitOctoSegments(reply.Content, opts)
-			if len(segments) == 1 {
-				return a.sendTextReceipt(sendCtx, &source, segments[0], ":reply", false)
-			}
-			overflowAttempted := false
-			if len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&source, scope, false) {
-				overflowAttempted = true
-				authorize := func(checkCtx context.Context) error {
-					if event.CheckCompletionEvidence(checkCtx) != nil {
-						return im.ErrScopeDenied
+			return a.deliverSegmentedText(sendCtx, segmentedDeliverySpec{
+				Text:          reply.Content,
+				SplitOptions:  opts,
+				WriteBoundary: boundaryAfterFirstOrOverflow,
+				AllowOverflow: a.canOverflowToMarkdownFile(&source, scope, false),
+				TryOverflow: func(overflowCtx context.Context) (string, string, error) {
+					authorize := func(checkCtx context.Context) error {
+						if event.CheckCompletionEvidence(checkCtx) != nil {
+							return im.ErrScopeDenied
+						}
+						liveScope, aErr := a.AuthorizeExecution(checkCtx, nil, &source)
+						if aErr != nil || !permitsReply(row.Authority, liveScope) || !a.canOverflowToMarkdownFile(&source, liveScope, false) {
+							return im.ErrScopeDenied
+						}
+						return nil
 					}
-					liveScope, aErr := a.AuthorizeExecution(checkCtx, nil, &source)
-					if aErr != nil || !permitsReply(row.Authority, liveScope) || !a.canOverflowToMarkdownFile(&source, liveScope, false) {
+					return a.deliverOverflowMarkdownFile(overflowCtx, &source, reply.Content, "reply", authorize)
+				},
+				BeforeSegment: func(segCtx context.Context, segIdx, _ int, _ string, isLeadIn, overflowAttempted bool) error {
+					if isLeadIn || segIdx == 0 && !overflowAttempted {
+						return nil
+					}
+					liveScope, aErr := a.AuthorizeExecution(segCtx, nil, &source)
+					if aErr != nil || !permitsReply(row.Authority, liveScope) {
 						return im.ErrScopeDenied
 					}
 					return nil
-				}
-				deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(sendCtx, &source, reply.Content, "reply", authorize)
-				switch outcome {
-				case "sent":
-					leadIn := buildOverflowLeadIn(reply.Content, deliveredName, opts)
-					return a.sendTextReceiptWithMention(withNewWriteBoundary(sendCtx), &source, leadIn, ":reply", false, true)
-				case "denied", "unknown":
-					return "", fErr
-				}
-			}
-			var firstID string
-			for i, seg := range segments {
-				segCtx := sendCtx
-				if i > 0 {
-					if err := a.sleepSegmentDelay(sendCtx); err != nil {
-						return firstID, err
+				},
+				SendSegment: func(segCtx context.Context, segIdx, _ int, seg string, isLeadIn bool) (string, error) {
+					suffix := ":reply"
+					if !isLeadIn && segIdx > 0 {
+						suffix = fmt.Sprintf(":reply:p%d", segIdx+1)
 					}
-				}
-				if i > 0 || overflowAttempted {
-					segCtx = withNewWriteBoundary(sendCtx)
-					liveScope, aErr := a.AuthorizeExecution(segCtx, nil, &source)
-					if aErr != nil || !permitsReply(row.Authority, liveScope) {
-						return firstID, im.ErrScopeDenied
-					}
-				}
-				suffix := ":reply"
-				if i > 0 {
-					suffix = fmt.Sprintf(":reply:p%d", i+1)
-				}
-				segID, err := a.sendTextReceiptWithMention(segCtx, &source, seg, suffix, false, i == 0)
-				if err != nil {
-					return firstID, err
-				}
-				if firstID == "" {
-					firstID = segID
-				}
-			}
-			return firstID, nil
+					return a.sendTextReceiptWithMention(segCtx, &source, seg, suffix, false, segIdx == 0 || isLeadIn)
+				},
+			})
 		}()
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

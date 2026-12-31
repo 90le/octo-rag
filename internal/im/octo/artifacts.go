@@ -22,6 +22,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/client"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
@@ -35,7 +36,7 @@ var octoCOSHost = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[0-9]+\.cos\.[a-z0-9-]
 // delivery returns; the transport does not duplicate the file.
 const maxGeneratedFileBytes = 20 << 20
 
-var errUnsupportedFileType = errors.New("octo file type unsupported")
+var errUnsupportedFileType = client.ErrUnsupportedFileType
 
 // canZipFallback reports whether a file rejected by Octo's presign endpoint
 // with errUnsupportedFileType can be packaged into a .zip archive and retried.

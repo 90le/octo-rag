@@ -16,7 +16,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/utils"
-	"github.com/google/uuid"
 )
 
 func (a *Adapter) reportPrincipal(ctx context.Context, s im.OctoReportSchedule) (im.OctoPrincipal, error) {
@@ -236,64 +235,50 @@ func (a *Adapter) deliverMarkdownReportText(
 		MaxRunes:        octoHardMaxContentRunes,
 		MaxPayloadBytes: octoHardMaxPayloadBytes,
 	}
-	segments := splitOctoSegments(content, opts)
-	if len(segments) == 1 {
-		singleText := segments[0]
-		var result struct {
-			ID json.RawMessage `json:"message_id"`
-		}
-		err := a.api.post(
-			ctx,
-			"/v1/bot/sendMessage",
-			map[string]any{
-				"channel_id":    target,
-				"channel_type":  kind,
-				"client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(clientKeyPrefix+runKey)).String(),
-				"payload":       map[string]any{"type": 1, "content": singleText},
-			},
-			&result,
-		)
-		if err != nil {
-			return "", err
-		}
-		rcpt := wire.ReadID(result.ID)
-		if rcpt == "" {
-			return "", fmt.Errorf("scheduled report delivery not acknowledged")
-		}
-		return rcpt, nil
-	}
-
-	if len(segments) > octoMaxInlineSegments && a.channelAllowsFileDelivery(ctx) {
-		msg := &im.IncomingMessage{
-			UserID:    recipientUID,
-			MessageID: runKey,
-			Extra:     map[string]string{"octo_channel_id": target, "octo_channel_type": strconv.Itoa(kind)},
-		}
-		deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(ctx, msg, content, "report", func(context.Context) error {
-			if authorize == nil {
-				return nil
+	return a.deliverSegmentedText(ctx, segmentedDeliverySpec{
+		Text:          content,
+		SplitOptions:  opts,
+		WriteBoundary: boundaryAfterFirstOrOverflow,
+		AllowOverflow: a.channelAllowsFileDelivery(ctx),
+		TryOverflow: func(overflowCtx context.Context) (string, string, error) {
+			msg := &im.IncomingMessage{
+				UserID:    recipientUID,
+				MessageID: runKey,
+				Extra:     map[string]string{"octo_channel_id": target, "octo_channel_type": strconv.Itoa(kind)},
 			}
-			return authorize()
-		})
-		switch outcome {
-		case "sent":
-			if authorize != nil {
+			return a.deliverOverflowMarkdownFile(overflowCtx, msg, content, "report", func(context.Context) error {
+				if authorize == nil {
+					return nil
+				}
+				return authorize()
+			})
+		},
+		BeforeSegment: func(segCtx context.Context, segIdx, total int, _ string, isLeadIn, overflowAttempted bool) error {
+			if (isLeadIn || segIdx > 0 || overflowAttempted) && authorize != nil {
 				if err := authorize(); err != nil {
-					return "", err
+					return err
 				}
 			}
-			if err := im.CheckPlatformWrite(ctx); err != nil {
-				return "", err
+			if isLeadIn || total > 1 || overflowAttempted {
+				if err := im.CheckPlatformWrite(segCtx); err != nil {
+					return err
+				}
 			}
-			leadIn := buildOverflowLeadIn(content, deliveredName, opts)
+			return nil
+		},
+		SendSegment: func(segCtx context.Context, segIdx, _ int, seg string, isLeadIn bool) (string, error) {
+			idx := segIdx
+			if isLeadIn {
+				idx = 0
+			}
 			var result struct {
 				ID json.RawMessage `json:"message_id"`
 			}
-			if err := a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
+			if err := a.api.post(segCtx, "/v1/bot/sendMessage", map[string]any{
 				"channel_id":    target,
 				"channel_type":  kind,
-				"client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(clientKeyPrefix+runKey)).String(),
-				"payload":       map[string]any{"type": 1, "content": leadIn},
+				"client_msg_no": deterministicClientMsgNo(clientKeyPrefix+runKey, idx),
+				"payload":       map[string]any{"type": 1, "content": seg},
 			}, &result); err != nil {
 				return "", err
 			}
@@ -302,50 +287,8 @@ func (a *Adapter) deliverMarkdownReportText(
 				return "", fmt.Errorf("scheduled report delivery not acknowledged")
 			}
 			return rcpt, nil
-		case "denied", "unknown":
-			return "", fErr
-		}
-	}
-
-	var firstReceipt string
-	for i, seg := range segments {
-		if i > 0 {
-			if err := a.sleepSegmentDelay(ctx); err != nil {
-				return firstReceipt, err
-			}
-			if authorize != nil {
-				if err := authorize(); err != nil {
-					return firstReceipt, err
-				}
-			}
-		}
-		if err := im.CheckPlatformWrite(ctx); err != nil {
-			return firstReceipt, err
-		}
-		key := clientKeyPrefix + runKey
-		if i > 0 {
-			key = fmt.Sprintf("%s%s:p%d", clientKeyPrefix, runKey, i+1)
-		}
-		var result struct {
-			ID json.RawMessage `json:"message_id"`
-		}
-		if err := a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
-			"channel_id":    target,
-			"channel_type":  kind,
-			"client_msg_no": uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)).String(),
-			"payload":       map[string]any{"type": 1, "content": seg},
-		}, &result); err != nil {
-			return firstReceipt, err
-		}
-		rcpt := wire.ReadID(result.ID)
-		if rcpt == "" {
-			return firstReceipt, fmt.Errorf("scheduled report delivery not acknowledged")
-		}
-		if firstReceipt == "" {
-			firstReceipt = rcpt
-		}
-	}
-	return firstReceipt, nil
+		},
+	})
 }
 
 // ResolveUserNames maps Octo user UIDs to display names for the adapter's own

@@ -193,42 +193,46 @@ func (a *Adapter) deliverParts(ctx context.Context, p replyParts, answer string)
 			_ = a.inboxQuery(stop, in.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).Updates(map[string]any{"state": "failed", "error_code": "reply_parts_cancelled"}).Error
 		}
 	}()
-	for i, part := range []string{answer[:p.cut], answer[p.cut+2:]} {
-		if i == 0 && p.firstDone {
-			continue
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		partCtx := ctx
-		if i > 0 {
-			partCtx = withNewWriteBoundary(ctx)
-		}
-		scope, err := a.AuthorizeExecution(partCtx, nil, in)
-		if err != nil || !permitsReply(p.authority, scope) {
-			withholdErr := a.failRevokedInbox(partCtx, in.MessageID)
-			return errors.Join(im.ErrScopeDenied, withholdErr)
-		}
-		var row Inbox
-		if err = a.inboxQuery(partCtx, in.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).First(&row).Error; err != nil {
-			return err
-		}
-		var current im.IncomingMessage
-		if row.Authority != p.authority || row.Reply != answer || json.Unmarshal([]byte(row.Input), &current) != nil ||
-			current.Extra[replyCutKey] != strconv.Itoa(p.cut) || (current.Extra[replyFirstKey] == "1") != (i == 1) {
-			return im.ErrScopeDenied
-		}
-		n := strconv.Itoa(i + 1)
-		if _, err = a.sendTextReceiptFull(partCtx, in, "["+n+"/2] "+part, ":reply:"+n, true, true, true, scope, nil, false); err != nil {
-			return err
-		}
-		if i == 0 {
-			if err = a.ackFirstPart(partCtx, p); err != nil {
+	startIdx := 0
+	if p.firstDone {
+		startIdx = 1
+	}
+	var currentScope *im.ExecutionScope
+	_, sendErr = a.deliverSegmentedText(ctx, segmentedDeliverySpec{
+		PrecomputedSegments:   []string{answer[:p.cut], answer[p.cut+2:]},
+		StartIndex:            startIdx,
+		SkipInterSegmentDelay: true,
+		WriteBoundary:         boundaryAfterFirst,
+		BeforeSegment: func(segCtx context.Context, segIdx, _ int, _ string, _, _ bool) error {
+			scope, err := a.AuthorizeExecution(segCtx, nil, in)
+			if err != nil || !permitsReply(p.authority, scope) {
+				withholdErr := a.failRevokedInbox(segCtx, in.MessageID)
+				return errors.Join(im.ErrScopeDenied, withholdErr)
+			}
+			var row Inbox
+			if err = a.inboxQuery(segCtx, in.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).First(&row).Error; err != nil {
 				return err
 			}
-		}
-	}
-	return nil
+			var current im.IncomingMessage
+			if row.Authority != p.authority || row.Reply != answer || json.Unmarshal([]byte(row.Input), &current) != nil ||
+				current.Extra[replyCutKey] != strconv.Itoa(p.cut) || (current.Extra[replyFirstKey] == "1") != (segIdx == 1) {
+				return im.ErrScopeDenied
+			}
+			currentScope = scope
+			return nil
+		},
+		SendSegment: func(segCtx context.Context, segIdx, _ int, part string, _ bool) (string, error) {
+			n := strconv.Itoa(segIdx + 1)
+			return a.sendTextReceiptFull(segCtx, in, "["+n+"/2] "+part, ":reply:"+n, true, true, true, currentScope, nil, false)
+		},
+		AfterSegment: func(segCtx context.Context, segIdx int, _ string) error {
+			if segIdx == 0 {
+				return a.ackFirstPart(segCtx, p)
+			}
+			return nil
+		},
+	})
+	return sendErr
 }
 
 func (a *Adapter) ackFirstPart(ctx context.Context, p replyParts) error {
@@ -504,7 +508,7 @@ func (a *Adapter) buildSegmentPlan(
 			return none, false, nil
 		}
 		p1, p2 := "[1/2] "+answer[:cut], "[2/2] "+answer[cut+2:]
-		if opts.fits(0, p1) && opts.fits(0, p2) {
+		if opts.Fits(0, p1) && opts.Fits(0, p2) {
 			// Both parts fit cleanly in 1 message each: keep legacy 2-part path.
 			return none, false, nil
 		}
@@ -641,44 +645,43 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 		return errReplyDeliveryUncertain
 	}
 
-	// Extreme overflow (> 5 segments): first check whether the file already
-	// reached "sent" in the durable journal (verifying exact .md/.md.zip hash),
-	// then upload only when live authorization still allows.
-	overflowAttempted := false
-	if p.tryOverflow && p.persisted.FileSent == "" && p.persisted.Ack == 0 {
-		overflowAttempted = true
-		overflowCtx := withNewWriteBoundary(ctx)
-		deliveredName, alreadySent, cErr := a.confirmedOverflowMarkdownFile(overflowCtx, in, answer, "reply")
-		outcome := ""
-		var err error
-		if cErr != nil {
-			outcome, err = "unknown", cErr
-		} else if alreadySent {
-			outcome = "sent"
-		} else {
+	var currentScope *im.ExecutionScope
+	_, sendErr = a.deliverSegmentedText(ctx, segmentedDeliverySpec{
+		Text:                answer,
+		SplitOptions:        p.opts,
+		PrecomputedSegments: p.persisted.Segments,
+		StartIndex:          p.persisted.Ack,
+		WriteBoundary:       boundaryAfterFirstOrOverflow,
+		AllowOverflow:       p.tryOverflow && p.persisted.FileSent == "" && p.persisted.Ack == 0,
+		ForceOverflow:       true,
+		TryOverflow: func(overflowCtx context.Context) (string, string, error) {
+			deliveredName, alreadySent, cErr := a.confirmedOverflowMarkdownFile(overflowCtx, in, answer, "reply")
+			if cErr != nil {
+				return "", "unknown", cErr
+			}
+			if alreadySent {
+				return deliveredName, "sent", nil
+			}
 			liveScope, aErr := a.AuthorizeExecution(overflowCtx, nil, in)
 			if aErr != nil || !permitsReply(p.authority, liveScope) {
-				outcome, err = "denied", im.ErrScopeDenied
-			} else if !a.canOverflowToMarkdownFile(in, liveScope, false) {
-				// Switch disabled before any upload started: fall back to text chunks.
-				outcome = "failed"
-			} else {
-				authorize := func(checkCtx context.Context) error {
-					if event.CheckCompletionEvidence(checkCtx) != nil {
-						return im.ErrScopeDenied
-					}
-					scope, err := a.AuthorizeExecution(checkCtx, nil, in)
-					if err != nil || !permitsReply(p.authority, scope) || !a.canOverflowToMarkdownFile(in, scope, false) {
-						return im.ErrScopeDenied
-					}
-					return nil
-				}
-				deliveredName, outcome, err = a.deliverOverflowMarkdownFile(overflowCtx, in, answer, "reply", authorize)
+				return "", "denied", im.ErrScopeDenied
 			}
-		}
-		switch outcome {
-		case "sent":
-			leadIn := buildOverflowLeadIn(answer, deliveredName, p.opts)
+			if !a.canOverflowToMarkdownFile(in, liveScope, false) {
+				return "", "failed", nil
+			}
+			authorize := func(checkCtx context.Context) error {
+				if event.CheckCompletionEvidence(checkCtx) != nil {
+					return im.ErrScopeDenied
+				}
+				scope, err := a.AuthorizeExecution(checkCtx, nil, in)
+				if err != nil || !permitsReply(p.authority, scope) || !a.canOverflowToMarkdownFile(in, scope, false) {
+					return im.ErrScopeDenied
+				}
+				return nil
+			}
+			return a.deliverOverflowMarkdownFile(overflowCtx, in, answer, "reply", authorize)
+		},
+		OnOverflowSent: func(c context.Context, deliveredName, leadIn string) error {
 			nextPlan := persistedReplyPlan{
 				Mode:      "file",
 				Segments:  []string{leadIn},
@@ -688,70 +691,60 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 				Suffixes:  []string{":reply:lead"},
 				Mentions:  []bool{true},
 			}
-			if uErr := a.updatePersistedReplyPlan(ctx, p, nextPlan); uErr != nil {
-				return uErr
-			}
-		case "denied":
-			withholdErr := a.failRevokedInbox(ctx, in.MessageID)
+			return a.updatePersistedReplyPlan(c, p, nextPlan)
+		},
+		OnOverflowDenied: func(c context.Context, _ error) error {
+			withholdErr := a.failRevokedInbox(c, in.MessageID)
 			return errors.Join(im.ErrScopeDenied, withholdErr)
-		case "unknown":
-			a.markSegmentUnknown(ctx, p, 0)
+		},
+		OnOverflowUnknown: func(c context.Context, err error) error {
+			a.markSegmentUnknown(c, p, 0)
 			return err
-		default:
-			// Definite pre-send failure: freeze mode to chunks and fall through.
+		},
+		OnOverflowFallback: func(c context.Context) {
 			nextPlan := p.persisted
 			nextPlan.Mode = "chunks"
-			_ = a.updatePersistedReplyPlan(ctx, p, nextPlan)
-		}
-	}
-
-	startAck := p.persisted.Ack
-	for i := startAck; i < len(p.persisted.Segments); i++ {
-		if i > startAck {
-			if err := a.sleepSegmentDelay(ctx); err != nil {
+			_ = a.updatePersistedReplyPlan(c, p, nextPlan)
+		},
+		BeforeSegment: func(segCtx context.Context, segIdx, _ int, _ string, _, _ bool) error {
+			if err := im.CheckPlatformWrite(segCtx); err != nil {
 				return err
 			}
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		segCtx := ctx
-		if i > startAck || overflowAttempted {
-			segCtx = withNewWriteBoundary(ctx)
-		}
-		if err := im.CheckPlatformWrite(segCtx); err != nil {
-			return err
-		}
-		if event.CheckCompletionEvidence(segCtx) != nil {
-			withholdErr := a.failRevokedInbox(segCtx, in.MessageID)
-			return errors.Join(im.ErrScopeDenied, withholdErr)
-		}
-		scope, err := a.AuthorizeExecution(segCtx, nil, in)
-		if err != nil || !permitsReply(p.authority, scope) {
-			withholdErr := a.failRevokedInbox(segCtx, in.MessageID)
-			return errors.Join(im.ErrScopeDenied, withholdErr)
-		}
-		var row Inbox
-		if err = a.inboxQuery(segCtx, in.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).First(&row).Error; err != nil {
-			return err
-		}
-		var current im.IncomingMessage
-		var storedPlan persistedReplyPlan
-		if row.Authority != p.authority || row.Reply != answer ||
-			json.Unmarshal([]byte(row.Input), &current) != nil ||
-			json.Unmarshal([]byte(current.Extra[replyPlanKey]), &storedPlan) != nil ||
-			storedPlan.Ack != i || storedPlan.UnknownAt >= 0 || len(storedPlan.Segments) != len(p.persisted.Segments) {
-			return im.ErrScopeDenied
-		}
-		seg := p.persisted.Segments[i]
-		suffix := p.persisted.suffixFor(i)
-		includeMention := p.persisted.mentionFor(i)
-		contactsRows := p.contactsRows
-		hasPreloaded := p.hasPreloadedContacts && scope != nil && slices.Equal(p.contactKBIDs, scope.KnowledgeBaseIDs)
-		// Pass recordFailure=false so deliverSegmentPlan writes the authoritative
-		// failure state ONCE (preventing recordReplyFailure from racing ahead of
-		// markSegmentUnknown on attempt 3 — B03).
-		if _, err = a.sendTextReceiptFull(segCtx, in, seg, suffix, p.contacts, includeMention, false, scope, contactsRows, hasPreloaded); err != nil {
+			if event.CheckCompletionEvidence(segCtx) != nil {
+				withholdErr := a.failRevokedInbox(segCtx, in.MessageID)
+				return errors.Join(im.ErrScopeDenied, withholdErr)
+			}
+			scope, err := a.AuthorizeExecution(segCtx, nil, in)
+			if err != nil || !permitsReply(p.authority, scope) {
+				withholdErr := a.failRevokedInbox(segCtx, in.MessageID)
+				return errors.Join(im.ErrScopeDenied, withholdErr)
+			}
+			var row Inbox
+			if err = a.inboxQuery(segCtx, in.MessageID).Where("state = ? AND attempts = ?", "reply_pending", p.attempt).First(&row).Error; err != nil {
+				return err
+			}
+			var current im.IncomingMessage
+			var storedPlan persistedReplyPlan
+			if row.Authority != p.authority || row.Reply != answer ||
+				json.Unmarshal([]byte(row.Input), &current) != nil ||
+				json.Unmarshal([]byte(current.Extra[replyPlanKey]), &storedPlan) != nil ||
+				storedPlan.Ack != segIdx || storedPlan.UnknownAt >= 0 || len(storedPlan.Segments) != len(p.persisted.Segments) {
+				return im.ErrScopeDenied
+			}
+			currentScope = scope
+			return nil
+		},
+		SendSegment: func(segCtx context.Context, segIdx, _ int, seg string, _ bool) (string, error) {
+			suffix := p.persisted.suffixFor(segIdx)
+			includeMention := p.persisted.mentionFor(segIdx)
+			contactsRows := p.contactsRows
+			hasPreloaded := p.hasPreloadedContacts && currentScope != nil && slices.Equal(p.contactKBIDs, currentScope.KnowledgeBaseIDs)
+			// Pass recordFailure=false so deliverSegmentPlan writes the authoritative
+			// failure state ONCE (preventing recordReplyFailure from racing ahead of
+			// markSegmentUnknown on attempt 3 — B03).
+			return a.sendTextReceiptFull(segCtx, in, seg, suffix, p.contacts, includeMention, false, currentScope, contactsRows, hasPreloaded)
+		},
+		OnSegmentError: func(segCtx context.Context, segIdx int, err error) error {
 			if errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(segCtx) != nil {
 				withholdErr := a.failRevokedInbox(segCtx, in.MessageID)
 				return errors.Join(err, withholdErr)
@@ -760,19 +753,22 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 				if replyFailureCode(err) == replySendRejected {
 					a.recordReplyFailure(ctx, in.MessageID, replySendRejected)
 				} else {
-					a.markSegmentUnknown(ctx, p, i)
+					a.markSegmentUnknown(ctx, p, segIdx)
 				}
 			}
 			return err
-		}
-		next := p.persisted
-		next.Ack = i + 1
-		if err = a.updatePersistedReplyPlan(ctx, p, next); err != nil {
-			// Platform confirmed segment i, but checkpoint persistence failed:
-			// stop fail-closed so recovery cannot resend the confirmed segment.
-			a.markSegmentUnknown(ctx, p, i)
-			return err
-		}
-	}
-	return nil
+		},
+		AfterSegment: func(c context.Context, segIdx int, _ string) error {
+			next := p.persisted
+			next.Ack = segIdx + 1
+			if err := a.updatePersistedReplyPlan(c, p, next); err != nil {
+				// Platform confirmed segment segIdx, but checkpoint persistence failed:
+				// stop fail-closed so recovery cannot resend the confirmed segment.
+				a.markSegmentUnknown(c, p, segIdx)
+				return err
+			}
+			return nil
+		},
+	})
+	return sendErr
 }

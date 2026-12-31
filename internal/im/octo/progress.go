@@ -2,8 +2,6 @@ package octo
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/format"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -1161,12 +1160,7 @@ func markProgressQuiet(data map[string]any, quiet time.Duration) bool {
 // over canonical semantic fields keeps hour-scale frame deduplication O(1) in
 // memory and immune to timer-only drift.
 func progressFrameKey(data map[string]any) string {
-	key, _ := json.Marshal([]any{
-		data["state"], data["title"], data["statusLabel"], data["statusTone"],
-		data["progressText"], data["phases"], data["errorTitle"], data["errorMessage"],
-	})
-	sum := sha256.Sum256(key)
-	return hex.EncodeToString(sum[:])
+	return format.ProgressFrameFingerprint(data)
 }
 
 func progressResultState(result im.ProcessingResult) string {
