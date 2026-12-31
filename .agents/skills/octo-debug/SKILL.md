@@ -21,6 +21,8 @@ description: "业问 Octo 系统化排障与缺陷根因定位 SOP。用户报�
 | 前端路由空屏 / 重复设置弹窗 / 状态不同步 | `frontend/src/router/index.ts`、`frontend/src/config/knowledgeOperationsRoute.ts`、`frontend/src/views/integrations/ops/` |
 | Milvus / 向量检索异常 | 先检查 Milvus 与 etcd 容器健康（见 [日常维护](../../../docs/ops/maintenance.md#向量库milvus--etcd)），勿先重建索引 |
 
+已知入口与精确报错直接用 `rg` 定位；涉及**跨模块调用链或陌生上下游**时，按 [Graphify 规范](../../../docs/workflow/development.md#graphify-代码导航) 核对图谱 commit 时效（过期再刷新）后用 `graphify path`/`explain` 追链路，并回读源码与测试。
+
 ## 2. 四步排障法
 
 1. **收集完整事实**：保留精确报错、状态字段、迁移版本及最近相关变更（勿仅凭“搜不到”重建索引）。

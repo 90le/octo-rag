@@ -19,7 +19,9 @@
 
 ### Graphify 代码导航
 
-接手跨模块工作时先核对分支与 `graphify-out/graph.json` 时效，用 `graphify query`/`path`/`explain` 定位上下游并回读源码与测试。仅使用遵循 `.gitignore` 的本地 `code_only` AST 配置，禁止采集文档、凭据或上传图谱。主工作区改代码与合并后串行运行 `graphify update .`，独立工作树不改共享图，纯文档变更免更新。
+- **工具分流**：查找精确报错、具体符号、配置项或单模块排查直接用 `rg` + `read_file` + `python scripts/octo.py impact`；**跨模块调用链追踪、陌生子系统摸底、大范围重构影响评估**优先用 `graphify path "<A>" "<B>"`、`graphify explain "<符号>"` 或带 `--context call` / `--dfs` 的窄 `graphify query`，定位上下游后仍须回读源码与测试（高频交互式查图可启用 `graphify --mcp` 常驻内存）。
+- **查前按需刷新（惰性更新）**：不再每次小改动或任务收尾强制运行 `graphify update .`。需要查图时先对照 `graphify-out/GRAPH_REPORT.md` 中的 `Built from commit` 与当前 `HEAD`，确认过期后再由主工作区串行执行 `graphify update .`（或仅在大跨模块改动合入主线后刷新基线）；独立工作树与只读审查不改共享图，纯文档变更免更新。
+- **本机精简与安全边界**：仅使用遵循 `.gitignore` 的本地 `code_only` AST 配置，禁止采集文档、凭据或上传图谱；建议在 `graphify-out/.graphify_build.json` 排除 `**/*_test.go`、`**/test_*.py`、`**/*.spec.ts`、`**/*.test.ts`、`**/tests/**`、`**/testdata/**` 与 `migrations/**`（缩减节点后首次重建加 `--force`），并定期清理 `graphify-out/` 下的历史日期快照目录。
 
 ## 1. 本地启动与统一工程入口
 

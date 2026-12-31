@@ -56,4 +56,4 @@
 ## 6. 文档、日志与 Graphify 导航
 
 - **文档与更新日志**：不新增零散说明文件，正式变更同步对应 `docs/`（登记于 [docs/README.md](docs/README.md)），用户可见变化按[版本号规范](docs/workflow/development.md#7-版本号)归入 `CHANGELOG.md`「未发布」（新增/改进/修复），提交前运行 `python3 scripts/check_docs.py`。
-- **Graphify 代码导航**：跨模块改动先按[Graphify 规范](docs/workflow/development.md#graphify-代码导航)用 `graphify query`/`path`/`explain` 定位并回读源码与测试；主工作区改代码与合并后串行执行 `graphify update .`（只做本地 AST，不采集文档与凭据，纯文档变更免更新）。
+- **Graphify 代码导航**：精确符号、报错与单模块排查直接用 `rg` 与 `octo.py impact`；跨模块调用链与陌生模块摸底按[Graphify 规范](docs/workflow/development.md#graphify-代码导航)用 `graphify path`/`explain`（或 `--context call` 窄查询）定位并回读源码与测试。采用**查前按需刷新**（核对 `Built from commit` 过期后再由主工作区串行 `graphify update .`），不再每次小改动收尾必刷；仅用遵循 `.gitignore` 的本地 `code_only` AST 配置，不采集文档、凭据与测试/迁移噪声。
