@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -35,7 +37,7 @@ func (a *Adapter) ClaimTeamTurn(ctx context.Context, msg *im.IncomingMessage, ta
 		!a.sameTeamConversation(&original, msg) || original.Extra[fileDeliveryGuardKey] != "1" {
 		return false, im.ErrScopeDenied
 	}
-	if row.State != "processing" || original.Extra[teamClaimKey] != "" {
+	if row.State != "processing" || row.TeamClaimID != "" || original.Extra[teamClaimKey] != "" {
 		return false, nil
 	}
 	scope, err := a.AuthorizeExecution(ctx, nil, msg)
@@ -47,7 +49,11 @@ func (a *Adapter) ClaimTeamTurn(ctx context.Context, msg *im.IncomingMessage, ta
 	if err != nil {
 		return false, err
 	}
-	claimed, err := a.updateInboxSnapshot(ctx, msg.MessageID, row, map[string]any{"input": string(raw), "updated_at": time.Now()})
+	claimed, err := a.updateInboxSnapshot(ctx, msg.MessageID, row, map[string]any{
+		"input":         string(raw),
+		"team_claim_id": taskID,
+		"updated_at":    time.Now(),
+	})
 	if err != nil || !claimed {
 		return false, err
 	}
@@ -94,11 +100,31 @@ func (a *Adapter) keepTeamLease(ctx context.Context, id, epoch string) {
 func (a *Adapter) expireTeamClaims(ctx context.Context) {
 	before := time.Now().Add(-teamLeaseDuration)
 	var rows []Inbox
-	if a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND state = ? AND updated_at < ? AND input LIKE ?",
-		a.tenantID, a.channelID, "processing", before, `%"octo_team_claim":"%`).
-		Order("updated_at").Limit(100).Find(&rows).Error != nil {
+	// Primary indexed scan via idx_octo_inbox_team_claim (tenant_id, channel_id, state, team_claim_id).
+	if a.db.WithContext(ctx).
+		Where("tenant_id = ? AND channel_id = ? AND state = ? AND team_claim_id > '' AND updated_at < ?",
+			a.tenantID, a.channelID, "processing", before).
+		Limit(100).Find(&rows).Error != nil {
 		return
 	}
+	// Bounded indexed fallback for legacy pre-migration processing rows whose
+	// team_claim_id column is empty while octo_team_claim exists in input JSON.
+	if len(rows) < 100 {
+		var legacy []Inbox
+		if a.db.WithContext(ctx).
+			Where("tenant_id = ? AND channel_id = ? AND state = ? AND team_claim_id = '' AND updated_at < ?",
+				a.tenantID, a.channelID, "processing", before).
+			Limit(100-len(rows)).Find(&legacy).Error == nil {
+			for _, row := range legacy {
+				if strings.Contains(row.Input, teamClaimKey) {
+					rows = append(rows, row)
+				}
+			}
+		}
+	}
+	slices.SortFunc(rows, func(x, y Inbox) int {
+		return x.UpdatedAt.Compare(y.UpdatedAt)
+	})
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			return

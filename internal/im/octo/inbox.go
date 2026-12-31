@@ -27,17 +27,21 @@ const (
 // also stores the completed reply, so delivery retries never run the model or
 // knowledge mutations again. Payloads are tenant-private and never in logs.
 type Inbox struct {
-	ChannelID string `gorm:"primaryKey"`
-	MessageID string `gorm:"primaryKey"`
-	TenantID  uint64
-	Input     string
-	Reply     string
-	Authority string
-	State     string
-	Attempts  int
-	ErrorCode string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ChannelID      string `gorm:"primaryKey;index:idx_octo_inbox_delivery,priority:2;index:idx_octo_inbox_team_claim,priority:2;index:idx_octo_inbox_ack_digest,priority:2;index:idx_octo_inbox_progress_seq,priority:2"`
+	MessageID      string `gorm:"primaryKey"`
+	TenantID       uint64 `gorm:"not null;index:idx_octo_inbox_delivery,priority:1;index:idx_octo_inbox_team_claim,priority:1;index:idx_octo_inbox_ack_digest,priority:1;index:idx_octo_inbox_progress_seq,priority:1"`
+	Input          string
+	Reply          string
+	Authority      string
+	State          string `gorm:"index:idx_octo_inbox_delivery,priority:3;index:idx_octo_inbox_team_claim,priority:3;index:idx_octo_inbox_ack_digest,priority:3;index:idx_octo_inbox_progress_seq,priority:3"`
+	Attempts       int
+	ErrorCode      string
+	ProgressSeq    int64  `gorm:"not null;default:0;index:idx_octo_inbox_progress_seq,priority:4"`
+	AckDigest      string `gorm:"type:varchar(128);not null;default:'';index:idx_octo_inbox_ack_digest,priority:4"`
+	TeamClaimID    string `gorm:"type:varchar(128);not null;default:'';index:idx_octo_inbox_team_claim,priority:4"`
+	ReplyPlanState string `gorm:"type:varchar(32);not null;default:''"`
+	CreatedAt      time.Time
+	UpdatedAt      time.Time `gorm:"index:idx_octo_inbox_delivery,priority:4"`
 }
 
 func (Inbox) TableName() string { return "octo_message_inbox" }
@@ -186,7 +190,7 @@ func (a *Adapter) markGuardedProcessing(ctx context.Context, msg *im.IncomingMes
 					return errors.New("invalid stored Octo metadata")
 				}
 			}
-			if extra[teamClaimKey] != "" || extra[relayReplyClaim] != "" {
+			if row.TeamClaimID != "" || extra[teamClaimKey] != "" || extra[relayReplyClaim] != "" {
 				return errTeamAlreadyClaimed
 			}
 			extra[fileDeliveryGuardKey] = "1"
@@ -602,13 +606,13 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 				continue
 			}
 			if row.State == "reply_pending" {
-				if msg.Extra[nativeAckKey] != "" {
+				if ack, valid := inboxAckDigest(row, &msg); !valid || ack != "" {
 					if _, err := a.reconcileAcknowledgedReply(ctx, row, &msg); err != nil {
 						logger.Warnf(ctx, "[IM] Octo acknowledged reply reconciliation unavailable")
 					}
 					continue
 				}
-				if msg.Extra[teamClaimKey] != "" && row.ErrorCode == "" && time.Since(row.UpdatedAt) < 25*time.Second {
+				if (row.TeamClaimID != "" || msg.Extra[teamClaimKey] != "") && row.ErrorCode == "" && time.Since(row.UpdatedAt) < 25*time.Second {
 					// Another receiver can still be awaiting the platform ACK.
 					// The normal retry loop owns stale pending deliveries.
 					continue
@@ -662,7 +666,7 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 						})
 						continue
 					}
-					if msg.Extra[teamClaimKey] != "" {
+					if row.TeamClaimID != "" || msg.Extra[teamClaimKey] != "" {
 						// Never fence a live team or rerun a child after restart.
 						// The periodic reconciler closes abandoned claims.
 						continue
@@ -913,15 +917,37 @@ func (a *Adapter) runDeliverySafetySweep(ctx context.Context) {
 	}
 	a.expireTeamClaims(ctx)
 	a.markExhaustedReplies(ctx)
-	q := a.db.WithContext(ctx).
-		Where("tenant_id = ? AND channel_id = ? AND state = ? AND (attempts < ? OR input LIKE ?) AND updated_at < ?",
-			a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%", time.Now().Add(-deliveryCrossInstanceQuiet))
-	if active := a.activeDeliveryIDs(); len(active) > 0 {
-		q = q.Where("message_id NOT IN ?", active)
+	before := time.Now().Add(-deliveryCrossInstanceQuiet)
+	active := a.activeDeliveryIDs()
+
+	// 1) Acknowledged pending replies awaiting reconciliation, indexed via
+	// idx_octo_inbox_ack_digest regardless of attempts count.
+	ackQ := a.db.WithContext(ctx).
+		Where("tenant_id = ? AND channel_id = ? AND state = ? AND ack_digest > '' AND updated_at < ?",
+			a.tenantID, a.channelID, "reply_pending", before)
+	if len(active) > 0 {
+		ackQ = ackQ.Where("message_id NOT IN ?", active)
 	}
 	var rows []Inbox
-	if q.Limit(20).Find(&rows).Error != nil {
+	if ackQ.Limit(20).Find(&rows).Error != nil {
 		return
+	}
+
+	// 2) Unacknowledged pending replies (and legacy pre-migration acked rows
+	// whose ack_digest column is empty). Exhausted unacknowledged rows were
+	// already transitioned to failed by markExhaustedReplies above.
+	if len(rows) < 20 {
+		pendingQ := a.db.WithContext(ctx).
+			Where("tenant_id = ? AND channel_id = ? AND state = ? AND ack_digest = '' AND updated_at < ?",
+				a.tenantID, a.channelID, "reply_pending", before)
+		if len(active) > 0 {
+			pendingQ = pendingQ.Where("message_id NOT IN ?", active)
+		}
+		var pending []Inbox
+		if pendingQ.Limit(20-len(rows)).Find(&pending).Error != nil {
+			return
+		}
+		rows = append(rows, pending...)
 	}
 	a.processPendingDeliveryRows(ctx, rows, false)
 }
@@ -935,7 +961,7 @@ func (a *Adapter) processPendingDeliveryRows(ctx context.Context, rows []Inbox, 
 		if json.Unmarshal([]byte(row.Input), &msg) != nil {
 			continue
 		}
-		if msg.Extra[nativeAckKey] != "" {
+		if ack, valid := inboxAckDigest(row, &msg); !valid || ack != "" {
 			if _, err := a.reconcileAcknowledgedReply(ctx, row, &msg); err != nil {
 				logger.Warnf(ctx, "[IM] Octo acknowledged reply reconciliation unavailable")
 				if rescheduleAck {
@@ -988,11 +1014,33 @@ func (a *Adapter) markExhaustedReplies(ctx context.Context) {
 	_ = a.db.WithContext(ctx).Model(&Inbox{}).
 		Where("tenant_id = ? AND channel_id = ? AND state = ? AND updated_at < ?", a.tenantID, a.channelID, "relay_unknown", time.Now().Add(-time.Minute)).
 		Updates(map[string]any{"state": "failed", "updated_at": time.Now()}).Error
+	// Indexed lookup via idx_octo_inbox_ack_digest instead of input NOT LIKE.
+	// Filter out any legacy pre-migration row that recorded nativeAckKey only
+	// inside input JSON so acknowledged replies are never marked exhausted.
 	q := a.db.WithContext(ctx).Model(&Inbox{}).
-		Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts >= ? AND input NOT LIKE ?",
-			a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%")
+		Select("message_id", "input").
+		Where("tenant_id = ? AND channel_id = ? AND state = ? AND ack_digest = '' AND attempts >= ?",
+			a.tenantID, a.channelID, "reply_pending", 3)
 	if active := a.activeDeliveryIDs(); len(active) > 0 {
 		q = q.Where("message_id NOT IN ?", active)
 	}
-	_ = q.Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
+	var candidates []Inbox
+	if q.Limit(100).Find(&candidates).Error != nil || len(candidates) == 0 {
+		return
+	}
+	exhaustedIDs := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		var msg im.IncomingMessage
+		if json.Unmarshal([]byte(c.Input), &msg) == nil && msg.Extra[nativeAckKey] != "" {
+			continue
+		}
+		exhaustedIDs = append(exhaustedIDs, c.MessageID)
+	}
+	if len(exhaustedIDs) == 0 {
+		return
+	}
+	_ = a.db.WithContext(ctx).Model(&Inbox{}).
+		Where("tenant_id = ? AND channel_id = ? AND state = ? AND ack_digest = '' AND attempts >= ? AND message_id IN ?",
+			a.tenantID, a.channelID, "reply_pending", 3, exhaustedIDs).
+		Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
 }

@@ -48,6 +48,24 @@ func replyAckDigest(reply string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// inboxAckDigest returns the effective platform acknowledgement digest from the
+// hot column, falling back to nativeAckKey in input JSON for legacy rows. If
+// both are present and disagree, it fails closed (valid=false).
+func inboxAckDigest(row Inbox, source *im.IncomingMessage) (string, bool) {
+	col := row.AckDigest
+	var legacy string
+	if source != nil && source.Extra != nil {
+		legacy = source.Extra[nativeAckKey]
+	}
+	if col != "" && legacy != "" && col != legacy {
+		return "", false
+	}
+	if col != "" {
+		return col, true
+	}
+	return legacy, true
+}
+
 // markPlatformAcknowledged records the platform's successful write before the
 // local completion hook runs. If the process dies before the Inbox becomes
 // delivered, recovery reconciles this proof instead of resending or withholding
@@ -72,8 +90,16 @@ func (a *Adapter) markPlatformAcknowledged(ctx context.Context, id, reply string
 		if source.Extra == nil {
 			source.Extra = map[string]string{}
 		}
-		if existing := source.Extra[nativeAckKey]; existing != "" {
+		existing, valid := inboxAckDigest(row, &source)
+		if !valid {
+			return im.ErrScopeDenied
+		}
+		if existing != "" {
 			if existing == expected {
+				if row.AckDigest == "" {
+					_ = a.inboxQuery(ctx, id).Where("state = ? AND ack_digest = ''", "reply_pending").
+						UpdateColumn("ack_digest", expected).Error
+				}
 				return nil
 			}
 			return im.ErrScopeDenied
@@ -83,7 +109,11 @@ func (a *Adapter) markPlatformAcknowledged(ctx context.Context, id, reply string
 		if err != nil {
 			return err
 		}
-		ok, err := a.updateInboxSnapshot(ctx, id, row, map[string]any{"input": string(raw), "updated_at": time.Now()})
+		ok, err := a.updateInboxSnapshot(ctx, id, row, map[string]any{
+			"input":      string(raw),
+			"ack_digest": expected,
+			"updated_at": time.Now(),
+		})
 		if err != nil {
 			return err
 		}
@@ -102,7 +132,10 @@ func (a *Adapter) reconcileAcknowledgedReply(ctx context.Context, row Inbox, sou
 	if a == nil || a.db == nil || row.State != "reply_pending" || source == nil {
 		return false, nil
 	}
-	ack := source.Extra[nativeAckKey]
+	ack, valid := inboxAckDigest(row, source)
+	if !valid {
+		return a.rejectAcknowledgedReply(ctx, row, source, "acknowledgement_mismatch")
+	}
 	if ack == "" {
 		return false, nil
 	}
@@ -292,6 +325,9 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 			}
 		}
 		if saved.State != "processing" {
+			if saved.ReplyPlanState == replyPlanStateUncertain {
+				return false, errTeamAlreadyClaimed
+			}
 			var source im.IncomingMessage
 			if json.Unmarshal([]byte(saved.Input), &source) == nil && source.Extra[completionProofKey] != "" &&
 				(!reauthorized || saved.Reply != text) {
@@ -315,7 +351,7 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 					return false, errTeamAlreadyClaimed
 				}
 			}
-			if (source.Extra[teamClaimKey] != "" || source.Extra[replyCutKey] != "" || source.Extra[replyPlanKey] != "") &&
+			if (saved.TeamClaimID != "" || source.Extra[teamClaimKey] != "" || source.Extra[replyCutKey] != "" || source.Extra[replyPlanKey] != "") &&
 				(saved.State != "reply_pending" || saved.Attempts >= 3 || text != saved.Reply ||
 					(saved.ErrorCode == "" && time.Since(saved.UpdatedAt) < 25*time.Second)) {
 				// A late worker cannot reopen an interrupted turn, replace a
@@ -339,9 +375,15 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 				}
 				if cut > 0 {
 					original.Extra[replyCutKey] = strconv.Itoa(cut)
+					if planJSON == "" && saved.ReplyPlanState == "" {
+						fields["reply_plan_state"] = replyPlanStateParts
+					}
 				}
 				if planJSON != "" && original.Extra[replyPlanKey] == "" {
 					original.Extra[replyPlanKey] = planJSON
+					if planState := replyPlanStateFromJSON(planJSON); planState != "" {
+						fields["reply_plan_state"] = planState
+					}
 				}
 				if encoded, err := json.Marshal(&original); err == nil {
 					fields["input"] = string(encoded)

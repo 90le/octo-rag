@@ -24,7 +24,38 @@ const (
 	replyCutKey   = "octo_reply_part_boundary"
 	replyFirstKey = "octo_reply_part_ack"
 	replyPlanKey  = "octo_reply_plan_v1"
+
+	replyPlanStateChunks    = "chunks"
+	replyPlanStateFile      = "file"
+	replyPlanStateParts     = "parts"
+	replyPlanStateUncertain = "uncertain"
 )
+
+func replyPlanStateFor(p persistedReplyPlan) string {
+	if !p.valid() {
+		return ""
+	}
+	if p.UnknownAt >= 0 {
+		return replyPlanStateUncertain
+	}
+	switch p.Mode {
+	case replyPlanStateChunks, replyPlanStateFile, replyPlanStateParts:
+		return p.Mode
+	default:
+		return replyPlanStateChunks
+	}
+}
+
+func replyPlanStateFromJSON(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var p persistedReplyPlan
+	if json.Unmarshal([]byte(raw), &p) != nil {
+		return ""
+	}
+	return replyPlanStateFor(p)
+}
 
 var errReplyDeliveryUncertain = errors.New("octo multi-segment reply delivery outcome uncertain")
 
@@ -430,6 +461,9 @@ func (a *Adapter) buildSegmentPlan(
 	opts := a.replySplitOptions(&src, kind, protected)
 
 	// Resume an already-persisted multi-segment plan on retry/recovery.
+	if row.ReplyPlanState == replyPlanStateUncertain {
+		return none, false, errReplyDeliveryUncertain
+	}
 	if rawPlan := src.Extra[replyPlanKey]; rawPlan != "" {
 		if row.State != "reply_pending" || row.Reply != answer {
 			return none, false, im.ErrScopeDenied
@@ -557,7 +591,12 @@ func (a *Adapter) updatePersistedReplyPlan(ctx context.Context, p *segmentPlan, 
 		if err != nil {
 			return err
 		}
-		ok, err := a.updateInboxSnapshot(writeCtx, p.source.MessageID, row, map[string]any{"input": string(raw), "updated_at": time.Now()})
+		fields := map[string]any{
+			"input":            string(raw),
+			"reply_plan_state": replyPlanStateFor(next),
+			"updated_at":       time.Now(),
+		}
+		ok, err := a.updateInboxSnapshot(writeCtx, p.source.MessageID, row, fields)
 		if err != nil {
 			return err
 		}
@@ -579,9 +618,10 @@ func (a *Adapter) markSegmentUnknown(ctx context.Context, p *segmentPlan, segInd
 	_ = a.inboxQuery(writeCtx, p.source.MessageID).
 		Where("state = ? AND attempts = ?", "reply_pending", p.attempt).
 		Updates(map[string]any{
-			"state":      "failed",
-			"error_code": "delivery_uncertain",
-			"updated_at": time.Now(),
+			"state":            "failed",
+			"error_code":       "delivery_uncertain",
+			"reply_plan_state": replyPlanStateUncertain,
+			"updated_at":       time.Now(),
 		}).Error
 }
 

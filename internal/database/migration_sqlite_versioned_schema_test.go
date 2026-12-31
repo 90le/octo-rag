@@ -126,9 +126,10 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 	"octo_issue_remediations": {"verification_mode", "updated_at"},
 	"octo_report_schedules":   {"sender_channel_id", "delivery_targets_json", "scope_filter_json"},
+	"octo_message_inbox":      {"progress_seq", "ack_digest", "team_claim_id", "reply_plan_state"}, // 000113
 }
 
-const expectedSQLiteMigrationVersion = 112
+const expectedSQLiteMigrationVersion = 113
 
 func TestSQLiteMigrationsUpgradeKBIMVisibility(t *testing.T) {
 	chdirAndRestore(t, sqliteRepoRoot(t))
@@ -201,6 +202,9 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	} // 000109
 	require.True(t, sqliteIndexExists(t, db, "idx_kb_tenant_im_visibility"))
 	require.True(t, sqliteIndexExists(t, db, "idx_chunks_tenant_knowledge_parse_generation"))
+	for _, index := range []string{"idx_octo_inbox_team_claim", "idx_octo_inbox_ack_digest", "idx_octo_inbox_progress_seq"} {
+		require.True(t, sqliteIndexExists(t, db, index), index)
+	} // 000113
 	assertSQLiteAgentHistoryQueriesUseTheIndex(t, db)
 
 	var catalogVersion int
@@ -760,4 +764,50 @@ func TestSQLiteMigrationsUpgradeKnowledgeParseGeneration(t *testing.T) {
 	var count int
 	require.NoError(t, db.QueryRow("SELECT COUNT(*)"+fixture).Scan(&count))
 	require.Equal(t, 1, count)
+}
+
+func TestSQLiteMigrationsUpgradeOctoInboxHotColumns(t *testing.T) {
+	chdirAndRestore(t, sqliteRepoRoot(t))
+	db := openSQLiteDB(t, filepath.Join(t.TempDir(), "inbox-hot-columns.db"))
+	driver, err := sqlite3migrate.WithInstance(db, &sqlite3migrate.Config{})
+	require.NoError(t, err)
+	m, err := migrate.NewWithDatabaseInstance("file://migrations/sqlite", "sqlite3", driver)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = m.Close() })
+	require.NoError(t, m.Migrate(112))
+	_, err = db.Exec(`INSERT INTO octo_message_inbox(channel_id,message_id,tenant_id,input,state)
+ VALUES ('ch','msg-legacy',1,'{"MessageID":"msg-legacy"}','processing')`)
+	require.NoError(t, err)
+	require.NoError(t, m.Steps(1))
+	version, dirty := sqliteMigrationState(t, db)
+	require.Equal(t, 113, version)
+	require.False(t, dirty)
+	for _, col := range []string{"progress_seq", "ack_digest", "team_claim_id", "reply_plan_state"} {
+		require.True(t, sqliteColumnExists(t, db, "octo_message_inbox", col), col)
+	}
+	for _, idx := range []string{"idx_octo_inbox_team_claim", "idx_octo_inbox_ack_digest", "idx_octo_inbox_progress_seq"} {
+		require.True(t, sqliteIndexExists(t, db, idx), idx)
+	}
+	var progressSeq int64
+	var ackDigest, teamClaimID, replyPlanState string
+	require.NoError(t, db.QueryRow(
+		`SELECT progress_seq, ack_digest, team_claim_id, reply_plan_state FROM octo_message_inbox WHERE channel_id='ch' AND message_id='msg-legacy'`,
+	).Scan(&progressSeq, &ackDigest, &teamClaimID, &replyPlanState))
+	require.Zero(t, progressSeq)
+	require.Empty(t, ackDigest)
+	require.Empty(t, teamClaimID)
+	require.Empty(t, replyPlanState)
+	require.NoError(t, m.Steps(-1))
+	version, dirty = sqliteMigrationState(t, db)
+	require.Equal(t, 112, version)
+	require.False(t, dirty)
+	for _, col := range []string{"progress_seq", "ack_digest", "team_claim_id", "reply_plan_state"} {
+		require.False(t, sqliteColumnExists(t, db, "octo_message_inbox", col), col)
+	}
+	for _, idx := range []string{"idx_octo_inbox_team_claim", "idx_octo_inbox_ack_digest", "idx_octo_inbox_progress_seq"} {
+		require.False(t, sqliteIndexExists(t, db, idx), idx)
+	}
+	var preserved int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM octo_message_inbox WHERE channel_id='ch' AND message_id='msg-legacy'`).Scan(&preserved))
+	require.Equal(t, 1, preserved)
 }

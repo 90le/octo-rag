@@ -12,6 +12,7 @@
 
 ### 改进
 
+- **Octo 收件账本热列拆分与索引化巡检**　通过成对纯新增迁移 PostgreSQL `000197` / SQLite `000113` 为 `octo_message_inbox` 增加运行态热列 `progress_seq`、`ack_digest`、`team_claim_id`、`reply_plan_state` 及复合索引 `idx_octo_inbox_team_claim`、`idx_octo_inbox_ack_digest`、`idx_octo_inbox_progress_seq`（不改写存量数据，兼容旧镜像与历史空列回读）；进度卡 800ms 瞬态编辑改为仅按 `progress_seq` 列级 CAS 递增，消除与 `BindTurnAssistant`、多段计划检查点及转询窗口更新的整包 `input` 写冲突，后台协作租约过期、耗尽重试结算、待确认送达巡检与未关闭进度卡恢复改用索引谓词替代 `input LIKE` 全文扫描。
 - **Octo IM 连接池与回合级鉴权去重优化**　为 Octo Bot API 与 CDN 附件下载启用独立 HTTP/2 Keep-Alive 连接池（保留无跳转、CDN 域名锁定、SSRF 校验与大小上限）；将回合级 `TurnAuthCache` 扩展至普通问答、多段投递、联系人解析、文件投递与私聊转询，在每次真实外部写入前保留强制实时复核并引入单写边界去重（`CheckCompletionEvidence` 不再跨网络/数据库持锁，单段群问答 `/members` 调用降至 ≤3 次、5 段回复降至 ≤6 次，撤权与关闭文件投递保持零发送 fail-closed）；新增联系人批量解析（`POST /v1/bot/users/batch` + 5 分钟有界档案缓存，自动回退 `/v1/bot/user/info`）、卡片能力 5 分钟缓存（HTTP 400/403 立即失效）、群/子区说明 10 秒缓存、仅限进度卡瞬态编辑与输入态心跳的 5 秒只读 `AdmissionTicket`，以及租户级转询目标存在性缓存与 Pub/Sub 活跃期的 WebSocket 租约低频数据库对账。
 - **长任务与文件交付**　知识库更新、重新解析和普通分块统计裁剪不再单独中断已授权的答复。普通裁剪不标记截断。必需证据截断、质量记录 JSON 无效、状态为 `failed` 或超限时仍拒绝交付。来源复核遇到短暂连接故障会有限重试。项目保存或成品登记发生普通存储故障时，保留重新核验通过的正文，分别说明项目副本和附件发送结果。撤权、草稿、停用、手动删除分块或 FAQ 条目、用户停止仍会阻断交付。
 - **IM 文件与原件投递**　可用自然语言索取原件，默认发到当前会话。原件投递引用在本轮持续有效，版本变化时提示重新获取。目录默认逐件发送，单件明确失败时列出文件名并继续，撤权或回执不明立即停止。显式发送的生成文件不再因输入文件名或格式关键词被误拦。
