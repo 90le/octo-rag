@@ -44,7 +44,7 @@ func TestOpenPrivatePreviewPreservesStoredSelection(t *testing.T) {
 	preview, err := svc.OctoPrivatePolicyPreview(ctx, channel, channel, "")
 	require.NoError(t, err)
 	require.Equal(t, []string{"a"}, preview.Policy.KnowledgeIDs)
-	require.Equal(t, []string{"dynamic"}, preview.EffectiveOpenIDs)
+	require.Empty(t, preview.EffectiveOpenIDs)
 	require.Equal(t, []string{"b"}, preview.EffectivePublicIDs)
 	tampered := *channel
 	tampered.KnowledgeBaseID = "b"
@@ -56,5 +56,5 @@ func TestOpenPrivatePreviewPreservesStoredSelection(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, restored.EffectiveOpenIDs)
 	require.Equal(t, []string{"a"}, restored.Policy.KnowledgeIDs)
-	require.NotEqual(t, preview.Token, restored.Token)
+	require.Equal(t, preview.Token, restored.Token)
 }

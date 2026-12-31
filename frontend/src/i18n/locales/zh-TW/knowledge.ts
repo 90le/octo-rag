@@ -486,8 +486,10 @@ export default {
     },
     share: {
       imVisibility: 'IM 可見範圍',
-      imRestricted: '受限（預設）關閉整個空間的 IM 預設存取。群組和子區綁定、子區繼承、私訊綁定及獨立的內部開放知識庫授權仍然有效。',
-      imTenantPublic: '本空間已授權的 IM 使用者預設可讀（僅限已發佈內容，不含草稿，不授予維護權限）',
+      imRestricted: '僅指定群組/機器人可查（含原件）',
+      imRestrictedHint: '預設。僅綁定本庫的群組、子區或私訊機器人可查詢已發佈內容並取得原件。子區可繼承主群組綁定。不含草稿，不授予維護權限。',
+      imTenantPublic: '全員可查（含原件）',
+      imTenantPublicHint: '本空間已授權的 IM 群組、子區和私訊成員均可查詢已發佈內容並取得原件，無須逐一綁定群組。不含草稿，不授予維護權限。',
       imSaveFailed: '無法儲存 IM 可見範圍，請重試',
       description: '將知識庫共享給空間，讓空間成員可以存取和使用',
       hintTitle: '共享說明',

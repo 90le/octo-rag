@@ -145,7 +145,7 @@ func TestIMEffectiveScopeGrants(t *testing.T) {
 	require.Equal(t, []string{}, ids)
 	require.Equal(t, []string{"", "a", "b"}, MergeSortedUniqueIDs([]string{"b", ""}, []string{"a", "b"}))
 	empty := ResolveIMEffectiveScope(IMEffectiveScopeInput{})
-	require.Equal(t, IMEffectiveScope{QueryKnowledgeBaseIDs: []string{}, PublicKnowledgeBaseIDs: []string{}, ManageKnowledgeBaseIDs: []string{}}, empty)
+	require.Equal(t, IMEffectiveScope{QueryKnowledgeBaseIDs: []string{}, OriginalKnowledgeBaseIDs: []string{}, PublicKnowledgeBaseIDs: []string{}, ManageKnowledgeBaseIDs: []string{}}, empty)
 	db, err := gorm.Open(sqlite.Open(":memory:"))
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
@@ -167,23 +167,24 @@ func TestIMEffectiveScopeGrants(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"a", "bound", "z"}, bound.QueryKnowledgeBaseIDs)
 	require.Nil(t, bound.OpenKnowledgeBaseIDs)
-	require.Nil(t, bound.OriginalKnowledgeBaseIDs)
+	require.Equal(t, bound.QueryKnowledgeBaseIDs, bound.OriginalKnowledgeBaseIDs)
 	in.HasOpenScope = true
 	got, err := ResolveIMEffectiveScopeFromDB(ctx, db, 1, in)
 	require.NoError(t, err)
-	require.Equal(t, []string{"a", "open", "y", "z"}, got.QueryKnowledgeBaseIDs)
+	require.Equal(t, []string{"a", "bound", "open", "y", "z"}, got.QueryKnowledgeBaseIDs)
 	require.Equal(t, []string{"a", "z"}, got.PublicKnowledgeBaseIDs)
 	require.Equal(t, []string{"manage", "n"}, got.ManageKnowledgeBaseIDs)
+	require.Equal(t, []string{"open", "y"}, got.OpenKnowledgeBaseIDs)
 	got.QueryKnowledgeBaseIDs[0] = "bad"
 	got.OpenKnowledgeBaseIDs[0] = "bad"
 	got.ManageKnowledgeBaseIDs[0] = "bad"
-	require.Equal(t, []string{"open", "y"}, got.OriginalKnowledgeBaseIDs)
+	require.Equal(t, []string{"a", "bound", "open", "y", "z"}, got.OriginalKnowledgeBaseIDs)
 	require.Equal(t, "a", got.PublicKnowledgeBaseIDs[0])
 	require.Equal(t, []string{"z", "bound", "bound"}, in.BoundQueryIDs)
 	require.Equal(t, []string{"n", "manage", "n"}, in.ManageIDs)
 	require.Equal(t, []string{"y", "open", "y"}, in.OpenQueryIDs)
 	in.OpenQueryIDs = nil
-	require.Equal(t, []string{"stale"}, ResolveIMEffectiveScope(in).QueryKnowledgeBaseIDs)
+	require.Equal(t, []string{"bound", "stale", "z"}, ResolveIMEffectiveScope(in).QueryKnowledgeBaseIDs)
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	_, err = ResolveIMEffectiveScopeFromDB(cancelled, db, 1, in)
@@ -258,4 +259,11 @@ func TestIMAuthoritySnapshotIsolation(t *testing.T) {
 	require.Empty(t, IMSandboxPolicyFromContext(empty))
 	_, hasIdentity := IMWorkspaceIdentityFromContext(empty)
 	require.False(t, hasIdentity)
+}
+
+func TestIMOriginalsLiveMode(t *testing.T) {
+	require.True(t, IsIMOriginalsLiveMode("live"))
+	for _, revision := range []string{"", "LIVE", "live ", "release-1"} {
+		require.False(t, IsIMOriginalsLiveMode(revision))
+	}
 }

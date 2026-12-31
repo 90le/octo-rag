@@ -612,7 +612,7 @@ func workspaceSourceRefsFromResumeSources(
 			!workspaceHash.MatchString(ref.SourceSHA256) || !workspaceHash.MatchString(ref.SHA256) ||
 			ref.Size <= 0 || ref.ImageIndex < 0 || !types.HasIMKnowledgeScope(ctx) ||
 			!types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) ||
-			!checkCurrentIMWorkspaceSource(db.WithContext(ctx), ref, revision) {
+			!checkCurrentIMWorkspaceSource(ctx, db, ref, revision) {
 			return ErrWorkspaceUnavailable
 		}
 		digest, err := types.RecheckIMOriginal(ctx, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
@@ -663,11 +663,8 @@ func workspaceSourceRefsFromResumeSources(
 			return types.KnowledgeOriginalRef{}, ErrWorkspaceUnavailable
 		}
 		originalRef := strings.HasPrefix(source.ResourceRef, "original://")
-		var approved imProjectOpenFile
-		if err := db.WithContext(ctx).Table("octo_open_knowledge_files").
-			Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id = ? AND knowledge_id = ? AND resource_id = ?",
-				scope.TenantID, revision, document.KnowledgeBaseID, document.ID, source.ResourceID).
-			Take(&approved).Error; err != nil || approved.ResourceID != source.ResourceID ||
+		approved, err := workspaceOriginalFile(ctx, db, scope.TenantID, revision, document.KnowledgeBaseID, document.ID, source.ResourceID)
+		if err != nil || approved.ResourceID != source.ResourceID ||
 			approved.KnowledgeBaseID != document.KnowledgeBaseID || approved.KnowledgeID != document.ID ||
 			!workspaceHash.MatchString(approved.SHA256) || !workspaceID(approved.Revision) {
 			return types.KnowledgeOriginalRef{}, ErrWorkspaceUnavailable

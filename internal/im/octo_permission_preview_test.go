@@ -256,11 +256,8 @@ type permissionOpenPort struct {
 	OctoIntegrationPort
 }
 
-func (p permissionOpenPort) ResolveOpenScope(_ context.Context, conn OctoConnectionInfo, channelID, agentID, bot, scopeID string, private bool) (*OctoOpenScope, error) {
-	if conn.TenantID != 7 || conn.AccountID != "account" || channelID != "channel" || agentID != "agent" || bot != "bot" || scopeID != "" || !private {
-		return nil, ErrOctoDenied
-	}
-	return &OctoOpenScope{KnowledgeIDs: []string{"open"}, Revision: "release"}, nil
+func (p permissionOpenPort) ResolveOpenScope(context.Context, OctoConnectionInfo, string, string, string, string, bool) (*OctoOpenScope, error) {
+	panic("native previews must not consult legacy scope")
 }
 
 func TestOctoPermissionPreviewOpenAndPublic(t *testing.T) {
@@ -269,9 +266,9 @@ func TestOctoPermissionPreviewOpenAndPublic(t *testing.T) {
 	cfg := Credentials(`{"account_id":"account","bot_uid":"bot","dm_access_mode":"allowlist","dm_allowlist_uids":["employee"],"dm_knowledge_base_ids":[]}`)
 	require.NoError(t, s.db.Exec("UPDATE im_channels SET credentials=?", []byte(cfg)).Error)
 	s.channels["channel"].Channel.Credentials = cfg
-	live := []string{"open"}
+	live := []string{"public"}
 	a.check = func(*IncomingMessage) (*ExecutionScope, error) {
-		return &ExecutionScope{AccountID: "account", ScopeID: "dm:employee", Revision: "1", KnowledgeBaseIDs: live, OpenOriginals: "release", OriginalKnowledgeBaseIDs: []string{"open"}}, nil
+		return &ExecutionScope{AccountID: "account", ScopeID: "dm:employee", Revision: "1", KnowledgeBaseIDs: live, OpenOriginals: types.IMOriginalsLiveMode, OriginalKnowledgeBaseIDs: live}, nil
 	}
 	check := func(decision string, n int) {
 		t.Helper()
@@ -280,17 +277,16 @@ func TestOctoPermissionPreviewOpenAndPublic(t *testing.T) {
 		require.Equal(t, decision, out.Decision)
 		require.Equal(t, n, out.KnowledgeCount)
 	}
-	check("allowed", 1)
+	check("denied", 0)
 	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id,im_visibility) VALUES ('public',7,'tenant_public')").Error)
-	check("unknown", 0)
-	live = []string{"open", "public"}
-	check("allowed", 2)
-	// The open selection replaces explicit bindings, even when nonempty.
+	check("allowed", 1)
 	cfg = Credentials(`{"account_id":"account","bot_uid":"bot","dm_access_mode":"allowlist","dm_allowlist_uids":["employee"],"dm_knowledge_base_ids":["explicit"]}`)
 	require.NoError(t, s.db.Exec("UPDATE im_channels SET credentials=?", []byte(cfg)).Error)
 	s.channels["channel"].Channel.Credentials = cfg
+	check("unknown", 0)
+	live = []string{"explicit", "public"}
 	check("allowed", 2)
 	require.NoError(t, s.db.Exec("DELETE FROM octo_connections").Error)
 	check("unknown", 0)
-	require.Equal(t, 4, a.reads)
+	require.Equal(t, 3, a.reads)
 }

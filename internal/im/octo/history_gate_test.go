@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	app "github.com/Tencent/WeKnora/internal/application/service"
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -40,7 +41,18 @@ func TestOctoHistorySaveAndEvidence(t *testing.T) {
 			model := &historyGateModel{teamModel: &teamModel{}}
 			files := filesvc.NewLocalFileService(t.TempDir(), "")
 			index := &historyGateIndex{}
-			b := newTeamBot(t, teamScenario{mode: "off", chatOverride: model, index: index, documents: historyGateDocuments{}, files: files})
+			docs := &openManualSource{originalSourceFixture: &originalSourceFixture{}}
+			chunks := &openManualChunks{}
+			b := newTeamBot(t, teamScenario{mode: "off", chatOverride: model, index: index, documents: docs, chunks: chunks, files: files})
+			docs.db = b.adapter.db
+			chunks.repo = repository.NewChunkRepository(docs.db)
+			// Native search revalidates both the published document and the exact indexed chunk.
+			require.NoError(t, docs.db.Exec(`INSERT INTO knowledges(id,tenant_id,knowledge_base_id,title,type,source,parse_status,enable_status,updated_at)
+				VALUES ('sample-manual',1,'kb',?,'file','fixture','completed','enabled',CURRENT_TIMESTAMP)`, manualTitle).Error)
+			require.NoError(t, docs.db.Create(&types.Chunk{
+				TenantID: 1, ID: "sample-chunk", KnowledgeID: "sample-manual", KnowledgeBaseID: "kb",
+				Content: manualAnswer, ChunkType: types.ChunkTypeText, IndexStatus: "ready", IsEnabled: true,
+			}).Error)
 			b.bridge.ConfigureArtifactCollector(app.NewArtifactCollector(nil, files, nil, nil, app.ArtifactCollectorConfig{}))
 			transport := &noUploadTransport{RoundTripper: b.platform}
 			b.adapter.api.http.Transport = transport
@@ -155,17 +167,8 @@ func (s *historyGateIndex) HybridSearch(_ context.Context, kb string, p types.Se
 	}
 	return []*types.SearchResult{{
 		ID: "sample-chunk", KnowledgeID: "sample-manual", KnowledgeTitle: manualTitle,
-		KnowledgeBaseID: kb, Content: manualAnswer, Score: 1,
+		KnowledgeBaseID: kb, Content: manualAnswer, ChunkType: types.ChunkTypeText, Score: 1,
 	}}, nil
-}
-
-type historyGateDocuments struct{ interfaces.KnowledgeService }
-
-func (historyGateDocuments) GetKnowledgeByID(_ context.Context, id string) (*types.Knowledge, error) {
-	if id != "sample-manual" {
-		return nil, fmt.Errorf("unexpected document %q", id)
-	}
-	return &types.Knowledge{ID: id, TenantID: 1, KnowledgeBaseID: "kb", Title: manualTitle, EnableStatus: "enabled"}, nil
 }
 
 type historyGateModel struct {

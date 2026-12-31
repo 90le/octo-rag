@@ -2,7 +2,6 @@ package octo
 
 import (
 	"encoding/json"
-	"slices"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/octointegration"
@@ -19,78 +18,50 @@ type groupMember struct {
 	Role     json.RawMessage `json:"role"`
 }
 
-func openAudience(scope *octointegration.OpenScope, uid string, members []groupMember) bool {
-	if uid == "" || uid == scope.Channel.BotUID || !slices.Contains(scope.Channel.EmployeeUIDs, uid) {
-		return false
-	}
-	if members == nil {
-		return scope.Channel.Private
-	}
-	seen := map[string]bool{}
-	for _, m := range members {
-		if m.UID == "" || seen[m.UID] {
-			return false
-		}
-		seen[m.UID] = true
-		if m.UID == scope.Channel.BotUID && flag(m.Robot) {
-			continue
-		}
-		if (string(m.Robot) != "0" && string(m.Robot) != "false") || !slices.Contains(scope.Channel.EmployeeUIDs, m.UID) {
-			return false
-		}
-	}
-	return seen[uid]
-}
-
-func applyOpen(scope *im.ExecutionScope, open *octointegration.OpenScope) {
-	if open == nil {
-		return
-	}
-	resolved := types.ResolveIMEffectiveScope(scopeInput(scope.KnowledgeBaseIDs, scope.ManageKnowledgeBaseIDs, open))
-	applyResolvedScope(scope, resolved, open)
-}
-
-func scopeInput(bound, managed []string, open *octointegration.OpenScope) types.IMEffectiveScopeInput {
-	in := types.IMEffectiveScopeInput{BoundQueryIDs: bound, ManageIDs: managed, HasOpenScope: open != nil}
-	if open != nil {
-		in.OpenQueryIDs = open.KnowledgeIDs
-	}
-	return in
-}
-
-func applyResolvedScope(scope *im.ExecutionScope, resolved types.IMEffectiveScope, open *octointegration.OpenScope) {
+func applyResolvedScope(scope *im.ExecutionScope, resolved types.IMEffectiveScope, config map[string]any, private bool) {
 	scope.KnowledgeBaseIDs = resolved.QueryKnowledgeBaseIDs
 	scope.OriginalKnowledgeBaseIDs = resolved.OriginalKnowledgeBaseIDs
 	scope.ManageKnowledgeBaseIDs = resolved.ManageKnowledgeBaseIDs
-	if open == nil {
-		return
+	scope.OriginalAudience = nil
+	scope.OpenOriginals = ""
+	scope.AllowOriginalDelivery = false
+	if len(scope.OriginalKnowledgeBaseIDs) > 0 {
+		scope.OpenOriginals = types.IMOriginalsLiveMode
+		scope.AllowOriginalDelivery = !octointegration.OriginalDeliveryBlocked(config, private)
 	}
-	scope.Revision += ":open:" + open.Revision
-	scope.OpenOriginals = open.Revision
 }
 
-// validOpenThread requires every subarea member to be in the already verified
-// parent roster. The native thread endpoint can omit the robot flag.
-func validOpenThread(open *octointegration.OpenScope, parent, thread []groupMember) bool {
-	group := map[string]bool{}
-	for _, member := range parent {
-		group[member.UID] = true
+// Native thread membership may omit the robot flag. In that case rely on
+// the verified parent group to exclude bots from pickup recipients.
+func originalAudience(bot string, parent, audience []groupMember, thread bool) []string {
+	isHuman := func(m groupMember) bool {
+		return string(m.Robot) == "0" || string(m.Robot) == "false"
 	}
-	seen := map[string]bool{}
-	for _, m := range thread {
-		if !group[m.UID] || seen[m.UID] || m.UID == "" {
-			return false
-		}
-		seen[m.UID] = true
-		if m.UID == open.Channel.BotUID {
-			if len(m.Robot) > 0 && !flag(m.Robot) {
-				return false
-			}
+	members := make(map[string]bool, len(parent))
+	disqualified := make(map[string]bool)
+	for _, m := range parent {
+		if m.UID == "" {
 			continue
 		}
-		if !slices.Contains(open.Channel.EmployeeUIDs, m.UID) || (len(m.Robot) > 0 && string(m.Robot) != "false" && string(m.Robot) != "0") {
-			return false
+		members[m.UID] = true
+		if !isHuman(m) {
+			disqualified[m.UID] = true
 		}
 	}
-	return len(seen) > 0
+	// A conflicting flag anywhere in either response overrides a human
+	// flag, including when the conflicting entry comes after the first match.
+	for _, m := range audience {
+		if m.UID != "" && !isHuman(m) && !(thread && len(m.Robot) == 0) {
+			disqualified[m.UID] = true
+		}
+	}
+	seen := make(map[string]bool)
+	var ids []string
+	for _, m := range audience {
+		if m.UID != bot && members[m.UID] && !disqualified[m.UID] && !seen[m.UID] {
+			seen[m.UID] = true
+			ids = append(ids, m.UID)
+		}
+	}
+	return ids
 }

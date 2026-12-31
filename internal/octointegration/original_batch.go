@@ -11,7 +11,7 @@ import (
 // CheckOriginalBatch verifies every retained logical source in bounded queries.
 // Identical hashes never transfer authorization between documents.
 func (s *Store) CheckOriginalBatch(ctx context.Context, tenant uint64, rev, kb string, refs []types.OriginalBatchEntry) error {
-	if len(refs) == 0 || tenant == 0 || rev == "" || kb == "" {
+	if s == nil || s.db == nil || len(refs) == 0 || tenant == 0 || rev == "" || kb == "" {
 		return ErrInvalid
 	}
 	db := s.db.WithContext(ctx)
@@ -29,6 +29,21 @@ func (s *Store) CheckOriginalBatch(ctx context.Context, tenant uint64, rev, kb s
 		return ErrInvalid
 	}
 	for ids := range slices.Chunk(keys, 200) {
+		if types.IsIMOriginalsLiveMode(rev) {
+			files, err := liveOriginalFiles(ctx, db, tenant, kb, ids, nil)
+			if err != nil || len(files) != len(ids) {
+				return ErrInvalid
+			}
+			for _, f := range files {
+				entry := expected[f.KnowledgeID]
+				r := entry.Ref
+				if f.doc == nil || f.doc.FolderPath != entry.Folder || f.Revision != r.SourceRevision || f.SHA256 != r.SHA256 ||
+					f.ResourceID != r.ResourceID || f.DistributionName() != r.Name {
+					return ErrInvalid
+				}
+			}
+			continue
+		}
 		var prior []OpenFile
 		if err := db.Table("octo_open_knowledge_files").Where("tenant_id=? AND policy_revision=? AND knowledge_base_id=? AND knowledge_id IN ?", tenant, rev, kb, ids).Find(&prior).Error; err != nil || len(prior) != len(ids) {
 			return ErrInvalid

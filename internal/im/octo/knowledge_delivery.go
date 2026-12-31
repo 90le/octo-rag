@@ -196,7 +196,8 @@ func (a *Adapter) originalTarget(ctx context.Context, in *im.IncomingMessage, or
 }
 
 func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.IncomingMessage, text string, order originalOrder, ref types.KnowledgeOriginalRef) error {
-	if ctx.Err() != nil || a.db == nil || ref.TenantID != a.tenantID || ref.PolicyRevision == "" || ref.Kind != "original" {
+	if ctx.Err() != nil || a.db == nil || ref.TenantID != a.tenantID || ref.PolicyRevision == "" ||
+		(ref.Kind != "original" && !(types.IsIMOriginalsLiveMode(ref.PolicyRevision) && ref.Kind == "markdown_export")) {
 		return im.ErrScopeDenied
 	}
 	hash, err := types.RecheckIMOriginal(ctx, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
@@ -224,6 +225,9 @@ func (a *Adapter) verifyOriginalOrder(ctx context.Context, in, target *im.Incomi
 }
 
 func (a *Adapter) uniqueOriginal(ctx context.Context, source *im.ExecutionScope, text string, dm bool, order originalOrder, ref types.KnowledgeOriginalRef) bool {
+	if types.IsIMOriginalsLiveMode(ref.PolicyRevision) {
+		return a.uniqueLiveOriginal(ctx, source.OriginalKnowledgeBaseIDs, text, dm, order, ref)
+	}
 	rows, err := a.db.WithContext(ctx).Table("octo_open_knowledge_files").
 		Select("knowledge_base_id, knowledge_id, resource_id, revision, sha256, name").
 		Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id IN ? AND resource_id <> '' AND sha256 <> ''", a.tenantID, ref.PolicyRevision, source.OriginalKnowledgeBaseIDs).Rows()
@@ -249,6 +253,55 @@ func (a *Adapter) uniqueOriginal(ctx context.Context, source *im.ExecutionScope,
 		found = true
 	}
 	return found && rows.Err() == nil
+}
+
+// Resolve names across the entire admitted scope, not just the model's chosen KB.
+// Stream candidates and only look up the exact source after closing the cursor.
+func (a *Adapter) uniqueLiveOriginal(ctx context.Context, ids []string, text string, dm bool, order originalOrder, ref types.KnowledgeOriginalRef) bool {
+	db := a.db.WithContext(ctx)
+	libraries := db.Table("knowledge_bases").Select("id").
+		Where("tenant_id = ? AND id IN ? AND type IN ? AND is_temporary = FALSE AND deleted_at IS NULL",
+			a.tenantID, ids, []string{"", "document"})
+	rows, err := db.Model(&types.Knowledge{}).
+		Select("id,tenant_id,knowledge_base_id,title,type,channel,parse_status,enable_status,file_name,file_hash,metadata,updated_at,octo_lifecycle,octo_content_revision").
+		Where("tenant_id = ? AND knowledge_base_id IN (?) AND enable_status = ? AND deleted_at IS NULL",
+			a.tenantID, libraries, "enabled").Where("type IS NULL OR type <> ?", "url").Rows()
+	if err != nil {
+		return false
+	}
+	defer func() { _ = rows.Close() }()
+	found := false
+	for rows.Next() {
+		var k types.Knowledge
+		if db.ScanRows(rows, &k) != nil {
+			return false
+		}
+		if !types.IsCurrentReferenceDocument(&k) {
+			continue
+		}
+		file := octointegration.OpenFile{Name: k.FileName}
+		if file.Name == "" {
+			file.Name = k.Title
+		}
+		if k.IsManual() {
+			file.Name = (octointegration.OpenFile{Name: k.Title}).DistributionName() + ".md"
+		}
+		name := file.DistributionName()
+		candidate, ok := parseOriginalOrder(text, name, dm)
+		if !ok {
+			continue
+		}
+		if found || candidate != order || name != ref.Name || k.KnowledgeBaseID != ref.KnowledgeBaseID || k.ID != ref.KnowledgeID {
+			return false
+		}
+		found = true
+	}
+	if err := rows.Close(); err != nil || !found || rows.Err() != nil {
+		return false
+	}
+	f, err := octointegration.NewStore(a.db).LiveOriginal(ctx, a.tenantID, ref.KnowledgeBaseID, ref.KnowledgeID)
+	return err == nil && f.DistributionName() == ref.Name && f.ResourceID == ref.ResourceID &&
+		f.Revision == ref.SourceRevision && f.SHA256 == ref.SourceSHA256
 }
 
 // DeliverKnowledgeOriginal uses the existing native upload, delivery journal

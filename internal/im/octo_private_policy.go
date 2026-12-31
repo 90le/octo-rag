@@ -226,9 +226,9 @@ func (s *Service) previewDMFriend(ctx context.Context, conn OctoConnectionInfo, 
 	return s.integrationPort().CheckDMFriend(ctx, conn, uid)
 }
 
-// privatePreviewOpenScope resolves the same channel and agent selection for
-// both previews. A failed lookup must not fall back to explicit bindings.
-func (s *Service) privatePreviewOpenScope(ctx context.Context, channel *IMChannel, account, bot string) (*OctoConnectionInfo, *OctoOpenScope, error) {
+// Both preview callers retain the legacy signature. Only native connection
+// identity participates in admission, never the old employee roster.
+func (s *Service) privatePreviewOpenScope(ctx context.Context, channel *IMChannel, account, _ string) (*OctoConnectionInfo, *OctoOpenScope, error) {
 	port := s.integrationPort()
 	conn, err := port.GetConnection(ctx, channel.TenantID, account)
 	if err != nil {
@@ -237,17 +237,11 @@ func (s *Service) privatePreviewOpenScope(ctx context.Context, channel *IMChanne
 	if conn == nil || conn.TenantID != channel.TenantID || conn.AccountID != account {
 		return nil, nil, ErrOctoPrivateInvalid
 	}
-	open, err := port.ResolveOpenScope(ctx, *conn, channel.ID, channel.AgentID, bot, "", true)
-	return conn, open, err
+	return conn, nil, nil
 }
 
-// Only the explicit policy is persisted. Resolve public and open grants afresh.
-func (s *Service) resolvePrivatePreviewScope(ctx context.Context, tenant uint64, explicit []string, open *OctoOpenScope) (types.IMEffectiveScope, error) {
-	in := types.IMEffectiveScopeInput{BoundQueryIDs: explicit, HasOpenScope: open != nil}
-	if open != nil {
-		in.OpenQueryIDs = open.KnowledgeIDs
-	}
-	return types.ResolveIMEffectiveScopeFromDB(ctx, s.db, tenant, in)
+func (s *Service) resolvePrivatePreviewScope(ctx context.Context, tenant uint64, explicit []string, _ *OctoOpenScope) (types.IMEffectiveScope, error) {
+	return types.ResolveIMEffectiveScopeFromDB(ctx, s.db, tenant, types.IMEffectiveScopeInput{BoundQueryIDs: explicit})
 }
 
 func (s *Service) previewOctoPrivatePolicy(
@@ -283,15 +277,10 @@ func (s *Service) previewOctoPrivatePolicy(
 		return out, err
 	}
 	conn := *connPtr
-	originalPolicy := p
 	out.OwnerUID = conn.VerifiedOwnerUID(bot)
 	resolved, err := s.resolvePrivatePreviewScope(ctx, proposed.TenantID, p.KnowledgeIDs, open)
 	if err != nil {
 		return out, err
-	}
-	if open != nil {
-		p.KnowledgeIDs = resolved.OpenKnowledgeBaseIDs
-		out.EffectiveOpenIDs = resolved.OpenKnowledgeBaseIDs
 	}
 	effectiveIDs := resolved.QueryKnowledgeBaseIDs
 	publicIDs := resolved.PublicKnowledgeBaseIDs
@@ -302,17 +291,17 @@ func (s *Service) previewOctoPrivatePolicy(
 	case len(effectiveIDs) == 0 &&
 		(p.needsVerifiedCreator() || (p.Mode == octoPrivateList && len(p.AllowedUIDs) > 0)):
 		out.Problem = "no_knowledge"
-	case len(originalPolicy.KnowledgeIDs) > 0 && (p.Mode != octoPrivateDisabled || open != nil):
+	case len(p.KnowledgeIDs) > 0 && p.Mode != octoPrivateDisabled:
 		if s.db == nil {
 			return out, ErrOctoPrivateInvalid
 		}
 		var count int64
 		if err := s.db.WithContext(ctx).Table("knowledge_bases").
-			Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", proposed.TenantID, originalPolicy.KnowledgeIDs).
+			Where("tenant_id = ? AND id IN ? AND deleted_at IS NULL", proposed.TenantID, p.KnowledgeIDs).
 			Count(&count).Error; err != nil {
 			return out, err
 		}
-		if count != int64(len(originalPolicy.KnowledgeIDs)) {
+		if count != int64(len(p.KnowledgeIDs)) {
 			out.Problem = "invalid_knowledge"
 		}
 	}
@@ -326,9 +315,6 @@ func (s *Service) previewOctoPrivatePolicy(
 			return checkFriend(ctx, conn, uid)
 		})
 	}
-	if open != nil && uid != "" && !slices.Contains(open.Channel.EmployeeUIDs, uid) {
-		out.Decision = "not_allowed"
-	}
 	if out.Problem != "" {
 		if out.Decision == "allowed" || out.Decision == "friend_unavailable" {
 			out.Decision = out.Problem
@@ -336,7 +322,7 @@ func (s *Service) previewOctoPrivatePolicy(
 		return out, nil
 	}
 	// Only the digest leaves the server; neither credentials nor ciphertext do.
-	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, originalPolicy, p, publicIDs, conn.OpenKnowledgeRevision}
+	stamp := []any{proposed.TenantID, account, bot, conn.Token, out.OwnerUID, p, publicIDs}
 	if current != nil {
 		stamp = append(stamp, current.ID, current.UpdatedAt, current.Credentials)
 	}

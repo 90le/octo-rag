@@ -1377,8 +1377,10 @@ export default {
     },
     share: {
       imVisibility: 'IM visibility',
-      imRestricted: 'Restricted (default) disables workspace-wide IM access. Group and subarea bindings, inherited access, direct chat bindings and separate internal knowledge grants remain in effect.',
-      imTenantPublic: 'All authorized IM users in this workspace can read published content. Drafts are excluded. No maintenance permissions are granted.',
+      imRestricted: 'Assigned groups & bots only (with originals)',
+      imRestrictedHint: 'Default. Only linked groups, subareas and direct chat bots can search published content and retrieve originals. Subareas can inherit group access. Drafts and maintenance rights are excluded.',
+      imTenantPublic: 'All authorized members (with originals)',
+      imTenantPublicHint: 'Authorized members in groups, subareas and direct chats in this workspace can search published content and retrieve originals without individual bindings. Drafts and maintenance rights are excluded.',
       imSaveFailed: 'Could not save IM visibility. Please try again.',
       description: 'Share the knowledge base with spaces so members can access and use it',
       hintTitle: 'Sharing notes',

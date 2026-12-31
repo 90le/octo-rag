@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/octocontract"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -25,6 +26,26 @@ func (h *Handler) WithOpenFileSource(source openFileSource) *Handler {
 type boundOpenResource struct {
 	types.StoredResource `gorm:"embedded"`
 	OwnerID              string
+}
+
+func boundOriginalResources(db *gorm.DB, tenant uint64, keys []string) (map[[2]string]types.StoredResource, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	var rows []boundOpenResource
+	err := db.Table("resources r").Select("r.*, b.owner_id").
+		Joins("JOIN resource_bindings b ON b.resource_id = r.id AND b.tenant_id = r.tenant_id").
+		Where("r.tenant_id = ? AND r.state = ? AND r.deleted_at IS NULL AND r.expires_at IS NULL AND r.lifecycle = ?", tenant, types.ResourceStateActive, types.ResourceLifecyclePersistent).
+		Where("b.owner_type = ? AND b.relation = ? AND b.owner_id IN ?", types.ResourceOwnerKnowledge, types.ResourceRelationSourceFile, keys).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	resources := map[[2]string]types.StoredResource{}
+	for _, r := range rows {
+		resources[[2]string{r.OwnerID, r.Handle}] = r.StoredResource
+	}
+	return resources, nil
 }
 
 // Restrict each batch to authorized knowledge IDs and source bindings.
@@ -62,18 +83,9 @@ func openFiles(db *gorm.DB, tenant uint64, ids []string, source openFileSource, 
 				keys = append(keys, k.ID)
 			}
 		}
-		var rows []boundOpenResource
-		err := db.Table("resources r").Select("r.*, b.owner_id").
-			Joins("JOIN resource_bindings b ON b.resource_id = r.id AND b.tenant_id = r.tenant_id").
-			Where("r.tenant_id = ? AND r.state = ? AND r.deleted_at IS NULL AND r.expires_at IS NULL AND r.lifecycle = ?", tenant, types.ResourceStateActive, types.ResourceLifecyclePersistent).
-			Where("b.owner_type = ? AND b.relation = ? AND b.owner_id IN ?", types.ResourceOwnerKnowledge, types.ResourceRelationSourceFile, keys).
-			Scan(&rows).Error
+		resources, err := boundOriginalResources(db, tenant, keys)
 		if err != nil {
 			return err
-		}
-		resources := map[[2]string]types.StoredResource{}
-		for _, r := range rows {
-			resources[[2]string{r.OwnerID, r.Handle}] = r.StoredResource
 		}
 		for _, k := range docs {
 			if !types.IsCurrentReferenceDocument(&k) {
@@ -185,11 +197,139 @@ func writeOpenFiles(tx *gorm.DB, tenant uint64, revision string, files []OpenFil
 	return nil
 }
 
-// CheckOpenOriginal resolves one pinned object after the caller has verified
-// the live channel, employee, selected KB and document scope.
+type liveOriginal struct {
+	OpenFile
+	doc *types.Knowledge
+}
+
+// Only resolve the requested documents, including when rechecking a large batch.
+// Never use a caller's prior digest as a substitute for a current source binding.
+func liveOriginalFiles(ctx context.Context, db *gorm.DB, tenant uint64, kb string, ids []string, src openFileSource) ([]liveOriginal, error) {
+	if tenant == 0 || kb == "" || len(ids) == 0 || !types.IMOriginalScopeAllows(ctx, kb) {
+		return nil, types.ErrOriginalNotReleased
+	}
+	db = db.WithContext(ctx)
+	var docs []types.Knowledge
+	err := db.Where("tenant_id = ? AND knowledge_base_id = ? AND id IN ? AND enable_status = ?", tenant, kb, ids, "enabled").
+		Where("knowledge_base_id IN (?)", openLibraries(db, tenant).Select("id")).Find(&docs).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(docs) != len(ids) {
+		return nil, types.ErrOriginalNotReleased
+	}
+	var bound []string
+	for i := range docs {
+		k := &docs[i]
+		if k.Type == "url" || !types.IsCurrentReferenceDocument(k) {
+			return nil, types.ErrOriginalNotReleased
+		}
+		if _, ok := types.ParseResourcePath(k.FilePath); ok && !k.IsManual() {
+			bound = append(bound, k.ID)
+		}
+	}
+	resources, err := boundOriginalResources(db, tenant, bound)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]liveOriginal, 0, len(docs))
+	for i := range docs {
+		k := &docs[i]
+		handle, _ := types.ParseResourcePath(k.FilePath)
+		f, err := liveSourceFile(ctx, k, resources[[2]string{k.ID, handle}], src)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, liveOriginal{f, k})
+	}
+	return files, nil
+}
+
+func validOriginalDigest(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func liveSourceFile(ctx context.Context, k *types.Knowledge, res types.StoredResource, src openFileSource) (OpenFile, error) {
+	f := OpenFile{KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeID: k.ID, Name: k.FileName, Revision: types.KnowledgeDistributionFingerprint(k)}
+	if f.Name == "" {
+		f.Name = k.Title
+	}
+	switch {
+	case k.IsManual():
+		meta, err := k.ManualMetadata()
+		if err != nil || meta == nil || meta.Status != types.ManualKnowledgeStatusPublish {
+			return OpenFile{}, types.ErrOriginalNotReleased
+		}
+		sum := sha256.Sum256([]byte(meta.Content))
+		f.ResourceID, f.SHA256 = manualExport, hex.EncodeToString(sum[:])
+		f.Name = originalName(k.Title) + ".md"
+		f.Revision = digestOpen([]any{f.Revision, meta.Version, f.SHA256})
+	case res.ID != "" && res.Size > 0:
+		f.ResourceID = res.ID
+		f.Revision = digestOpen([]any{f.Revision, res.ID, res.LocationHash, res.Size, res.UpdatedAt.UTC().UnixMicro()})
+		f.SHA256 = res.ContentHash
+		if !validOriginalDigest(f.SHA256) && src != nil {
+			res.ContentHash = ""
+			sum, err := openResourceDigest(ctx, k.TenantID, f, res, src, OpenFile{})
+			if err != nil {
+				return OpenFile{}, err
+			}
+			f.SHA256 = sum
+		} else if f.SHA256 == "" {
+			f.SHA256 = k.FileHash
+		}
+	case trustedLegacySource(k):
+		f.ResourceID, f.SHA256 = legacySource, k.FileHash
+		f.Revision = digestOpen([]any{f.Revision, k.FilePath})
+		if !validOriginalDigest(f.SHA256) && src != nil {
+			sum, _, err := copyKnowledgeBytes(ctx, src, k, io.Discard)
+			if err != nil {
+				return OpenFile{}, err
+			}
+			f.SHA256 = sum
+		}
+	default:
+		return OpenFile{}, types.ErrOriginalNotReleased
+	}
+	if !validOriginalDigest(f.SHA256) {
+		return OpenFile{}, types.ErrOriginalNotReleased
+	}
+	f.SHA256 = strings.ToLower(f.SHA256)
+	return f, nil
+}
+
+// LiveOriginal returns current distribution metadata after native KB authorization.
+func (s *Store) LiveOriginal(ctx context.Context, tenant uint64, kbID, docID string) (OpenFile, error) {
+	if s == nil || s.db == nil {
+		return OpenFile{}, ErrInvalid
+	}
+	files, err := liveOriginalFiles(ctx, s.db, tenant, kbID, []string{docID}, nil)
+	if err != nil {
+		return OpenFile{}, err
+	}
+	return files[0].OpenFile, nil
+}
+
+// CheckOpenOriginal rechecks the source after the caller has verified the native scope.
 func (s *Store) CheckOpenOriginal(ctx context.Context, tenant uint64, revision, kbID, docID, resourceID string) (string, error) {
-	if tenant == 0 || revision == "" || kbID == "" || docID == "" || resourceID == "" {
+	if s == nil || s.db == nil || tenant == 0 || revision == "" || kbID == "" || docID == "" || resourceID == "" {
 		return "", ErrInvalid
+	}
+	if types.IsIMOriginalsLiveMode(revision) {
+		files, err := liveOriginalFiles(ctx, s.db, tenant, kbID, []string{docID}, nil)
+		if err != nil {
+			return "", err
+		}
+		f := files[0]
+		// Document proofs can carry the current path instead of the storage ID.
+		if resourceID != f.ResourceID && (f.doc.IsManual() || resourceID != f.doc.FilePath) {
+			return "", ErrInvalid
+		}
+		return f.SHA256, nil
 	}
 	db := s.db.WithContext(ctx)
 	var approved OpenFile
@@ -225,6 +365,13 @@ func (s *Store) VerifyOpenOriginalDigest(
 	if s == nil || s.db == nil || tenant == 0 || revision == "" || kbID == "" || docID == "" ||
 		resourceID == "" || len(wantDigest) != 64 {
 		return ErrInvalid
+	}
+	if types.IsIMOriginalsLiveMode(revision) {
+		got, err := s.CheckOpenOriginal(ctx, tenant, revision, kbID, docID, resourceID)
+		if err != nil || got != wantDigest {
+			return ErrInvalid
+		}
+		return nil
 	}
 	db := s.db.WithContext(ctx)
 	handle, resourceBound := types.ParseResourcePath(resourceID)

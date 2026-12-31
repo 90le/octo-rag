@@ -104,7 +104,7 @@ func (s *agentService) resumeOriginalSourceCurrent(ctx context.Context, source t
 		TenantID: tenant, KnowledgeBaseID: source.KnowledgeBaseID, KnowledgeID: source.KnowledgeID,
 		ResourceID: source.ResourceID, SourceRevision: source.DocumentRevision, SourceSHA256: source.Digest,
 	}
-	if !checkCurrentIMWorkspaceSource(s.db, ref, revision) {
+	if !checkCurrentIMWorkspaceSource(ctx, s.db, ref, revision) {
 		return false
 	}
 	current, err := types.RecheckIMOriginal(ctx, source.KnowledgeBaseID, source.KnowledgeID, source.ResourceID)

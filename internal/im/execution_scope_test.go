@@ -436,6 +436,8 @@ func TestExecutionScopeValidationAndSnapshot(t *testing.T) {
 		{Revision: "r", CanManageScope: true, ManageKnowledgeBaseIDs: []string{""}},
 		{Revision: "r", KnowledgeBaseIDs: []string{"kb"}, OriginalKnowledgeBaseIDs: []string{"kb"}},
 		{Revision: "r", KnowledgeBaseIDs: []string{"kb"}, OriginalKnowledgeBaseIDs: []string{"other"}, OpenOriginals: "rev"},
+		{Revision: "r", KnowledgeBaseIDs: []string{"kb", "other"}, OriginalKnowledgeBaseIDs: []string{"kb"}, OpenOriginals: types.IMOriginalsLiveMode},
+		{Revision: "r", CanManageScope: true, ManageKnowledgeBaseIDs: []string{"kb"}, OpenOriginals: types.IMOriginalsLiveMode},
 	} {
 		_, err := s.ValidateAndClone()
 		require.ErrorIs(t, err, ErrScopeDenied)

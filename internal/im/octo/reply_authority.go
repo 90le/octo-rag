@@ -1,10 +1,15 @@
 package octo
 
 import (
+	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/Tencent/WeKnora/internal/types"
+	"gorm.io/gorm"
 )
 
 func encodeAuthority(scope *im.ExecutionScope) string { b, _ := json.Marshal(scope); return string(b) }
@@ -27,6 +32,23 @@ func permitsScopeRevision(oldRev, curRev string) bool {
 	return true
 }
 
+// Only a native confirmation of this sender's completed operation can
+// account for a removed binding. Never use the original question as proof.
+func completedUnbindKB(ctx context.Context, db *gorm.DB, tenant uint64, channel string, msg *im.IncomingMessage, scope *im.ExecutionScope) string {
+	id, cancel, ok := octobusiness.Confirmation(msg.Extra["octo_command_text"])
+	if !ok || cancel || msg.MessageID == "" {
+		return ""
+	}
+	var op octobusiness.Proposal
+	err := db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND account_id = ? AND scope_id = ? AND user_id = ?",
+		tenant, channel, scope.AccountID, scope.ScopeID, msg.UserID).
+		Where("id = ? AND action = ? AND status = ?", id, "unbind", "completed").Take(&op).Error
+	if err != nil || op.SourceMessageID == msg.MessageID || !slices.Contains(scope.ManageKnowledgeBaseIDs, op.KnowledgeBaseID) {
+		return ""
+	}
+	return op.KnowledgeBaseID
+}
+
 // Successful management can add a KB or remove only its query binding while
 // retaining the administrator's asset grant. That must not hide the receipt.
 // Loss of any knowledge used to produce an answer still rejects deferred output.
@@ -39,6 +61,17 @@ func permitsReply(authority string, current *im.ExecutionScope) bool {
 		!permitsScopeRevision(old.Revision, current.Revision) {
 		return false
 	}
+	// The confirmation has no document body. Exempt only the binding it
+	// removed, never another KB, a normal answer or a file delivery.
+	if id := current.CompletedUnbindKB; id != "" && old.CanManageScope && current.CanManageScope &&
+		types.IsIMOriginalsLiveMode(old.OpenOriginals) && slices.Contains(old.ManageKnowledgeBaseIDs, id) &&
+		slices.Contains(old.OriginalKnowledgeBaseIDs, id) && !slices.Contains(current.KnowledgeBaseIDs, id) {
+		old.OriginalKnowledgeBaseIDs = slices.DeleteFunc(old.OriginalKnowledgeBaseIDs, func(kb string) bool { return kb == id })
+		if len(old.OriginalKnowledgeBaseIDs) == 0 && len(current.KnowledgeBaseIDs) == 0 {
+			old.OpenOriginals = ""
+			old.AllowOriginalDelivery = false
+		}
+	}
 	if (old.OpenOriginals != "" || len(old.OriginalKnowledgeBaseIDs) > 0) &&
 		(strings.TrimSpace(current.OpenOriginals) == "" || !subset(old.OriginalKnowledgeBaseIDs, current.OriginalKnowledgeBaseIDs)) {
 		return false
@@ -46,6 +79,9 @@ func permitsReply(authority string, current *im.ExecutionScope) bool {
 	// An answer may contain external evidence fetched while this grant existed.
 	// Do not deliver it after an administrator revokes public web access.
 	if old.AllowPublicWeb && !current.AllowPublicWeb {
+		return false
+	}
+	if (old.AllowFileDelivery && !current.AllowFileDelivery) || (old.AllowOriginalDelivery && !current.AllowOriginalDelivery) {
 		return false
 	}
 	if old.AllowProject && !current.AllowProject {

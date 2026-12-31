@@ -202,17 +202,10 @@ func octoManagementRevision(values ...any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// checkPublishedWorkspaceSource keeps the Octo release tables and original
-// reader behind the existing integration adapter. The workspace checks the
-// caller first; the adapter then checks the exact release within the same tx.
+// Web reads pin the release recorded by the project. A live reference
+// still has to match the exact document, resource, version and digest.
 func checkPublishedWorkspaceSource(ctx context.Context, tx *gorm.DB, ref types.KnowledgeOriginalRef) bool {
-	var count int64
-	if tx.Model(&octointegration.OpenKnowledgePolicy{}).Where("tenant_id = ? AND revision = ?", ref.TenantID, ref.PolicyRevision).Count(&count).Error != nil || count != 1 {
-		return false
-	}
-	var approved octointegration.OpenFile
-	if tx.Table("octo_open_knowledge_files").Where("tenant_id = ? AND policy_revision = ? AND knowledge_id = ?", ref.TenantID, ref.PolicyRevision, ref.KnowledgeID).Take(&approved).Error != nil ||
-		approved.Revision != ref.SourceRevision || approved.ResourceID != ref.ResourceID || approved.KnowledgeBaseID != ref.KnowledgeBaseID || approved.SHA256 != ref.SourceSHA256 {
+	if !checkCurrentIMWorkspaceSource(ctx, tx, ref, ref.PolicyRevision) {
 		return false
 	}
 	sha, err := octointegration.NewStore(tx).CheckOpenOriginal(ctx, ref.TenantID, ref.PolicyRevision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
@@ -222,26 +215,35 @@ func checkPublishedWorkspaceSource(ctx context.Context, tx *gorm.DB, ref types.K
 // IM project recovery follows the live approved release rather than pinning a
 // tenant-wide policy revision. The source must still be the same stable
 // document/resource and version with identical bytes in the current release.
-func checkCurrentIMWorkspaceSource(tx *gorm.DB, ref types.KnowledgeOriginalRef, revision string) bool {
-	if tx == nil || revision == "" || ref.TenantID == 0 || ref.KnowledgeBaseID == "" ||
+func checkCurrentIMWorkspaceSource(ctx context.Context, tx *gorm.DB, ref types.KnowledgeOriginalRef, revision string) bool {
+	if ctx == nil || ctx.Err() != nil || tx == nil || revision == "" || ref.TenantID == 0 || ref.KnowledgeBaseID == "" ||
 		ref.KnowledgeID == "" || ref.ResourceID == "" || ref.SourceRevision == "" || ref.SourceSHA256 == "" {
 		return false
 	}
-	var count int64
-	if tx.Model(&octointegration.OpenKnowledgePolicy{}).
-		Where("tenant_id = ? AND revision = ?", ref.TenantID, revision).Count(&count).Error != nil || count != 1 {
-		return false
+	if !types.IsIMOriginalsLiveMode(revision) {
+		var count int64
+		if tx.WithContext(ctx).Model(&octointegration.OpenKnowledgePolicy{}).
+			Where("tenant_id = ? AND revision = ?", ref.TenantID, revision).Count(&count).Error != nil || count != 1 {
+			return false
+		}
 	}
-	var current octointegration.OpenFile
-	if tx.Table("octo_open_knowledge_files").
-		Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id = ? AND knowledge_id = ? AND resource_id = ?",
-			ref.TenantID, revision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID).
-		Take(&current).Error != nil {
-		return false
-	}
-	return current.Revision == ref.SourceRevision && current.ResourceID == ref.ResourceID &&
+	current, err := workspaceOriginalFile(ctx, tx, ref.TenantID, revision, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
+	return err == nil && current.Revision == ref.SourceRevision && current.ResourceID == ref.ResourceID &&
 		current.KnowledgeBaseID == ref.KnowledgeBaseID && current.KnowledgeID == ref.KnowledgeID &&
 		current.SHA256 == ref.SourceSHA256
+}
+
+// Keep both original lookup modes behind the knowledge-service adapter.
+func workspaceOriginalFile(ctx context.Context, tx *gorm.DB, tenant uint64, revision, kb, doc, resource string) (imProjectOpenFile, error) {
+	if types.IsIMOriginalsLiveMode(revision) {
+		file, err := octointegration.NewStore(tx).LiveOriginal(ctx, tenant, kb, doc)
+		return imProjectOpenFile(file), err
+	}
+	var file imProjectOpenFile
+	err := tx.WithContext(ctx).Table("octo_open_knowledge_files").
+		Where("tenant_id = ? AND policy_revision = ? AND knowledge_base_id = ? AND knowledge_id = ? AND resource_id = ?",
+			tenant, revision, kb, doc, resource).Take(&file).Error
+	return file, err
 }
 
 // Knowledge-service project provenance hooks stay in this adapter file, which
