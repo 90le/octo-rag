@@ -1028,7 +1028,8 @@ func (e *AgentEngine) runReActIteration(
 
 	// Graceful wrap-up nudge on long-running turns so the model finishes and
 	// verifies deliverables in /workspace/output/ instead of hitting the hard cap mid-task.
-	if e.config != nil && e.config.MaxIterations >= 12 && round == e.config.MaxIterations-1 {
+	if !guards.workspaceWrapUp && !guards.progressWrapUpPending &&
+		e.config != nil && e.config.MaxIterations >= 12 && round == e.config.MaxIterations-1 {
 		*messagesPtr = append(*messagesPtr, chat.Message{
 			Role: "user",
 			Content: "[System notice: 2 tool rounds remaining. Ensure all requested finished deliverables " +

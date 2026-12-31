@@ -1220,7 +1220,12 @@ func (t *IMProjectTurn) startRenew() {
 				return
 			case <-t.renewParentDone:
 				return
+			case <-t.abortCh:
+				return
 			case <-ticker.C:
+				if t.aborted.Load() {
+					return
+				}
 				if t.source != nil {
 					// Renewal is also the long-turn source check. A revoked
 					// source therefore stops extending the abandoned
@@ -1237,10 +1242,15 @@ func (t *IMProjectTurn) startRenew() {
 					failures = 0
 					continue
 				}
+				if t.aborted.Load() {
+					return
+				}
 				select {
 				case <-t.renewStop:
 					return
 				case <-t.renewParentDone:
+					return
+				case <-t.abortCh:
 					return
 				default:
 				}

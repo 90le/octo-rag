@@ -15,6 +15,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/Tencent/WeKnora/internal/skills/skillarchive"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -149,14 +150,70 @@ func (f lostWorkspaceFiles) WriteSessionWorkspaceFile(context.Context, string, s
 	return f.err
 }
 
+type lostSkillStageStore struct {
+	sandbox.SessionFileStore
+	err error
+}
+
+// StageIMSkillBatch simulates workspace loss while staging an IM skill bundle.
+func (s lostSkillStageStore) StageIMSkillBatch(context.Context, string, string, []sandbox.SessionWorkspaceFile, bool) error {
+	return s.err
+}
+
+// VerifyIMSkill simulates workspace loss while verifying a staged IM skill bundle.
+func (s lostSkillStageStore) VerifyIMSkill(context.Context, string, string, string) (bool, error) {
+	return false, s.err
+}
+
+type lostSkillStageManager struct {
+	sandbox.Manager
+	store sandbox.SessionFileStore
+}
+
+// SessionFileStore returns the failing IM skill staging store.
+func (m lostSkillStageManager) SessionFileStore() sandbox.SessionFileStore { return m.store }
+
+// SessionShellExecutor returns nil because staging fails before shell dispatch.
+func (m lostSkillStageManager) SessionShellExecutor() sandbox.SessionShellExecutor { return nil }
+
+// SessionWorkspaceLayout returns the default remote workspace layout.
+func (m lostSkillStageManager) SessionWorkspaceLayout(context.Context, string) (sandbox.WorkspaceLayout, error) {
+	return sandbox.RemoteWorkspaceLayout(), nil
+}
+
+type stagedTestSkillSource struct {
+	skills.SkillSource
+	tenant *skills.TenantSkillSource
+}
+
+func (s stagedTestSkillSource) StagingIndex(name string) (*skillarchive.Index, error) {
+	return s.tenant.StagingIndex(name)
+}
+
 func TestIMWorkspaceUnhealthyTools(t *testing.T) {
+	var skillZip bytes.Buffer
+	zw := zip.NewWriter(&skillZip)
+	for _, name := range []string{"SKILL.md", "build.py"} {
+		_, err := zw.Create(name)
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
 	for code, cause := range map[string]error{"sandbox_container_lost": types.ErrIMWorkspaceContainerLost, "workspace_lease_lost": types.ErrIMWorkspaceLeaseLost} {
 		f := lostWorkspaceFiles{errors.Join(types.ErrIMSandboxDenied, fmt.Errorf("private-marker: %w", cause))}
+		tenantSrc := skills.NewTenantSkillSource([]*types.TenantSkillEntity{
+			{ID: "skill-1", Name: "report", Status: types.SkillStatusReady, Enabled: true},
+		}, func(*types.TenantSkillEntity) ([]byte, error) { return skillZip.Bytes(), nil })
+		stageMgr := skills.NewManager(
+			&skills.ManagerConfig{Enabled: true, AllowedSkills: []string{"report"}, StrictStagedIntegrity: true},
+			lostSkillStageManager{store: lostSkillStageStore{err: f.err}},
+		).WithTenantSource(stagedTestSkillSource{SkillSource: tenantSrc, tenant: tenantSrc})
+		require.NoError(t, stageMgr.Initialize(t.Context()))
 		for _, tc := range []struct {
 			run  func(context.Context, json.RawMessage) (*types.ToolResult, error)
 			args string
 		}{
 			{NewShellExecTool(&fakeShellExecutor{err: f.err}, nil).Execute, `{"command":"build"}`},
+			{NewShellExecTool(&fakeShellExecutor{}, nil).WithSkillEnvironment(stageMgr).Execute, `{"skill_name":"report","command":"python3 build.py"}`},
 			{NewListSandboxFilesTool(f).Execute, `{}`},
 			{NewReadFileTool(f).Execute, `{"path":"/workspace/output/report.txt"}`},
 			{NewWriteSandboxFileTool(f, 0).Execute, `{"path":"/workspace/output/report.txt","content":"ok"}`},

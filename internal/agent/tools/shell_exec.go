@@ -657,6 +657,9 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 		execCommand, env, prepErr = t.skillEnvironment.PrepareShellEnvironment(ctx, sessionID,
 			input.SkillName, command, env)
 		if prepErr != nil {
+			if lost := imWorkspaceUnhealthyResult(prepErr); lost != nil {
+				return lost, nil
+			}
 			return &types.ToolResult{Success: false, Error: prepErr.Error()}, nil
 		}
 	}

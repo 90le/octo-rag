@@ -23,6 +23,34 @@ func TestIMProjectTurnTransientRenewalFailure(t *testing.T) {
 	require.ErrorIs(t, turn.direct.failureCause(), ErrWorkspaceConflict)
 }
 
+func TestIMProjectTurnAbortDoesNotPoisonLeaseLost(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	parent := withIMSandboxFreshTurn(a.ctx, true)
+	firstCtx, first, _, _ := openContinuityTurn(parent, t, f, 1, "report.txt")
+	require.NoError(t, first.Abort(firstCtx))
+	g := first.grant
+	g.TurnBarrier = types.NewIMSandboxTurnBarrier()
+	parent = types.WithIMSandboxGrant(first.renewCtx, g)
+	pin, err := first.manager.pinner.Read(parent, a.session)
+	require.NoError(t, err)
+	start := IMProjectTurnStart{TurnID: "abort-race", Fence: workingFence, ReservationTTL: 150 * time.Millisecond}
+	session, err := first.manager.beginGuarded(parent, start, first.guard, g, pin)
+	require.NoError(t, err)
+	turn := session.(*IMProjectTurn)
+	// Hold finishMu to keep Abort blocked before stopRenew while abortCh is closed.
+	turn.finishMu.Lock()
+	abortDone := make(chan error, 1)
+	go func() { abortDone <- turn.Abort(context.WithoutCancel(parent)) }()
+	<-turn.abortCh
+	time.Sleep(250 * time.Millisecond)
+	turn.finishMu.Unlock()
+	require.NoError(t, <-abortDone)
+	require.False(t, turn.leaseLost.Load())
+	require.False(t, turn.direct.failed.Load())
+	require.Nil(t, turn.direct.failureCause())
+}
+
 func TestIMProjectTurnRenewLeaseLost(t *testing.T) {
 	f := newIMWorkspaceTestFixture(t)
 	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})

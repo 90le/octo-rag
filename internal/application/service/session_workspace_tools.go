@@ -261,7 +261,10 @@ func (d *SessionWorkspaceFileStore) checkSources(ctx context.Context) error {
 
 func (d *SessionWorkspaceFileStore) authorize(ctx context.Context) error {
 	t := d.owner
-	if d.failed.Load() || ctx.Err() != nil {
+	if err := ctx.Err(); err != nil {
+		return errors.Join(d.failure(ErrWorkspaceUnavailable), err)
+	}
+	if d.failed.Load() {
 		return d.failure(ErrWorkspaceUnavailable)
 	}
 	_, err := t.store.permit(ctx, t.store.db.WithContext(ctx), t.scope, "read", t.base)
