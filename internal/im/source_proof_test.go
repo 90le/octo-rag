@@ -61,3 +61,33 @@ func TestIMFailedRunClearsInheritedSourceProof(t *testing.T) {
 	require.False(t, message.IsCompleted)
 	require.Nil(t, message.ExecutionContext.ResultSourceProof)
 }
+
+func TestIMFinalizeMessageSourceProofAfterDeliveryReceiptSuffix(t *testing.T) {
+	source := types.ResumeSource{
+		Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb-a", KnowledgeID: "doc-a",
+		ChunkID: "chunk-a", ContentRevision: 2, Digest: strings.Repeat("c", 64),
+	}
+	preSealed := collaboration.SealStoredResultSourceProof(&types.ResultSourceProof{
+		Version: types.ResultSourceProofVersion, Complete: true,
+		Authority: types.SourceProofAuthorityRuntime, Sources: []types.ResumeSource{source},
+	}, "原始答复")
+
+	message := &types.Message{ID: "im-suffix", SessionID: "im-session", Role: "assistant"}
+	applyIMCompleteDataToMessage(message, event.AgentCompleteData{
+		MessageID:   "im-suffix",
+		FinalAnswer: "原始答复",
+		SourceProof: preSealed,
+	})
+	require.NotNil(t, message.ExecutionContext.ResultSourceProof)
+	require.Empty(t, message.ExecutionContext.ResultSourceProof.AnswerDigest,
+		"applyIMCompleteDataToMessage must clear any pre-sealed digest before IM suffixes are appended")
+
+	// Simulate IM appending project/delivery receipt suffix before final persistence.
+	message.Content = appendIMProjectAnswer("原始答复", "已发送文件 report.pdf。")
+	finalizeIMAssistantMessage(message, nil)
+	require.True(t, message.IsCompleted)
+	require.NotNil(t, message.ExecutionContext.ResultSourceProof)
+	sources, err := collaboration.ValidateStoredResultSourceProof(message.ExecutionContext.ResultSourceProof, message.Content)
+	require.NoError(t, err)
+	require.Equal(t, []types.ResumeSource{source}, sources)
+}

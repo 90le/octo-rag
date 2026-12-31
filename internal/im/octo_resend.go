@@ -17,6 +17,7 @@ import (
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -635,9 +636,14 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 	if _, err := b.recheck(ctx); err != nil {
 		return true
 	}
+	persistHistory := !isOutputEdit(text)
+	persisted := false
 	reply := func(content string) {
 		if _, err := b.recheck(ctx); err == nil {
-			_ = sendIMFinalReply(ctx, req.adapter, req.msg, &ReplyMessage{Content: content, IsFinal: true})
+			if sendErr := sendIMFinalReply(ctx, req.adapter, req.msg, &ReplyMessage{Content: content, IsFinal: true}); sendErr == nil && persistHistory && !persisted {
+				persisted = true
+				s.persistOctoResendTurn(ctx, req, text, content)
+			}
 		}
 	}
 	unavailable := "未找到可安全重发的原件，请引用原提问重试。没有重新生成文件。"
@@ -739,6 +745,69 @@ func (s *Service) handleOctoResend(ctx context.Context, req *qaRequest) bool {
 	}
 	reply(originalDeliveryText(s.resendOne(callCtx, req, sender, &item, 0, msg.Artifacts[0])))
 	return true
+}
+
+func octoResendRequestID(sessionID, incomingMessageID string) string {
+	incomingMessageID = strings.TrimSpace(incomingMessageID)
+	if incomingMessageID == "" {
+		return uuid.NewString()
+	}
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("octo-resend:"+sessionID+":"+incomingMessageID)).String()
+}
+
+// persistOctoResendTurn records a synchronous file-resend/list turn into
+// messages so Web UI and subsequent multi-turn LLM history stay continuous.
+// Persistence errors only warn and never break file delivery.
+func (s *Service) persistOctoResendTurn(ctx context.Context, req *qaRequest, fallbackUserText, assistantContent string) {
+	if s == nil || s.messageService == nil || req == nil || req.session == nil || req.msg == nil {
+		return
+	}
+	assistantContent = strings.TrimSpace(assistantContent)
+	if assistantContent == "" {
+		return
+	}
+	userContent := strings.TrimSpace(imQuestionText(req.msg))
+	if userContent == "" {
+		userContent = strings.TrimSpace(fallbackUserText)
+	}
+	if userContent == "" {
+		return
+	}
+	persistCtx, cancel := context.WithTimeout(imOutboundContext(ctx), 5*time.Second)
+	defer cancel()
+
+	requestID := octoResendRequestID(req.session.ID, req.msg.MessageID)
+	var existingUser, existingAssistant int64
+	if s.db != nil && strings.TrimSpace(req.msg.MessageID) != "" &&
+		s.db.WithContext(persistCtx).Migrator().HasTable(&types.Message{}) &&
+		s.db.WithContext(persistCtx).Migrator().HasColumn(&types.Message{}, "request_id") {
+		_ = s.db.WithContext(persistCtx).Model(&types.Message{}).
+			Where("session_id = ? AND request_id = ? AND role = ?", req.session.ID, requestID, "user").
+			Count(&existingUser).Error
+		_ = s.db.WithContext(persistCtx).Model(&types.Message{}).
+			Where("session_id = ? AND request_id = ? AND role = ?", req.session.ID, requestID, "assistant").
+			Count(&existingAssistant).Error
+		if existingUser > 0 && existingAssistant > 0 {
+			return
+		}
+	}
+
+	now := time.Now()
+	if existingUser == 0 {
+		userMsg := createIMUserMessagePayload(req.session.ID, userContent, requestID)
+		userMsg.CreatedAt = now
+		if _, err := s.messageService.CreateMessage(persistCtx, userMsg); err != nil {
+			logger.Warnf(ctx, "[IM] Failed to persist resend user message reason_code=%s", imLogReason(err))
+			return
+		}
+	}
+	if existingAssistant == 0 {
+		assistantMsg := createIMCompletedAssistantMessagePayload(req.session.ID, assistantContent, requestID)
+		assistantMsg.CreatedAt = now.Add(time.Millisecond)
+		if _, err := s.messageService.CreateMessage(persistCtx, assistantMsg); err != nil {
+			logger.Warnf(ctx, "[IM] Failed to persist resend assistant message reason_code=%s", imLogReason(err))
+		}
+	}
 }
 
 type originalDelivery int

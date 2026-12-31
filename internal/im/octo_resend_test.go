@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/application/repository"
+	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -565,4 +568,110 @@ func TestCommitOutputBatchGoalDeliveryStatesAndSaveOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+type failingCreateResendMessages struct {
+	*resendMessages
+	createErr error
+	attempts  int
+}
+
+func (m *failingCreateResendMessages) CreateMessage(ctx context.Context, msg *types.Message) (*types.Message, error) {
+	m.attempts++
+	if m.createErr != nil {
+		return nil, m.createErr
+	}
+	return m.resendMessages.CreateMessage(ctx, msg)
+}
+
+func TestOctoResendPersistsMessagesAndFeedsMultiTurnHistory(t *testing.T) {
+	f := newResendFixture(t)
+	db := f.service.db
+	require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}))
+	repo := repository.NewMessageRepository(db)
+	f.service.messageService = &editMessages{MessageService: f.service.messageService, repo: repo}
+
+	// Seed Turn 1 in DB: user asks to generate file, assistant produces & saves report.pdf.
+	seed := f.admit(t, "owner", "group", "帮我生成一份报告", "")
+	defer seed.cancel()
+	turn1Time := time.Now().Add(-2 * time.Minute)
+	_, err := repo.CreateMessage(seed.ctx, &types.Message{
+		SessionID: seed.session.ID, RequestID: "turn-1", Role: "user",
+		Content: "帮我生成一份报告", IsCompleted: true, Channel: "im", CreatedAt: turn1Time,
+	})
+	require.NoError(t, err)
+	file := makeTestArtifact("report.pdf", f.data)
+	file.CreatedAt = turn1Time.Add(time.Second)
+	turn1Assistant, err := repo.CreateMessage(seed.ctx, &types.Message{
+		SessionID: seed.session.ID, RequestID: "turn-1", Role: "assistant",
+		Content: "已为您生成 report.pdf，需要时告诉我即可发送。", IsCompleted: true, Channel: "im",
+		Artifacts: types.MessageArtifacts{file}, CreatedAt: turn1Time.Add(time.Second),
+	})
+	require.NoError(t, err)
+	require.NoError(t, seed.octoBinding.rememberOutputs(seed.ctx, turn1Assistant, turn1Assistant.Artifacts, false))
+
+	// Turn 2: user says "文件发我。" -> intercepted synchronously by handleOctoResend.
+	req := f.admit(t, "owner", "group", "文件发我。", "")
+	f.service.executeQARequest(req)
+	require.Len(t, f.transport.sent, 1)
+	require.Equal(t, f.data, f.transport.sent[0])
+	receipt := f.reply(t, req.msg)
+	require.Contains(t, receipt, "已重新发送原件")
+
+	// Verify both user and assistant messages were persisted with matching RequestID.
+	expectedReqID := octoResendRequestID(req.session.ID, req.msg.MessageID)
+	var persisted []*types.Message
+	require.NoError(t, db.Where("session_id = ? AND request_id = ?", req.session.ID, expectedReqID).
+		Order("created_at ASC").Find(&persisted).Error)
+	require.Len(t, persisted, 2)
+	require.Equal(t, "user", persisted[0].Role)
+	require.Equal(t, "文件发我。", persisted[0].Content)
+	require.True(t, persisted[0].IsCompleted)
+	require.Equal(t, "assistant", persisted[1].Role)
+	require.Equal(t, receipt, persisted[1].Content)
+	require.True(t, persisted[1].IsCompleted)
+	require.False(t, persisted[1].IsFallback)
+	require.NotNil(t, persisted[1].ExecutionContext.ResultSourceProof)
+	require.True(t, persisted[1].ExecutionContext.ResultSourceProof.Complete)
+	_, err = collaboration.ValidateStoredResultSourceProof(persisted[1].ExecutionContext.ResultSourceProof, persisted[1].Content)
+	require.NoError(t, err)
+
+	// Idempotent replay of the same incoming message ID must not duplicate rows.
+	f.service.persistOctoResendTurn(req.ctx, req, "重发文件", receipt)
+	var count int64
+	require.NoError(t, db.Model(&types.Message{}).
+		Where("session_id = ? AND request_id = ?", req.session.ID, expectedReqID).Count(&count).Error)
+	require.Equal(t, int64(2), count)
+
+	// Turn 3: LoadAgentHistory for "前面2个消息我说了什么？" in scoped IM context sees BOTH Turn 1 and Turn 2!
+	nextCtx := types.WithIMKnowledgeScope(t.Context(), []string{"kb"})
+	nextCtx = types.WithCollaborationQuery(nextCtx, "前面2个消息我说了什么？")
+	loaded, _, err := appservice.LoadAgentHistory(nextCtx, repo, req.session.ID, 10000, true)
+	require.NoError(t, err)
+	require.Len(t, loaded, 4)
+	require.Equal(t, "user", loaded[0].Role)
+	require.Equal(t, "帮我生成一份报告", loaded[0].Content)
+	require.Equal(t, "assistant", loaded[1].Role)
+	require.Equal(t, "已为您生成 report.pdf，需要时告诉我即可发送。", loaded[1].Content)
+	require.Equal(t, "user", loaded[2].Role)
+	require.Equal(t, "文件发我。", loaded[2].Content)
+	require.Equal(t, "assistant", loaded[3].Role)
+	require.Equal(t, receipt, loaded[3].Content)
+}
+
+func TestOctoResendPersistenceFailureDoesNotBreakDelivery(t *testing.T) {
+	f := newResendFixture(t)
+	f.save(t, false)
+	failing := &failingCreateResendMessages{
+		resendMessages: f.messages,
+		createErr:      errors.New("db temporarily unavailable"),
+	}
+	f.service.messageService = failing
+
+	req := f.admit(t, "owner", "group", "文件发我。", "")
+	f.service.executeQARequest(req)
+	require.Len(t, f.transport.sent, 1, "DB persistence failure must never break file delivery")
+	require.Equal(t, f.data, f.transport.sent[0])
+	require.Contains(t, f.reply(t, req.msg), "已重新发送原件")
+	require.Equal(t, 1, failing.attempts)
 }
