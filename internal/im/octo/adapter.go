@@ -658,28 +658,19 @@ func (a *Adapter) sendStatelessSegments(ctx context.Context, in *im.IncomingMess
 	if err != nil || (kind != 1 && kind != 2 && kind != 5) {
 		return errors.New("missing Octo reply target")
 	}
-	opts := a.replySplitOptions(in, kind, nil)
-	segments := splitOctoSegments(text, opts)
-	if len(segments) == 1 && segments[0] == text {
-		return a.sendText(ctx, in, text, ":reply", contacts)
-	}
-	if len(segments) == 1 {
-		return a.sendText(ctx, in, segments[0], ":reply", contacts)
-	}
-	for i, seg := range segments {
-		segCtx := ctx
-		if i > 0 {
-			if err := a.sleepSegmentDelay(ctx); err != nil {
-				return err
+	_, err = a.deliverSegmentedText(ctx, segmentedDeliverySpec{
+		Text:          text,
+		SplitOptions:  a.replySplitOptions(in, kind, nil),
+		WriteBoundary: boundaryAfterFirst,
+		SendSegment: func(segCtx context.Context, segIdx, total int, seg string, _ bool) (string, error) {
+			if total == 1 {
+				return "", a.sendText(segCtx, in, seg, ":reply", contacts)
 			}
-			segCtx = withNewWriteBoundary(ctx)
-		}
-		suffix := fmt.Sprintf(":reply:p%d", i+1)
-		if _, err := a.sendTextReceiptWithOptions(segCtx, in, seg, suffix, contacts, i == 0, true); err != nil {
-			return err
-		}
-	}
-	return nil
+			suffix := fmt.Sprintf(":reply:p%d", segIdx+1)
+			return a.sendTextReceiptWithOptions(segCtx, in, seg, suffix, contacts, segIdx == 0, true)
+		},
+	})
+	return err
 }
 
 func (a *Adapter) sendText(ctx context.Context, in *im.IncomingMessage, text, suffix string, contacts bool) error {
