@@ -10,41 +10,98 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/utils"
 )
 
 const (
-	attachmentCDN      = "cdn.deepminer.com.cn"
-	attachmentPinEnv   = "OCTO_RAG_IM_CDN_IP"
-	maxAttachmentBytes = 20 << 20
+	attachmentCDN             = "cdn.deepminer.com.cn"
+	attachmentPinEnv          = "OCTO_RAG_IM_CDN_IP"
+	maxAttachmentBytes        = 20 << 20
+	attachmentMaxIdlePerHost  = 16
+	attachmentIdleConnTimeout = 60 * time.Second
 )
 
-// attachmentClient never inherits API credentials, cookies or redirects.
-// A process-level address can replace synthetic DNS only for this exact
-// origin. Keep the hostname in the URL for Host, SNI and certificate checks.
-func attachmentClient(raw, pin string) (*http.Client, error) {
-	if len(raw) > 2048 || !validFileURL(raw, false) {
-		return nil, errors.New("untrusted Octo attachment URL")
-	}
-	if err := utils.CheckSSRFWhitelistOnly(attachmentCDN); err != nil {
-		return nil, errors.New("octo attachment CDN blocked by outbound policy")
-	}
+func newAttachmentTransport(pin string) (*http.Transport, error) {
 	cfg := utils.DefaultSSRFSafeHTTPClientConfig()
-	cfg.DisableKeepAlives = true
+	cfg.DisableKeepAlives = false
 	tr := utils.NewSSRFSafeTransport(cfg)
-	if pin == "" {
-		if err := utils.ValidateURLForSSRF(raw); err != nil {
-			return nil, errors.New("octo attachment CDN resolution or outbound policy rejected")
-		}
-	} else {
+	tr.MaxIdleConnsPerHost = attachmentMaxIdlePerHost
+	tr.IdleConnTimeout = attachmentIdleConnTimeout
+	if pin != "" {
 		ip := net.ParseIP(pin)
 		if !utils.IsPublicIP(ip) {
 			return nil, errors.New("invalid Octo attachment CDN public address")
 		}
 		tr.DialContext = pinnedAttachmentDial(ip, tr.DialContext)
 	}
+	return tr, nil
+}
+
+// attachmentClient never inherits API credentials, cookies or redirects.
+// A process-level address can replace synthetic DNS only for this exact
+// origin. Keep the hostname in the URL for Host, SNI and certificate checks.
+func attachmentClient(raw, pin string) (*http.Client, error) {
+	if err := validateAttachmentURLAndPolicy(raw, pin); err != nil {
+		return nil, err
+	}
+	tr, err := newAttachmentTransport(pin)
+	if err != nil {
+		return nil, err
+	}
+	cfg := utils.DefaultSSRFSafeHTTPClientConfig()
+	return &http.Client{
+		Timeout:       cfg.Timeout,
+		Transport:     tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
+}
+
+func validateAttachmentURLAndPolicy(raw, pin string) error {
+	if len(raw) > 2048 || !validFileURL(raw, false) {
+		return errors.New("untrusted Octo attachment URL")
+	}
+	if err := utils.CheckSSRFWhitelistOnly(attachmentCDN); err != nil {
+		return errors.New("octo attachment CDN blocked by outbound policy")
+	}
+	if pin == "" {
+		if err := utils.ValidateURLForSSRF(raw); err != nil {
+			return errors.New("octo attachment CDN resolution or outbound policy rejected")
+		}
+	} else {
+		ip := net.ParseIP(pin)
+		if !utils.IsPublicIP(ip) {
+			return errors.New("invalid Octo attachment CDN public address")
+		}
+	}
+	return nil
+}
+
+func (a *Adapter) pooledAttachmentClient(raw, pin string) (*http.Client, error) {
+	if err := validateAttachmentURLAndPolicy(raw, pin); err != nil {
+		return nil, err
+	}
+	if a == nil {
+		return attachmentClient(raw, pin)
+	}
+	a.attachmentPoolMu.Lock()
+	if a.attachmentPool == nil {
+		a.attachmentPool = make(map[string]*http.Transport)
+	}
+	tr := a.attachmentPool[pin]
+	if tr == nil {
+		var err error
+		tr, err = newAttachmentTransport(pin)
+		if err != nil {
+			a.attachmentPoolMu.Unlock()
+			return nil, err
+		}
+		a.attachmentPool[pin] = tr
+	}
+	a.attachmentPoolMu.Unlock()
+	cfg := utils.DefaultSSRFSafeHTTPClientConfig()
 	return &http.Client{
 		Timeout:       cfg.Timeout,
 		Transport:     tr,
@@ -75,7 +132,7 @@ func (a *Adapter) DownloadFile(ctx context.Context, msg *im.IncomingMessage) (io
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	client, err := attachmentClient(msg.FileKey, strings.TrimSpace(os.Getenv(attachmentPinEnv)))
+	client, err := a.pooledAttachmentClient(msg.FileKey, strings.TrimSpace(os.Getenv(attachmentPinEnv)))
 	if err != nil {
 		return nil, "", err
 	}

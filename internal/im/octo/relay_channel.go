@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -195,21 +196,29 @@ func (f *relayChannel) recheck(ctx context.Context) error {
 		}
 	}
 	cache := f.authCache
-	fresh := isForceFresh(ctx)
+	_, fresh, boundaryID := turnAuthCacheFromContextWithBoundary(ctx)
 	if cache != nil && !fresh {
 		cache.mu.RLock()
-		if cache.hasRecheck && !cache.expired(cache.recheckAt) {
+		hit := cache.hasRecheck && !cache.expired(cache.recheckAt) &&
+			(boundaryID == 0 || cache.recheckBoundaryID == boundaryID)
+		if hit {
 			err := cache.recheckErr
 			cache.mu.RUnlock()
 			return err
 		}
 		cache.mu.RUnlock()
-		_, err, _ := cache.sf.Do("recheck", func() (any, error) {
-			e := f.in.Recheck(withTurnAuthCache(ctx, cache, false))
+		sfKey := "recheck"
+		if boundaryID != 0 {
+			sfKey = "recheck-b:" + strconv.FormatUint(boundaryID, 10)
+		}
+		_, err, _ := cache.sf.Do(sfKey, func() (any, error) {
+			callCtx := im.WithRelayAuthCache(ctx, turnAuthCacheCtx{cache: cache, boundaryID: boundaryID})
+			e := f.in.Recheck(callCtx)
 			if ctx.Err() == nil {
 				cache.mu.Lock()
 				cache.hasRecheck = true
 				cache.recheckAt = cache.clock()
+				cache.recheckBoundaryID = boundaryID
 				cache.recheckErr = e
 				cache.mu.Unlock()
 			}
@@ -227,6 +236,7 @@ func (f *relayChannel) recheck(ctx context.Context) error {
 			cache.mu.Lock()
 			cache.hasRecheck = true
 			cache.recheckAt = cache.clock()
+			cache.recheckBoundaryID = boundaryID
 			cache.recheckErr = nil
 			cache.mu.Unlock()
 		} else if fresh {
@@ -353,9 +363,11 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 			}
 			return err
 		}
-		if err := f.verifyExpertAccess(ctx, t); err != nil {
-			_ = releaseOnError(err)
-			return err
+		if !cachedPreflight {
+			if err := f.verifyExpertAccess(ctx, t); err != nil {
+				_ = releaseOnError(err)
+				return err
+			}
 		}
 		return nil
 	}

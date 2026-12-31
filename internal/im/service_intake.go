@@ -252,9 +252,20 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 
 	// Resolve threadID for key building — only include in thread mode to avoid
 	// leaking thread scope into user-mode rate limit / inflight keys.
-	scope, scopeErr := authorizeExecution(ctx, adapter, channel, msg)
-	if scopeErr != nil {
-		return scopeErr
+	var (
+		scope    *ExecutionScope
+		scopeErr error
+	)
+	if durableIntake {
+		if admitted, ok := consumeFreshAdmittedScope(ctx, adapter, channel, msg); ok {
+			scope = admitted
+		}
+	}
+	if scope == nil {
+		scope, scopeErr = authorizeExecution(ctx, adapter, channel, msg)
+		if scopeErr != nil {
+			return scopeErr
+		}
 	}
 	if err := channel.applyExecutionScope(msg, scope); err != nil {
 		return err
@@ -344,6 +355,9 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		return fmt.Errorf("get tenant: %w", err)
 	}
 	sessionCtx := types.WithTenantScope(ctx, 0, tenant, "")
+	sessionCtx = withIMTurnState(sessionCtx, func(s *imTurnState) {
+		s.freshAdmitted = nil
+	})
 	sessionCtx = withIMIdentity(sessionCtx, channel, msg)
 	if scope != nil {
 		sessionCtx = types.WithIMAuthoritySnapshot(sessionCtx, scope.AuthoritySnapshot())

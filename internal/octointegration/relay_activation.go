@@ -441,6 +441,9 @@ func (h *Handler) finishRelayProbe(ctx context.Context, t RelayTarget, conn *Con
 		result = gin.H{"enabled": true, "revision": next}
 		return relayEvent(ctx, tx, t.TenantID, t.ID, next, "enabled")
 	})
+	if err == nil {
+		InvalidateEnabledRelayTargetsCache(h.store.db, t.TenantID)
+	}
 	return result, err
 }
 

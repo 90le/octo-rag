@@ -63,6 +63,7 @@ type imTurnState struct {
 	projectOutputReceipt     string
 	projectOutputUncertain   bool
 	relayAuthCache           RelayAuthCacheCarrier
+	freshAdmitted            *freshAdmittedScope
 	sandboxUnavailable       bool
 	sandboxUsed              *atomic.Bool
 	inflight                 *inflightEntry

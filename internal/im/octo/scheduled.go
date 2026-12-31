@@ -269,7 +269,12 @@ func (a *Adapter) deliverMarkdownReportText(
 			MessageID: runKey,
 			Extra:     map[string]string{"octo_channel_id": target, "octo_channel_type": strconv.Itoa(kind)},
 		}
-		deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(ctx, msg, content, "report", authorize)
+		deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(ctx, msg, content, "report", func(context.Context) error {
+			if authorize == nil {
+				return nil
+			}
+			return authorize()
+		})
 		switch outcome {
 		case "sent":
 			if authorize != nil {

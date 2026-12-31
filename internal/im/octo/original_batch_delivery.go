@@ -117,7 +117,7 @@ func (a *Adapter) sendBatchObject(ctx context.Context, b *batchTransfer, key, na
 		s.frozenOriginal = b.row.ManifestHash
 		s.hasFrozenOriginal = true
 	})
-	return a.sendGeneratedFile(ctx, b.target, name, data, "", func() error { return a.authorizeBatch(ctx, b) })
+	return a.sendGeneratedFileCtx(ctx, b.target, name, data, "", func(checkCtx context.Context) error { return a.authorizeBatch(checkCtx, b) })
 }
 
 func batchFailure(err error, summary string) im.OctoSessionArtifactResult {

@@ -92,9 +92,11 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 	}
 	// Admission happens before retention, attachment download, or model calls.
 	scope, err := a.AuthorizeExecution(ctx, nil, msg)
+	isDeletionReceipt := false
 	if err != nil {
 		if receipt := a.deletionReceipt(ctx, msg); receipt != nil {
 			scope, err = receipt, nil
+			isDeletionReceipt = true
 		}
 	}
 	if err != nil {
@@ -140,7 +142,11 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 	if result.RowsAffected == 0 {
 		return nil
 	}
-	return a.dispatch(ctx, msg, handler)
+	dispatchCtx := ctx
+	if !isDeletionReceipt && scope != nil {
+		dispatchCtx = im.WithFreshAdmittedScope(dispatchCtx, a, a.channelID, a.tenantID, msg, scope)
+	}
+	return a.dispatch(dispatchCtx, msg, handler)
 }
 
 func (a *Adapter) inboxQuery(ctx context.Context, id string) *gorm.DB {
