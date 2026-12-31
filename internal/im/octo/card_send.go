@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -241,7 +240,7 @@ func (a *Adapter) sendConfirmationCards(ctx context.Context, in *im.IncomingMess
 		return
 	}
 	var profile interactiveCardProfile
-	if a.api.request(ctx, http.MethodGet, "/v1/bot/card/profile", nil, &profile) != nil ||
+	if a.fetchCardProfile(ctx, &profile) != nil ||
 		!profile.supportsConfirmation() {
 		return
 	}
@@ -293,6 +292,7 @@ func (a *Adapter) sendConfirmationCards(ctx context.Context, in *im.IncomingMess
 		err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
 			"channel_id": target, "channel_type": kind, "client_msg_no": clientID, "payload": payload,
 		}, &sent)
+		a.invalidateCardProfileCacheOnStatus(err)
 		messageID := wire.ReadID(sent.ID)
 		if err != nil || !wire.DecimalID(messageID) {
 			if err != nil {

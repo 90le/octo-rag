@@ -269,7 +269,7 @@ func (a *Adapter) DeliverKnowledgeOriginal(ctx context.Context, in *im.IncomingM
 		s.hasFrozenOriginal = true
 		s.originalDelivery = plan
 	})
-	err = a.sendGeneratedFile(ctx, target, ref.Name, stage.Bytes(), "", func() error { return a.verifyOriginalOrder(ctx, in, target, order, ref) })
+	err = a.sendGeneratedFileCtx(ctx, target, ref.Name, stage.Bytes(), "", func(checkCtx context.Context) error { return a.verifyOriginalOrder(checkCtx, in, target, order, ref) })
 	if err != nil {
 		var failure *fileFailure
 		if errors.As(err, &failure) && failure.DeliveryOutcome() == "unknown" {

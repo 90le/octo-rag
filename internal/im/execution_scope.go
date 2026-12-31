@@ -9,6 +9,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
@@ -71,6 +73,77 @@ type ExecutionAuthorizer interface {
 
 type ExecutionContextProvider interface {
 	ExecutionContext(context.Context, *IncomingMessage) (string, skills.SkillSource, error)
+}
+
+type freshAdmittedScope struct {
+	adapter   Adapter
+	channelID string
+	tenantID  uint64
+	messageID string
+	scope     *ExecutionScope
+	at        time.Time
+	consumed  atomic.Bool
+}
+
+const freshAdmittedScopeTTL = 2 * time.Second
+
+// WithFreshAdmittedScope carries a freshly verified ExecutionScope from a
+// durable intake receiver into HandleMessage on the same synchronous call
+// chain so HandleMessage does not immediately repeat AuthorizeExecution.
+// It is single-use, bounded to freshAdmittedScopeTTL, and stripped before
+// queueing so the post-dequeue monotonic recheck always runs live.
+func WithFreshAdmittedScope(
+	ctx context.Context,
+	adapter Adapter,
+	channelID string,
+	tenantID uint64,
+	msg *IncomingMessage,
+	scope *ExecutionScope,
+) context.Context {
+	if ctx == nil || adapter == nil || channelID == "" || tenantID == 0 || msg == nil || msg.MessageID == "" || scope == nil {
+		return ctx
+	}
+	cloned, err := scope.ValidateAndClone()
+	if err != nil {
+		return ctx
+	}
+	admitted := &freshAdmittedScope{
+		adapter:   adapter,
+		channelID: channelID,
+		tenantID:  tenantID,
+		messageID: msg.MessageID,
+		scope:     cloned,
+		at:        time.Now(),
+	}
+	return withIMTurnState(ctx, func(s *imTurnState) {
+		s.freshAdmitted = admitted
+	})
+}
+
+func consumeFreshAdmittedScope(ctx context.Context, adapter Adapter, channel *IMChannel, msg *IncomingMessage) (*ExecutionScope, bool) {
+	if ctx == nil || adapter == nil || channel == nil || !channel.Enabled || msg == nil || msg.MessageID == "" {
+		return nil, false
+	}
+	st := imTurnStateFromContext(ctx)
+	if st == nil || st.freshAdmitted == nil {
+		return nil, false
+	}
+	admitted := st.freshAdmitted
+	if admitted.adapter != adapter ||
+		admitted.channelID != channel.ID ||
+		admitted.tenantID != channel.TenantID ||
+		admitted.messageID != msg.MessageID ||
+		time.Since(admitted.at) >= freshAdmittedScopeTTL {
+		return nil, false
+	}
+	if !admitted.consumed.CompareAndSwap(false, true) {
+		return nil, false
+	}
+	cloned, err := admitted.scope.ValidateAndClone()
+	if err != nil {
+		return nil, false
+	}
+	return cloned, true
 }
 
 func authorizeExecution(ctx context.Context, adapter Adapter, channel *IMChannel, msg *IncomingMessage) (*ExecutionScope, error) {

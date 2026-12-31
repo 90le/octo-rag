@@ -195,6 +195,9 @@ func (s *RelayStore) saveRule(ctx context.Context, tenant uint64, id string, rev
 		}
 		return audit(tx, ctx, tenant, "", "octo.relay.rule.saved", map[string]any{"target_id": id, "revision": next, "state": state})
 	})
+	if err == nil {
+		InvalidateEnabledRelayTargetsCache(s.db, tenant)
+	}
 	return saved, err
 }
 
@@ -253,6 +256,9 @@ func (s *RelayStore) pauseRelay(ctx context.Context, tenant uint64, id string, r
 		paused = next
 		return relayEvent(ctx, tx, tenant, id, next, event)
 	})
+	if err == nil {
+		InvalidateEnabledRelayTargetsCache(s.db, tenant)
+	}
 	return paused, err
 }
 

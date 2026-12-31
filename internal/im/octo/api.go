@@ -31,11 +31,33 @@ type apiClient struct {
 	readBackoffs []time.Duration
 }
 
+func newAPITransport() *http.Transport {
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   32,
+		MaxConnsPerHost:       64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
 func newAPI(token string) (*apiClient, error) {
 	if !strings.HasPrefix(token, "bf_") || strings.ContainsAny(token, " \r\n\t") || len(token) > 512 {
 		return nil, errors.New("invalid Octo Bot credential")
 	}
-	return &apiClient{token: token, base: apiBase, http: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &apiClient{
+		token: token,
+		base:  apiBase,
+		http: &http.Client{
+			Timeout:       20 * time.Second,
+			Transport:     newAPITransport(),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}, nil
 }
 
 func (c *apiClient) post(ctx context.Context, path string, body any, out any) error {
@@ -144,9 +166,9 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 	}
 	groupID, cacheable := cacheableRelayGETGroup(method, path)
 	if cacheable {
-		if cache, fresh := turnAuthCacheFromContext(ctx); cache != nil {
+		if cache, fresh, boundaryID := turnAuthCacheFromContextWithBoundary(ctx); cache != nil {
 			botKey := c.cacheIdentity()
-			if !fresh {
+			if !fresh && boundaryID == 0 {
 				if cached, ok := cache.getHTTPResponse(botKey, method, path); ok {
 					return decodeAPIResponse(cached.status, cached.headers, cached.body, out)
 				}
@@ -162,7 +184,38 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 						cache.evictHTTPResponse(botKey, method, path)
 						return cachedHTTPResponse{}, reqErr
 					}
-					cache.setHTTPResponse(botKey, method, path, statusCode, headers, raw)
+					cache.setHTTPResponse(botKey, method, path, statusCode, headers, raw, 0)
+					return cachedHTTPResponse{
+						status:  statusCode,
+						headers: headers.Clone(),
+						body:    raw,
+					}, nil
+				})
+				if err != nil {
+					return err
+				}
+				cached := res.(cachedHTTPResponse)
+				return decodeAPIResponse(cached.status, cached.headers.Clone(), cached.body, out)
+			}
+			if !fresh && boundaryID != 0 {
+				if cached, ok := cache.getHTTPResponseForBoundary(botKey, method, path, boundaryID); ok {
+					return decodeAPIResponse(cached.status, cached.headers, cached.body, out)
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				sfKey := "http-b:" + strconv.FormatUint(boundaryID, 10) + ":" + httpCacheKey(botKey, method, path)
+				res, err, _ := cache.sf.Do(sfKey, func() (any, error) {
+					if cached, ok := cache.getHTTPResponseForBoundary(botKey, method, path, boundaryID); ok {
+						return cached, nil
+					}
+					raw, statusCode, headers, reqErr := c.requestWithRetry(ctx, method, path, payload, true)
+					if reqErr != nil {
+						cache.evictHTTPResponse(botKey, method, path)
+						cache.evictGroup(botKey, groupID)
+						return cachedHTTPResponse{}, reqErr
+					}
+					cache.setHTTPResponse(botKey, method, path, statusCode, headers, raw, boundaryID)
 					return cachedHTTPResponse{
 						status:  statusCode,
 						headers: headers.Clone(),
@@ -181,7 +234,7 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 				cache.evictGroup(botKey, groupID)
 				return err
 			}
-			cache.setHTTPResponse(botKey, method, path, statusCode, headers, raw)
+			cache.setHTTPResponse(botKey, method, path, statusCode, headers, raw, boundaryID)
 			return decodeAPIResponse(statusCode, headers, raw, out)
 		}
 	}

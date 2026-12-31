@@ -557,3 +557,72 @@ func TestChannelExtensionMissingOrEmptyAdapter(t *testing.T) {
 		t.Fatal("valid replacement not registered")
 	}
 }
+
+func TestChannelConfigSubscriberTracksActiveState(t *testing.T) {
+	db := newLifecycleTestDB(t)
+	redisServer := miniredis.RunT(t)
+	redisClient := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	t.Cleanup(func() { _ = redisClient.Close() })
+
+	svc := newLifecycleTestService(db, redisClient, "instance-sub")
+	if svc.configSubActive.Load() {
+		t.Fatal("configSubActive should be false before subscriber starts")
+	}
+	svc.startChannelConfigSubscriber()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if svc.configSubActive.Load() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !svc.configSubActive.Load() {
+		t.Fatal("configSubActive did not become true once Redis Pub/Sub subscribed")
+	}
+	svc.Stop()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !svc.configSubActive.Load() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("configSubActive remained true after service stop")
+}
+
+func TestChannelConfigSubscriberRetriesAfterDisconnect(t *testing.T) {
+	db := newLifecycleTestDB(t)
+	redisServer := miniredis.RunT(t)
+	addr := redisServer.Addr()
+	redisClient := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { _ = redisClient.Close() })
+
+	// Force initial startup error by closing miniredis before starting subscriber,
+	// then restart on the same address to confirm retry restores Pub/Sub.
+	redisServer.Close()
+
+	svc := newLifecycleTestService(db, redisClient, "instance-retry")
+	t.Cleanup(svc.Stop)
+	svc.startChannelConfigSubscriber()
+
+	time.Sleep(100 * time.Millisecond)
+	if svc.configSubActive.Load() {
+		t.Fatal("configSubActive should remain false while Redis is unreachable")
+	}
+
+	restarted := miniredis.NewMiniRedis()
+	if err := restarted.StartAddr(addr); err != nil {
+		t.Fatalf("restart miniredis on %s: %v", addr, err)
+	}
+	t.Cleanup(restarted.Close)
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if svc.configSubActive.Load() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("channelConfigSubscriberLoop did not recover after transient startup failure")
+}
