@@ -218,20 +218,58 @@ type Inbox struct {
 func (Inbox) TableName() string { return "octo_message_inbox" }
 
 func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler func(context.Context, *im.IncomingMessage) error) error {
+	return a.acceptCore(ctx, ctx, msg, handler, false)
+}
+
+// acceptDurableAsync authorizes and durably persists msg under intakeCtx
+// (bounded by the active WS connection and per-message timeout), then hands off
+// handler execution to a bounded per-lane async pool running under execCtx so
+// HandleMessage never stalls WS intake or delays RECVACK (Invariant #11).
+// Already-persisted turns keep executing under execCtx across transient WS
+// reconnects.
+func (a *Adapter) acceptDurableAsync(
+	intakeCtx context.Context,
+	execCtx context.Context,
+	msg *im.IncomingMessage,
+	handler func(context.Context, *im.IncomingMessage) error,
+) error {
+	return a.acceptCore(intakeCtx, execCtx, msg, handler, true)
+}
+
+func (a *Adapter) acceptCore(
+	intakeCtx context.Context,
+	execCtx context.Context,
+	msg *im.IncomingMessage,
+	handler func(context.Context, *im.IncomingMessage) error,
+	async bool,
+) error {
 	// Acknowledge an unaddressed group message without retaining it or
 	// looking up membership. Quotes are only context for an admitted turn.
 	if a.ignoresGroupMessage(msg) {
 		return nil
 	}
 	if a.db == nil {
-		return handler(ctx, msg)
+		if async {
+			res, ok := a.asyncDispatch().reserve(intakeLaneKey(msg))
+			if !ok {
+				a.recordInboundDrop(intakeCtx, "exec_queue_full", msg.ChatType)
+				return errors.New("octo async dispatch queue full")
+			}
+			res.commit(execCtx, func() {
+				if err := handler(execCtx, msg); err != nil {
+					a.recordInboundDrop(execCtx, "dispatch_failed", msg.ChatType)
+				}
+			})
+			return nil
+		}
+		return handler(execCtx, msg)
 	}
 	// Replies in a dedicated relay room are consumed by ordered sync only.
 	// A whitelisted robot must not recursively enter ordinary QA, even after
 	// an administrator pauses the destination while its reply is in flight.
 	if msg.ChatType == im.ChatTypeGroup && strings.HasSuffix(msg.UserID, "_bot") && msg.Extra["octo_subarea_id"] != "" {
 		var count int64
-		err := a.db.WithContext(ctx).Table("octo_relay_threads").
+		err := a.db.WithContext(intakeCtx).Table("octo_relay_threads").
 			Where("tenant_id = ? AND group_id = ? AND subarea_id = ?", a.tenantID, msg.Extra["octo_group_id"], msg.Extra["octo_subarea_id"]).Count(&count).Error
 		if err != nil && !relaySchemaAbsent(err) {
 			return err
@@ -241,7 +279,7 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 			// run an immediate verified SyncReplies.
 			collaboration.NotifyRemoteWakeup(msg.Extra["octo_subarea_id"])
 			var turnIDs []string
-			if qErr := a.db.WithContext(ctx).Table("octo_relay_turns r").
+			if qErr := a.db.WithContext(intakeCtx).Table("octo_relay_turns r").
 				Joins("JOIN octo_relay_threads t ON t.tenant_id = r.tenant_id AND t.id = r.thread_id").
 				Where("t.tenant_id = ? AND t.group_id = ? AND t.subarea_id = ? AND r.state = 'waiting'",
 					a.tenantID, msg.Extra["octo_group_id"], msg.Extra["octo_subarea_id"]).
@@ -254,7 +292,7 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 		}
 		// A supplemental evidence child has a durable creation receipt but
 		// deliberately never becomes a reusable employee conversation.
-		err = a.db.WithContext(ctx).Table("octo_relay_claims c").
+		err = a.db.WithContext(intakeCtx).Table("octo_relay_claims c").
 			Joins("JOIN octo_relay_targets t ON t.tenant_id=c.tenant_id AND t.id=c.target_id").
 			Where("c.tenant_id=? AND c.kind='thread' AND c.receipt=? AND t.group_id=?", a.tenantID, msg.Extra["octo_subarea_id"], msg.Extra["octo_group_id"]).Count(&count).Error
 		if err != nil && !relaySchemaAbsent(err) {
@@ -266,10 +304,10 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 		}
 	}
 	// Admission happens before retention, attachment download, or model calls.
-	scope, err := a.AuthorizeExecution(ctx, nil, msg)
+	scope, err := a.AuthorizeExecution(intakeCtx, nil, msg)
 	isDeletionReceipt := false
 	if err != nil {
-		if receipt := a.deletionReceipt(ctx, msg); receipt != nil {
+		if receipt := a.deletionReceipt(intakeCtx, msg); receipt != nil {
 			scope, err = receipt, nil
 			isDeletionReceipt = true
 		}
@@ -299,27 +337,56 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 	if err != nil {
 		return err
 	}
+	// Reserve the async execution slot before inserting the inbox row so a full
+	// execution queue never leaves an unacknowledged orphan row behind.
+	var reservation *asyncDispatchReservation
+	if async {
+		var ok bool
+		reservation, ok = a.asyncDispatch().reserve(intakeLaneKey(msg))
+		if !ok {
+			a.recordInboundDrop(intakeCtx, "exec_queue_full", msg.ChatType)
+			return errors.New("octo async dispatch queue full")
+		}
+	}
 	row := Inbox{ChannelID: a.channelID, MessageID: msg.MessageID, TenantID: a.tenantID, Input: string(data), State: "queued", Authority: encodeAuthority(scope)}
 	var result *gorm.DB
 	if a.asyncRecoveryActive.Load() {
 		a.recoveryGate.RLock()
-		result = a.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		result = a.db.WithContext(intakeCtx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 		if result.Error == nil && result.RowsAffected > 0 {
 			a.liveAccepted.Store(msg.MessageID, struct{}{})
 		}
 		a.recoveryGate.RUnlock()
 	} else {
-		result = a.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		result = a.db.WithContext(intakeCtx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	}
 	if result.Error != nil {
+		reservation.release()
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
+		reservation.release()
 		return nil
 	}
-	dispatchCtx := ctx
+	a.lastAcceptedNano.Store(time.Now().UnixNano())
+	if msg.ChatType == im.ChatTypeDirect {
+		a.rememberRecentDMPeer(msg.UserID)
+	}
+	dispatchCtx := execCtx
 	if !isDeletionReceipt && scope != nil {
 		dispatchCtx = im.WithFreshAdmittedScope(dispatchCtx, a, a.channelID, a.tenantID, msg, scope)
+	}
+	if async {
+		reservation.commit(execCtx, func() {
+			if err := a.dispatch(dispatchCtx, msg, handler); err != nil {
+				reason := "dispatch_failed"
+				if errors.Is(err, im.ErrScopeDenied) {
+					reason = "dispatch_scope_denied"
+				}
+				a.recordInboundDrop(execCtx, reason, msg.ChatType)
+			}
+		})
+		return nil
 	}
 	return a.dispatch(dispatchCtx, msg, handler)
 }

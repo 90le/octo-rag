@@ -444,11 +444,11 @@ doneDrain:
 	}
 }
 
-func TestWSReadDeadlineRefreshesOnAnyValidPacketAndDetectsDeadConn(t *testing.T) {
+func TestWSStrictPongDetectsMissingPongEvenWithIncomingFrames(t *testing.T) {
 	origRead := wsReadDeadline
 	origHB := wsHeartbeatInterval
-	wsReadDeadline = 220 * time.Millisecond
-	wsHeartbeatInterval = 120 * time.Millisecond
+	wsReadDeadline = 2 * time.Second
+	wsHeartbeatInterval = 80 * time.Millisecond
 	t.Cleanup(func() {
 		wsReadDeadline = origRead
 		wsHeartbeatInterval = origHB
@@ -465,13 +465,14 @@ func TestWSReadDeadlineRefreshesOnAnyValidPacketAndDetectsDeadConn(t *testing.T)
 		cleanup()
 	}()
 
+	var stats ConnectionStats
 	var received atomic.Int32
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ready := make(chan struct{})
 	connDone := make(chan error, 1)
 	go func() {
-		connDone <- runConnection(ctx, client, Credentials{UID: "bot", Token: "im-test"}, func(_ context.Context, _ *Message) error {
+		connDone <- runConnectionWithStats(ctx, client, Credentials{UID: "bot", Token: "im-test"}, &stats, func(_ context.Context, _ *Message) error {
 			received.Add(1)
 			return nil
 		}, func() { close(ready) })
@@ -480,33 +481,293 @@ func TestWSReadDeadlineRefreshesOnAnyValidPacketAndDetectsDeadConn(t *testing.T)
 	<-ready
 	peer := <-peerReady
 
-	// Keep sending valid RECV frames (NO PONG!) every 100ms for 400ms (> 220ms deadline).
-	for i := 1; i <= 4; i++ {
-		time.Sleep(100 * time.Millisecond)
-		if err := peer.sendRecv(uint64(3000+i), uint32(i), "alice", "grp", 2, `{"type":1,"content":"keepalive"}`); err != nil {
-			t.Fatalf("frame %d failed (connection died prematurely despite valid packets): %v", i, err)
+	// Keep sending valid RECV frames (NO 0x80 PONG). Unlike the old any-frame
+	// deadline refresh, strict awaitingPong must detect the dead heartbeat path.
+	stopFeed := make(chan struct{})
+	feedDone := make(chan struct{})
+	go func() {
+		defer close(feedDone)
+		for i := 1; i <= 10; i++ {
+			select {
+			case <-stopFeed:
+				return
+			case <-time.After(35 * time.Millisecond):
+			}
+			if err := peer.sendRecv(uint64(3000+i), uint32(i), "alice", "grp", 2, `{"type":1,"content":"keepalive"}`); err != nil {
+				return
+			}
 		}
-	}
-	select {
-	case err := <-connDone:
-		t.Fatalf("connection closed despite valid incoming packets refreshing deadline: %v", err)
-	default:
-	}
+	}()
 
-	// Now go silent: dead connection must be detected quickly (~220ms).
-	deadStart := time.Now()
 	select {
 	case err := <-connDone:
-		if err == nil {
-			t.Fatal("expected error on dead connection")
-		}
-		if elapsed := time.Since(deadStart); elapsed > time.Second {
-			t.Fatalf("dead connection detection took too long: %v", elapsed)
+		close(stopFeed)
+		<-feedDone
+		if !errors.Is(err, ErrHeartbeatTimeout) {
+			t.Fatalf("expected ErrHeartbeatTimeout when 0x80 PONG is missing, got %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("dead connection was not detected within deadline")
+		close(stopFeed)
+		<-feedDone
+		t.Fatal("missing 0x80 PONG was masked by incoming RECV frames")
 	}
-	if received.Load() < 4 {
-		t.Fatalf("expected 4 frames received before dead-conn close, got %d", received.Load())
+	if stats.HeartbeatFailures.Load() != 1 {
+		t.Fatalf("expected 1 heartbeat failure, got %d", stats.HeartbeatFailures.Load())
+	}
+	if stats.LastFrameUnixNano.Load() == 0 || received.Load() == 0 {
+		t.Fatalf("expected incoming RECV frames to be observed before heartbeat timeout")
+	}
+}
+
+func TestWSExplicitPongKeepsConnectionAlive(t *testing.T) {
+	origRead := wsReadDeadline
+	origHB := wsHeartbeatInterval
+	wsReadDeadline = 500 * time.Millisecond
+	wsHeartbeatInterval = 70 * time.Millisecond
+	t.Cleanup(func() {
+		wsReadDeadline = origRead
+		wsHeartbeatInterval = origHB
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			return
+		}
+		h, body, _, err := Next(data)
+		if err != nil || h != 0x10 {
+			return
+		}
+		d := &decoder{r: bytes.NewReader(body)}
+		_, _, _, _, _, _ = d.u8(), d.u8(), d.str(), d.str(), d.str(), d.u64()
+		clientPubBytes, _ := base64.StdEncoding.DecodeString(d.str())
+		serverKey, _ := ecdh.X25519().GenerateKey(rand.Reader)
+		clientPub, _ := ecdh.X25519().NewPublicKey(clientPubBytes)
+		_, _ = serverKey.ECDH(clientPub)
+
+		ack := &bytes.Buffer{}
+		ack.WriteByte(4)
+		_ = binary.Write(ack, binary.BigEndian, uint64(0))
+		ack.WriteByte(1)
+		_ = putString(ack, base64.StdEncoding.EncodeToString(serverKey.PublicKey().Bytes()))
+		_ = putString(ack, "1234567890123456")
+		_ = binary.Write(ack, binary.BigEndian, uint64(7))
+		if err := c.WriteMessage(websocket.BinaryMessage, frame(0x21, ack.Bytes())); err != nil {
+			return
+		}
+		for {
+			_, raw, rErr := c.ReadMessage()
+			if rErr != nil {
+				return
+			}
+			for len(raw) > 0 {
+				fh, _, n, pErr := Next(raw)
+				if pErr != nil || n == 0 {
+					break
+				}
+				if fh>>4 == 7 {
+					_ = c.WriteMessage(websocket.BinaryMessage, []byte{0x80})
+				}
+				raw = raw[n:]
+			}
+		}
+	}))
+	defer server.Close()
+
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	var stats ConnectionStats
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	connDone := make(chan error, 1)
+	go func() {
+		connDone <- runConnectionWithStats(ctx, client, Credentials{UID: "bot", Token: "im-test"}, &stats, func(_ context.Context, _ *Message) error {
+			return nil
+		}, func() { close(ready) })
+	}()
+	<-ready
+	time.Sleep(280 * time.Millisecond)
+	select {
+	case err := <-connDone:
+		cancel()
+		t.Fatalf("connection closed despite explicit 0x80 PONG replies: %v", err)
+	default:
+	}
+	if stats.LastPongUnixNano.Load() == 0 {
+		cancel()
+		t.Fatal("expected LastPongUnixNano to be updated")
+	}
+	cancel()
+	if err := <-connDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on clean stop, got %v", err)
+	}
+}
+
+func TestWSIntakeTimeoutBreaksStalledLaneWithoutAckAndCancelsFast(t *testing.T) {
+	origTimeout := wsIntakeDispatchTimeout
+	wsIntakeDispatchTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { wsIntakeDispatchTimeout = origTimeout })
+
+	t.Run("stalled uncancelable dispatch times out without RECVACK", func(t *testing.T) {
+		peerReady := make(chan *wsTestPeer, 1)
+		var acksCh <-chan uint64
+		peerDone := make(chan struct{})
+		releaseHung := make(chan struct{})
+		defer close(releaseHung)
+
+		client, cleanup := startAuthenticatedWSTestServer(t, func(peer *wsTestPeer, acks <-chan uint64, _ <-chan struct{}) {
+			acksCh = acks
+			peerReady <- peer
+			<-peerDone
+		})
+		defer func() {
+			close(peerDone)
+			cleanup()
+		}()
+
+		var stats ConnectionStats
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		ready := make(chan struct{})
+		connDone := make(chan error, 1)
+		go func() {
+			connDone <- runConnectionWithStats(ctx, client, Credentials{UID: "bot", Token: "im-test"}, &stats, func(_ context.Context, _ *Message) error {
+				<-releaseHung // deliberately ignores ctx cancellation
+				return nil
+			}, func() { close(ready) })
+		}()
+		<-ready
+		peer := <-peerReady
+		if err := peer.sendRecv(4001, 1, "alice", "alice", 1, `{"type":1,"content":"hang"}`); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		select {
+		case err := <-connDone:
+			if !errors.Is(err, ErrIntakeTimeout) {
+				t.Fatalf("expected ErrIntakeTimeout, got %v", err)
+			}
+			if elapsed := time.Since(start); elapsed > time.Second {
+				t.Fatalf("intake timeout breaker took too long: %v", elapsed)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("stalled uncancelable lane did not time out")
+		}
+		_ = client.Close()
+		for id := range acksCh {
+			if id == 4001 {
+				t.Fatal("Invariant #11 violated: timed-out message 4001 was acknowledged")
+			}
+		}
+		if stats.IntakeTimeouts.Load() != 1 {
+			t.Fatalf("expected 1 intake timeout, got %d", stats.IntakeTimeouts.Load())
+		}
+	})
+
+	t.Run("cancel exits promptly even when dispatch ignores ctx", func(t *testing.T) {
+		wsIntakeDispatchTimeout = 5 * time.Second
+		peerReady := make(chan *wsTestPeer, 1)
+		peerDone := make(chan struct{})
+		started := make(chan struct{})
+		releaseHung := make(chan struct{})
+		defer close(releaseHung)
+
+		client, cleanup := startAuthenticatedWSTestServer(t, func(peer *wsTestPeer, _ <-chan uint64, _ <-chan struct{}) {
+			peerReady <- peer
+			<-peerDone
+		})
+		defer func() {
+			close(peerDone)
+			cleanup()
+		}()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		ready := make(chan struct{})
+		connDone := make(chan error, 1)
+		go func() {
+			connDone <- runConnection(ctx, client, Credentials{UID: "bot", Token: "im-test"}, func(_ context.Context, _ *Message) error {
+				close(started)
+				<-releaseHung // deliberately ignores ctx cancellation
+				return nil
+			}, func() { close(ready) })
+		}()
+		<-ready
+		peer := <-peerReady
+		if err := peer.sendRecv(4002, 1, "alice", "alice", 1, `{"type":1,"content":"hang"}`); err != nil {
+			t.Fatal(err)
+		}
+		<-started
+		cancelStart := time.Now()
+		cancel()
+		select {
+		case err := <-connDone:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled, got %v", err)
+			}
+			if elapsed := time.Since(cancelStart); elapsed > 500*time.Millisecond {
+				t.Fatalf("shutdown stalled waiting for uncancelable dispatch: %v", elapsed)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("shutdown hung")
+		}
+	})
+}
+
+func TestWSRandomDeviceIDGeneratedPerConnection(t *testing.T) {
+	seen := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			return
+		}
+		h, body, _, err := Next(data)
+		if err != nil || h != 0x10 {
+			return
+		}
+		d := &decoder{r: bytes.NewReader(body)}
+		_, _ = d.u8(), d.u8()
+		seen <- d.str()
+		_, _, _ = c.ReadMessage()
+	}))
+	defer server.Close()
+
+	ids := make([]string, 0, 2)
+	for range 2 {
+		client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- runConnection(ctx, client, Credentials{UID: "bot", Token: "im-test"}, func(context.Context, *Message) error { return nil })
+		}()
+		id := <-seen
+		cancel()
+		<-done
+		_ = client.Close()
+		if id == "" || !strings.HasSuffix(id, "W") {
+			t.Fatalf("expected random device ID ending in W, got %q", id)
+		}
+		ids = append(ids, id)
+	}
+	if ids[0] == ids[1] {
+		t.Fatalf("expected distinct random device IDs across connections, both were %q", ids[0])
 	}
 }

@@ -2,12 +2,11 @@ package octo
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -21,7 +20,9 @@ import (
 // unacknowledged. Public channels must not pass im.Service.HandleMessage directly
 // until KB scope enforcement and attachment admission are implemented there.
 func (a *Adapter) Run(ctx context.Context, accept func(context.Context, *im.IncomingMessage) error) error {
-	return a.run(ctx, accept, wire.RunConnection, waitReconnect)
+	return a.run(ctx, accept, func(connCtx context.Context, creds wire.Credentials, dispatch func(context.Context, *wire.Message) error, onReady ...func()) error {
+		return wire.RunConnectionWithStats(connCtx, creds, &a.wsStats, dispatch, onReady...)
+	}, waitReconnect)
 }
 
 type connectionRunner func(context.Context, wire.Credentials,
@@ -38,33 +39,19 @@ func waitReconnect(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func (a *Adapter) stableDeviceID() string {
-	if a.channelID == "" && a.uid == "" {
-		return ""
+// kickRecoverBackoff matches dsh-channel-octo's reconnect schedule
+// (1s -> 2s -> 4s -> 8s -> 16s -> 30s) instead of relying on fixed 8s/15s
+// intervals. Rapid-kick count resets after kickHealthyResetDuration online.
+func kickRecoverBackoff(consecutiveFailures int) time.Duration {
+	if consecutiveFailures <= 1 {
+		return kickExpBackoffBase
 	}
-	sum := sha256.Sum256([]byte("weknora-octo:" + a.channelID + ":" + a.uid))
-	return hex.EncodeToString(sum[:16]) + "W"
-}
-
-const maxKickRecoverInterval = 5 * time.Minute
-
-func kickRecoverBackoff(base time.Duration, rapidKicks int) time.Duration {
-	if base <= 0 {
-		base = 15 * time.Second
-	}
-	if rapidKicks <= 2 {
-		return base
-	}
-	wait := base
-	for range rapidKicks - 2 {
-		if wait >= maxKickRecoverInterval/2 {
-			wait = maxKickRecoverInterval
-			break
+	wait := kickExpBackoffBase
+	for range consecutiveFailures - 1 {
+		if wait >= kickExpBackoffMax/2 {
+			return kickExpBackoffMax
 		}
 		wait *= 2
-	}
-	if wait < base {
-		return base
 	}
 	return wait
 }
@@ -95,9 +82,9 @@ func (a *Adapter) runWithClock(
 	}
 	delay := time.Second
 	consecutiveRapidKicks := 0
+	everConnected := false
 	var outageStartedAt time.Time
 	var lastReasonCode string
-	deviceID := a.stableDeviceID()
 
 	for ctx.Err() == nil {
 		reg, err := a.api.register(ctx)
@@ -113,22 +100,30 @@ func (a *Adapter) runWithClock(
 			if err = wait(ctx, delay); err != nil {
 				return err
 			}
-			delay = min(delay*2, 30*time.Second)
+			delay = min(delay*2, kickExpBackoffMax)
 			continue
 		}
 		if reg.UID != a.uid {
 			return errors.New("Octo registered identity differs from configured Bot")
 		}
 		connectionCtx, cancel := context.WithCancel(ctx)
+		var hbWG sync.WaitGroup
+		hbWG.Add(1)
 		go func() {
-			ticker := time.NewTicker(time.Minute)
+			defer hbWG.Done()
+			ticker := time.NewTicker(restHeartbeatInterval)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-connectionCtx.Done():
 					return
 				case <-ticker.C:
-					_ = a.api.post(connectionCtx, "/v1/bot/heartbeat", struct{}{}, nil)
+					hbCtx, hbCancel := context.WithTimeout(connectionCtx, restHeartbeatTimeout)
+					err := a.api.post(hbCtx, "/v1/bot/heartbeat", struct{}{}, nil)
+					hbCancel()
+					if err != nil && connectionCtx.Err() == nil {
+						a.warnHeartbeatFailure(connectionCtx)
+					}
 				}
 			}
 		}()
@@ -136,7 +131,9 @@ func (a *Adapter) runWithClock(
 		var onlineAt time.Time
 		err = connect(
 			connectionCtx,
-			wire.Credentials{UID: reg.UID, Token: reg.Token, URL: reg.WS, DeviceID: deviceID},
+			// Leave DeviceID empty so wire generates a fresh random "...W" ID per
+			// connection, matching dsh-channel-octo and avoiding stale slot clashes.
+			wire.Credentials{UID: reg.UID, Token: reg.Token, URL: reg.WS},
 			func(callCtx context.Context, raw *wire.Message) error {
 				msg, normalizeErr := a.Normalize(raw)
 				if normalizeErr != nil {
@@ -151,7 +148,15 @@ func (a *Adapter) runWithClock(
 				if onlineAt.IsZero() {
 					onlineAt = nowFn()
 				}
+				isReconnect := everConnected
+				everConnected = true
 				a.setRuntimeStatus("online", nil)
+				if isReconnect {
+					a.wsStats.ReconnectCount.Add(1)
+					a.InvalidateCachesOnReconnect()
+					a.triggerReconnectSync()
+				}
+				logger.Infof(ctx, "[IM] Octo WS connected: channel=%s reconnect=%t", a.channelID, isReconnect)
 				if !outageStartedAt.IsZero() {
 					downtime := int64(math.Round(nowFn().Sub(outageStartedAt).Seconds()))
 					if downtime < 1 {
@@ -170,23 +175,22 @@ func (a *Adapter) runWithClock(
 			},
 		)
 		cancel()
+		hbWG.Wait()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		uptime := nowFn().Sub(started)
 		if !onlineAt.IsZero() {
 			uptime = nowFn().Sub(onlineAt)
-			if uptime >= time.Minute {
+			if uptime >= kickHealthyResetDuration {
 				consecutiveRapidKicks = 0
 			}
 		}
 		if isKickDisconnect(err) {
 			policy := a.currentRecoveryPolicy(ctx)
 			if policy.AutoRecoverOnKick {
-				if onlineAt.IsZero() || uptime < time.Minute {
-					consecutiveRapidKicks++
-				}
-				waitDelay := kickRecoverBackoff(policy.KickRecoverInterval, consecutiveRapidKicks)
+				consecutiveRapidKicks++
+				waitDelay := kickRecoverBackoff(consecutiveRapidKicks)
 				secs := int(waitDelay / time.Second)
 				if outageStartedAt.IsZero() {
 					outageStartedAt = nowFn()
@@ -194,7 +198,7 @@ func (a *Adapter) runWithClock(
 				lastReasonCode = "server_disconnect_12"
 				a.recordRuntimeEvent(ctx, im.RuntimeEventKicked, "server_disconnect_12",
 					fmt.Sprintf("服务端断开连接（原因码 12，本次在线 %d 秒），%d 秒后自动恢复", int64(uptime.Seconds()), secs), 0)
-				logger.Warnf(ctx, "[IM] Octo channel %s kicked by server (reason=12, uptime=%v, rapid_kicks=%d), auto-recovering in %v",
+				logger.Warnf(ctx, "[IM] Octo channel %s kicked by server (reason=12, uptime=%v, attempt=%d), auto-recovering in %v",
 					a.channelID, uptime.Round(time.Second), consecutiveRapidKicks, waitDelay)
 				a.setKickReconnectingStatus(waitDelay)
 				delay = time.Second
@@ -225,25 +229,30 @@ func (a *Adapter) runWithClock(
 			outageStartedAt = nowFn()
 			reasonCode, msg := "transport_unavailable", "连接中断，正在自动重连"
 			var disconnect *wire.DisconnectError
-			if errors.As(err, &disconnect) {
+			switch {
+			case errors.Is(err, wire.ErrHeartbeatTimeout):
+				reasonCode, msg = "heartbeat_timeout", "心跳超时，正在自动重连"
+			case errors.Is(err, wire.ErrIntakeTimeout):
+				reasonCode, msg = "intake_timeout", "入站处理超时，正在自动重连"
+			case errors.As(err, &disconnect):
 				reasonCode = fmt.Sprintf("server_disconnect_%d", disconnect.Reason)
 				msg = fmt.Sprintf("服务端临时断开（原因码 %d），正在自动重连", disconnect.Reason)
 			}
 			lastReasonCode = reasonCode
 			a.recordRuntimeEvent(ctx, im.RuntimeEventDisconnected, reasonCode, msg, 0)
 		}
-		logger.Warnf(ctx, "[IM] Octo transport reconnecting: %v", err)
+		logger.Warnf(ctx, "[IM] Octo transport reconnecting (channel=%s): %v", a.channelID, err)
 		a.setRuntimeStatus("reconnecting", err)
-		if uptime > time.Minute {
+		if uptime >= kickHealthyResetDuration {
 			delay = time.Second
 		}
 		if err = wait(ctx, delay); err != nil {
 			return err
 		}
-		if delay < 30*time.Second {
+		if delay < kickExpBackoffMax {
 			delay *= 2
-			if delay > 30*time.Second {
-				delay = 30 * time.Second
+			if delay > kickExpBackoffMax {
+				delay = kickExpBackoffMax
 			}
 		}
 	}

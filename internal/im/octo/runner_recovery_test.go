@@ -18,7 +18,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestKickAutoRecoverUsesConfiguredIntervalStableDeviceAndPersistsEvents(t *testing.T) {
+func TestKickAutoRecoverUsesExponentialBackoffRandomDeviceAndPersistsEvents(t *testing.T) {
 	t.Parallel()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -43,6 +43,10 @@ func TestKickAutoRecoverUsesConfiguredIntervalStableDeviceAndPersistsEvents(t *t
 			return im.OctoRecoveryPolicy{AutoRecoverOnKick: true, KickRecoverInterval: 15 * time.Second}
 		},
 	}
+	a.cardProfile.set(http.StatusOK, http.Header{}, []byte(`{"ok":true}`))
+	a.scopeDocs.set("/v1/bot/groups/g1/md", "rule", 1)
+	a.setCachedProfile("u1", "Alice")
+	reconnectCh := a.reconnectSyncChan()
 
 	var calls int
 	var seenDeviceIDs []string
@@ -75,11 +79,30 @@ func TestKickAutoRecoverUsesConfiguredIntervalStableDeviceAndPersistsEvents(t *t
 	if calls != 3 {
 		t.Fatalf("expected 3 connect attempts (2 kicks + recovery), got %d", calls)
 	}
-	if len(waited) != 2 || waited[0] != 15*time.Second || waited[1] != 15*time.Second {
-		t.Fatalf("expected two 15s waits, got %v", waited)
+	if len(waited) != 2 || waited[0] != time.Second || waited[1] != 2*time.Second {
+		t.Fatalf("expected exponential backoff [1s 2s], got %v", waited)
 	}
-	if seenDeviceIDs[0] == "" || seenDeviceIDs[0] != seenDeviceIDs[1] || seenDeviceIDs[1] != seenDeviceIDs[2] {
-		t.Fatalf("expected stable non-empty device ID across reconnects, got %v", seenDeviceIDs)
+	for i, id := range seenDeviceIDs {
+		if id != "" {
+			t.Fatalf("expected empty DeviceID so wire generates fresh random ID (call %d got %q)", i, id)
+		}
+	}
+	if _, ok := a.getCachedProfile("u1"); ok {
+		t.Fatal("expected profile cache invalidated on reconnect")
+	}
+	if _, _, _, ok := a.cardProfile.get(); ok {
+		t.Fatal("expected cardProfile cache invalidated on reconnect")
+	}
+	if _, ok := a.scopeDocs.get("/v1/bot/groups/g1/md"); ok {
+		t.Fatal("expected scopeDocs cache invalidated on reconnect")
+	}
+	select {
+	case <-reconnectCh:
+	default:
+		t.Fatal("expected reconnect sync signal to fire")
+	}
+	if a.RuntimeDiagnostics().ReconnectCount != 2 {
+		t.Fatalf("expected 2 reconnects recorded, got %d", a.RuntimeDiagnostics().ReconnectCount)
 	}
 
 	events, err := im.ListChannelRuntimeEvents(context.Background(), db, 7, "ch-1", 10)
@@ -157,22 +180,22 @@ func TestOctoRunnerKickDisconnectSteppedBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Phase 1: 8 consecutive rapid kicks (uptime < 60s) -> 15s, 15s, 30s, 60s, 120s, 240s, 300s, 300s.
-	// Phase 2 (call 9): healthy online connection >= 60s resets rapid kick counter -> next kick waits 15s.
-	// Phase 3 (calls 10..12): rapid kicks again -> 15s, 15s, 30s.
+	// Phase 1: 7 consecutive rapid kicks (uptime < 30s) -> 1s, 2s, 4s, 8s, 16s, 30s, 30s.
+	// Phase 2 (call 8): healthy online connection >= 30s resets counter -> next kick waits 1s.
+	// Phase 3 (calls 9..11): rapid kicks again -> 1s, 2s, 4s.
 	connect := func(_ context.Context, _ wire.Credentials,
 		_ func(context.Context, *wire.Message) error, onReady ...func(),
 	) error {
 		calls++
 		onReady[0]()
 		switch {
-		case calls <= 8:
+		case calls <= 7:
 			now = now.Add(5 * time.Second)
 			return &wire.DisconnectError{Reason: 12}
-		case calls == 9:
-			now = now.Add(65 * time.Second)
+		case calls == 8:
+			now = now.Add(35 * time.Second)
 			return &wire.DisconnectError{Reason: 12}
-		case calls <= 12:
+		case calls <= 11:
 			now = now.Add(5 * time.Second)
 			return &wire.DisconnectError{Reason: 12}
 		default:
@@ -189,18 +212,17 @@ func TestOctoRunnerKickDisconnectSteppedBackoff(t *testing.T) {
 	_ = a.runWithClock(ctx, func(context.Context, *im.IncomingMessage) error { return nil }, connect, wait, nowFn)
 
 	want := []time.Duration{
-		15 * time.Second,  // rapid kick 1
-		15 * time.Second,  // rapid kick 2
-		30 * time.Second,  // rapid kick 3
-		60 * time.Second,  // rapid kick 4
-		120 * time.Second, // rapid kick 5
-		240 * time.Second, // rapid kick 6
-		300 * time.Second, // rapid kick 7 (capped at 5m)
-		300 * time.Second, // rapid kick 8 (capped at 5m)
-		15 * time.Second,  // kick after >=60s healthy session (counter reset)
-		15 * time.Second,  // rapid kick 1 after reset
-		15 * time.Second,  // rapid kick 2 after reset
-		30 * time.Second,  // rapid kick 3 after reset
+		1 * time.Second,  // rapid kick 1
+		2 * time.Second,  // rapid kick 2
+		4 * time.Second,  // rapid kick 3
+		8 * time.Second,  // rapid kick 4
+		16 * time.Second, // rapid kick 5
+		30 * time.Second, // rapid kick 6 (capped at 30s)
+		30 * time.Second, // rapid kick 7 (capped at 30s)
+		1 * time.Second,  // kick after >=30s healthy session (counter reset)
+		2 * time.Second,  // rapid kick 2 after reset
+		4 * time.Second,  // rapid kick 3 after reset
+		8 * time.Second,  // rapid kick 4 after reset
 	}
 	if len(waited) != len(want) {
 		t.Fatalf("got %d waits (%v), want %d (%v)", len(waited), waited, len(want), want)
