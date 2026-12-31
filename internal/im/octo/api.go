@@ -45,7 +45,22 @@ func (c *apiClient) post(ctx context.Context, path string, body any, out any) er
 var pureReadBackoffs = []time.Duration{80 * time.Millisecond, 240 * time.Millisecond, 600 * time.Millisecond}
 
 func isPureReadRequest(method, path string) bool {
-	return method == http.MethodGet || (method == http.MethodPost && path == "/v1/bot/messages/sync")
+	if method == http.MethodGet {
+		return true
+	}
+	if method != http.MethodPost {
+		return false
+	}
+	switch path {
+	case "/v1/bot/messages/sync",
+		"/v1/bot/messages/_search",
+		"/v1/bot/messages/_search_around",
+		"/v1/bot/messages/_search_files",
+		"/v1/bot/messages/_search_media":
+		return true
+	default:
+		return false
+	}
 }
 
 func isRetryableReadError(err error) bool {
@@ -236,28 +251,33 @@ func (c *apiClient) doRequestOnce(ctx context.Context, method, path string, payl
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Retain only specific, non-sensitive protocol codes. Never expose the
-		// response body, which can contain server or request details.
-		if resp.StatusCode == http.StatusBadRequest {
-			var envelope struct {
-				Error struct {
-					Code   string `json:"code"`
-					Status int    `json:"http_status"`
-				} `json:"error"`
-			}
+		// Retain only specific, non-sensitive protocol codes and content-type
+		// metadata. Never expose or log the raw response body.
+		statusErr := &apiStatusError{
+			Status:      resp.StatusCode,
+			ContentType: strings.TrimSpace(resp.Header.Get("Content-Type")),
+		}
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
 			body, readErr := io.ReadAll(io.LimitReader(resp.Body, wire.MaxPacket+1))
-			if readErr == nil && len(body) <= wire.MaxPacket && json.Unmarshal(body, &envelope) == nil {
-				switch envelope.Error.Code {
-				case "err.server.bot_api.file_type_unsupported":
-					return nil, resp.StatusCode, resp.Header, errors.Join(&apiStatusError{Status: resp.StatusCode}, errUnsupportedFileType)
-				case "err.server.bot_api.query_failed":
-					if method == http.MethodGet && envelope.Error.Status == http.StatusInternalServerError {
-						return nil, resp.StatusCode, resp.Header, errors.Join(&apiStatusError{Status: resp.StatusCode}, errRelayQueryFailed)
+			if readErr == nil && len(body) > 0 {
+				statusErr.BodyIsHTML = looksLikeHTML(body)
+			}
+			if readErr == nil && len(body) <= wire.MaxPacket {
+				code, innerStatus := extractOfficialErrorCode(body)
+				statusErr.OfficialCode = code
+				if resp.StatusCode == http.StatusBadRequest {
+					switch code {
+					case "err.server.bot_api.file_type_unsupported":
+						return nil, resp.StatusCode, resp.Header, errors.Join(statusErr, errUnsupportedFileType)
+					case "err.server.bot_api.query_failed":
+						if method == http.MethodGet && innerStatus == http.StatusInternalServerError {
+							return nil, resp.StatusCode, resp.Header, errors.Join(statusErr, errRelayQueryFailed)
+						}
 					}
 				}
 			}
 		}
-		return nil, resp.StatusCode, resp.Header, &apiStatusError{Status: resp.StatusCode}
+		return nil, resp.StatusCode, resp.Header, statusErr
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxPacket+1))
 	// Only member-list probes may retry an interrupted response. Never

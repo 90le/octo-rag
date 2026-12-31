@@ -88,6 +88,20 @@ type IncomingMessage struct {
 	Quote *QuotedMessage
 	// Extra holds platform-specific fields (e.g., WeCom stream ID).
 	Extra map[string]string
+	// InlineImageNotice is a runtime-only, non-persisted notice emitted when a
+	// multi-image rich-text message partially fails download so the LLM reports
+	// the missing images honestly (Invariant #5).
+	InlineImageNotice string `json:"-"`
+}
+
+// QuotedAttachment identifies one downloadable attachment inside a quoted
+// message (for example, up to 4 inline images in an Octo type 14 rich-text
+// message).
+type QuotedAttachment struct {
+	NonTextType string
+	FileKey     string
+	FileName    string
+	FileSize    int64
 }
 
 // QuotedMessage holds the content and metadata of a quoted/replied message.
@@ -113,6 +127,11 @@ type QuotedMessage struct {
 	FileKey  string
 	FileName string
 	FileSize int64
+	// Attachments holds all attachments on a multi-attachment quoted message
+	// (e.g. up to 4 inline images in an Octo type 14 message). FileKey,
+	// FileName and FileSize remain populated with the first item for
+	// single-attachment compatibility.
+	Attachments []QuotedAttachment
 	// AttachmentReady and AttachmentError are runtime results of fetching the
 	// quoted attachment. They are set by the service and never by adapters.
 	AttachmentReady bool

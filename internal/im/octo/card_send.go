@@ -295,6 +295,18 @@ func (a *Adapter) sendConfirmationCards(ctx context.Context, in *im.IncomingMess
 		}, &sent)
 		messageID := wire.ReadID(sent.ID)
 		if err != nil || !wire.DecimalID(messageID) {
+			if err != nil {
+				switch {
+				case isOfficialBusiness403(err):
+					// Official business 403 must always fail closed and never
+					// trigger WAF card fallback.
+					a.warnCardDiagnostic(ctx, "confirm_official_403")
+				case isWafBlockSignal(err):
+					// Interactive octo/v2 confirmation card was WAF-blocked;
+					// typed confirmation in the final answer remains available.
+					a.warnCardDiagnostic(ctx, "confirm_waf_403")
+				}
+			}
 			// An ambiguous send is never replayed automatically. The normal
 			// typed confirmation remains available in the final answer.
 			_ = a.db.WithContext(ctx).Model(&confirmationCard{}).

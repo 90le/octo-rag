@@ -12,7 +12,12 @@ import (
 
 var errAPIUnavailable = errors.New("Octo API unavailable")
 
-type apiStatusError struct{ Status int }
+type apiStatusError struct {
+	Status       int
+	ContentType  string
+	OfficialCode string
+	BodyIsHTML   bool
+}
 
 func (e *apiStatusError) Error() string { return fmt.Sprintf("Octo API returned HTTP %d", e.Status) }
 

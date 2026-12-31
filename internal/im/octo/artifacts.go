@@ -443,12 +443,7 @@ func (a *Adapter) sendGeneratedFile(
 		if err = authorize(); err != nil {
 			return a.fileFailure(ctx, in, "scope_denied", err)
 		}
-		payload = map[string]any{"type": 8, "url": signed.DownloadURL, "name": name, "size": len(data)}
-		if id := in.Extra["octo_message_id"]; wire.DecimalID(id) && in.UserID != "" {
-			if original := compactOriginalQuotePayload(in.Extra["octo_original_payload"]); len(original) > 0 {
-				payload["reply"] = map[string]any{"message_id": id, "from_uid": in.UserID, "from_name": in.UserName, "payload": original}
-			}
-		}
+		payload = buildOutboundArtifactPayload(in, signed.DownloadURL, name, data)
 	}
 	var result struct {
 		ID json.RawMessage `json:"message_id"`
