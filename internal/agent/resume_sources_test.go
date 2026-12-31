@@ -525,3 +525,42 @@ func TestBuildProjectSourceProofAlignsCoveredReadToolsWhilePreservingFailClosed(
 		require.Empty(t, projectProof.Sources)
 	})
 }
+
+func TestResumeSourceFromRefAcceptsMultimodalAndMergedChunks(t *testing.T) {
+	ref := &types.SearchResult{
+		ID:              "chunk-1",
+		KnowledgeID:     "doc-1",
+		KnowledgeBaseID: "kb-1",
+		Content:         "chunk body with matched chart image",
+		ContentRevision: 7,
+		SubChunkID:      []string{"sub-1", "sub-2"},
+		MatchedImages: []types.MatchedImage{{
+			ChunkID:         "img-chunk-1",
+			KnowledgeBaseID: "kb-1",
+			URL:             "resource://img-1",
+		}},
+		EvidenceHandles: []string{"resource://ev-1"},
+	}
+	source, ok := ResumeSourceFromReference(ref)
+	require.True(t, ok, "chunks carrying MatchedImages/SubChunkID/EvidenceHandles must produce valid chunk resume sources")
+	require.Equal(t, types.ResumeSourceKindChunk, source.Kind)
+	require.Equal(t, "kb-1", source.KnowledgeBaseID)
+	require.Equal(t, "doc-1", source.KnowledgeID)
+	require.Equal(t, "chunk-1", source.ChunkID)
+	require.Equal(t, 7, source.ContentRevision)
+	require.Len(t, source.Digest, 64)
+
+	call := types.ToolCall{
+		ID:   "search-1",
+		Name: agenttools.ToolSearchKnowledge,
+		Result: &types.ToolResult{
+			Success:       true,
+			Output:        ref.Content,
+			ResultSources: []*types.SearchResult{ref},
+		},
+	}
+	evidence := sourceEvidenceForCall(0, 0, call)
+	require.NotNil(t, evidence)
+	require.True(t, evidence.Complete)
+	require.Equal(t, []types.ResumeSource{source}, evidence.Sources)
+}

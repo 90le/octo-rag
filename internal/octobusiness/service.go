@@ -50,6 +50,15 @@ func NewService(db *gorm.DB, kb interfaces.KnowledgeBaseService, knowledge inter
 	return s
 }
 
+// OpenFileSource returns the tenant-scoped knowledge file reader for digest
+// resolution and lazy content_hash backfill.
+func (s *Service) OpenFileSource() shared.OpenFileSource {
+	if s == nil {
+		return nil
+	}
+	return s.knowledge
+}
+
 func (s *Service) callbacksSnapshot() shared.Callbacks {
 	return shared.Callbacks{
 		KB:                       s.kb,

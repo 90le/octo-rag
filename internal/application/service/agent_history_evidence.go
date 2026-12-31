@@ -33,6 +33,7 @@ type agentHistoryEvidence struct {
 	extensions        func(context.Context, *types.QARequest, types.SearchTargets, []types.ResumeSource) error
 	historyMu         sync.Mutex
 	historySrc        map[string][]types.ResumeSource
+	scopedTurns       map[string]bool
 	checkpointSummary string
 	checkpointSources []types.ResumeSource
 }
@@ -50,6 +51,26 @@ func (h *agentHistoryEvidence) clearHistorySources(messageID string) {
 	h.historyMu.Lock()
 	defer h.historyMu.Unlock()
 	delete(h.historySrc, messageID)
+	delete(h.scopedTurns, messageID)
+}
+
+func (h *agentHistoryEvidence) recordScopedHistoryTurn(messageID string, scoped bool) {
+	h.historyMu.Lock()
+	defer h.historyMu.Unlock()
+	if !scoped {
+		delete(h.scopedTurns, messageID)
+		return
+	}
+	if h.scopedTurns == nil {
+		h.scopedTurns = make(map[string]bool)
+	}
+	h.scopedTurns[messageID] = true
+}
+
+func (h *agentHistoryEvidence) isScopedHistoryTurn(messageID string) bool {
+	h.historyMu.Lock()
+	defer h.historyMu.Unlock()
+	return h.scopedTurns[messageID]
 }
 
 // loadedHistorySources returns only sources belonging to turns that actually
@@ -272,7 +293,36 @@ func (h *agentHistoryEvidence) verifyReferences(ctx context.Context, refs types.
 		if err != nil || c == nil || (agentTurn && !chatpipeline.PermitsHistoryRef(ctx, h.targets, r, c)) {
 			return nil, false
 		}
-		if !types.IsCurrentReferenceChunk(k, c, r) {
+		checkRef := r
+		if agentTurn && proofs == nil && (len(r.SubChunkID) > 0 || len(r.MatchedImages) > 0 || len(r.EvidenceHandles) > 0) {
+			for _, img := range r.MatchedImages {
+				if img.KnowledgeBaseID == "" || img.KnowledgeBaseID == r.KnowledgeBaseID {
+					continue
+				}
+				if !types.IMKnowledgeScopeAllows(ctx, img.KnowledgeBaseID) {
+					return nil, false
+				}
+				if key, ok := types.TenantAPIKeyScopeFromContext(ctx); ok && !key.AllowsKnowledgeBase(img.KnowledgeBaseID) {
+					return nil, false
+				}
+				imgAllowed := false
+				for _, target := range h.targets {
+					if target != nil && target.TenantID != 0 && target.KnowledgeBaseID == img.KnowledgeBaseID {
+						imgAllowed = true
+						break
+					}
+				}
+				if !imgAllowed {
+					return nil, false
+				}
+			}
+			stripped := *r
+			stripped.SubChunkID = nil
+			stripped.MatchedImages = nil
+			stripped.EvidenceHandles = nil
+			checkRef = &stripped
+		}
+		if !types.IsCurrentReferenceChunk(k, c, checkRef) {
 			return nil, false
 		}
 		if _, scoped := types.IMOriginalsFromContext(ctx); scoped {
@@ -317,7 +367,7 @@ func (h *agentHistoryEvidence) GetLatestContextCheckpoint(ctx context.Context, i
 	var validated []types.ResumeSource
 	seen := make(map[types.ResumeSource]bool)
 	for _, m := range rows {
-		if m.Role != "assistant" || !m.IsCompleted {
+		if m.Role != "assistant" || !m.IsCompleted || m.IsFallback {
 			continue
 		}
 		sources, _, ok := h.validateHistoryMessage(ctx, m)
@@ -360,13 +410,11 @@ func (h *agentHistoryEvidence) ListMessagesBySessionBeforeCursorForLLM(
 		if m.Role != "assistant" || !m.IsCompleted {
 			continue
 		}
-		// Keep the cursor and page size intact. A persisted proof or verified
-		// citation set covers the replayed answer; unprovable history is
-		// closed rather than treated as a source-free plain message. The
-		// history policy omits the closed turn for an ordinary request and
-		// retains only the user question plus a fixed closure notice for an
-		// explicit retry. Original content, references, steps and proof never
-		// enter the model context.
+		// Keep the cursor and page size intact. Ordinary completed non-fallback
+		// turns are replayed after verifying any live KB references or complete
+		// source proofs; only turns whose referenced KB/documents were revoked,
+		// deleted, or reverted to draft (or fallback rows) are closed so their
+		// content, references, steps, and proof never enter the model context.
 		view := *m
 		sources, scoped, ok := h.validateHistoryMessage(ctx, m)
 		if !ok {
@@ -378,11 +426,18 @@ func (h *agentHistoryEvidence) ListMessagesBySessionBeforeCursorForLLM(
 			view.AgentSteps = nil
 			view.Images = nil
 			view.ExecutionContext.ResultSourceProof = nil
-		} else if scoped {
-			view.AgentSteps = nil
-		}
-		if ok && len(sources) > 0 {
-			h.recordHistorySources(m.ID, sources)
+		} else {
+			h.recordScopedHistoryTurn(m.ID, scoped)
+			if scoped {
+				view.AgentSteps = nil
+			}
+			if len(sources) > 0 {
+				h.recordHistorySources(m.ID, sources)
+			} else {
+				h.historyMu.Lock()
+				delete(h.historySrc, m.ID)
+				h.historyMu.Unlock()
+			}
 		}
 		rows[i] = &view
 	}
@@ -391,40 +446,73 @@ func (h *agentHistoryEvidence) ListMessagesBySessionBeforeCursorForLLM(
 
 // validateHistoryMessage returns the exact sources that must remain allowed
 // before a historical assistant answer can enter another turn.
+//
+// Ordinary multi-turn history enforces live enterprise KB authorization rather
+// than requiring strict ResultSourceProof.Complete + AnswerDigest equality:
+//   - When a complete runtime ResultSourceProof with sources is present (even if
+//     AnswerDigest shifted after IM delivery receipt suffixes), verify those
+//     sources against the live scope.
+//   - When KnowledgeReferences are present, verify via live DB and h.targets
+//     that every referenced KB, document, and chunk is still authorized, not
+//     deleted, and not a draft.
+//   - When neither proof sources nor KnowledgeReferences are present on a
+//     completed non-fallback message (plain chat, workspace summary, resend
+//     receipt, or knowledge tools without chunk refs), replay cleanly while
+//     stripping knowledge-tool AgentSteps so the next turn retrieves fresh
+//     evidence from the live scope.
 func (h *agentHistoryEvidence) validateHistoryMessage(
 	ctx context.Context, message *types.Message,
 ) ([]types.ResumeSource, bool, bool) {
+	if message == nil || message.IsFallback {
+		return nil, false, false
+	}
 	proof := message.ExecutionContext.ResultSourceProof
-	if proof == nil {
-		if len(message.KnowledgeReferences) == 0 {
-			return nil, false, false
+	scoped := len(message.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(message.AgentSteps) ||
+		(proof != nil && len(proof.Sources) > 0)
+
+	var sources []types.ResumeSource
+	seen := make(map[types.ResumeSource]bool)
+	appendUnique := func(incoming []types.ResumeSource) bool {
+		for _, source := range incoming {
+			if source.Kind == "" {
+				source.Kind = types.ResumeSourceKindChunk
+			}
+			if seen[source] {
+				continue
+			}
+			if len(sources) >= maxResumeSourceProofs {
+				return false
+			}
+			seen[source] = true
+			sources = append(sources, source)
 		}
-		sources, ok := h.historyReferenceSources(ctx, message.KnowledgeReferences)
-		return sources, true, ok
+		return true
 	}
-	sources, err := collaboration.ValidateStoredResultSourceProof(proof, message.Content)
-	if err != nil {
-		return nil, true, false
+
+	if proof != nil && proof.Complete {
+		if verified, err := collaboration.ValidateStoredResultSourceProof(proof, message.Content); err == nil {
+			if !appendUnique(verified) {
+				return nil, true, false
+			}
+		} else if len(proof.Sources) > 0 &&
+			proof.Version == types.ResultSourceProofVersion &&
+			proof.Authority == types.SourceProofAuthorityRuntime &&
+			len(proof.Sources) <= maxResumeSourceProofs {
+			// Legacy or IM-suffixed answers can have a shifted AnswerDigest while
+			// still recording valid runtime sources; keep enforcing live auth on them.
+			if !appendUnique(proof.Sources) {
+				return nil, true, false
+			}
+		}
 	}
-	seen := make(map[types.ResumeSource]bool, len(sources))
-	for _, source := range sources {
-		seen[source] = true
-	}
-	scoped := len(sources) > 0 || len(message.KnowledgeReferences) > 0 || agent.HasKnowledgeHistory(message.AgentSteps)
+
 	if len(message.KnowledgeReferences) > 0 {
 		referenced, ok := h.historyReferenceSources(ctx, message.KnowledgeReferences)
 		if !ok {
 			return nil, true, false
 		}
-		for _, source := range referenced {
-			if seen[source] {
-				continue
-			}
-			if len(sources) >= maxResumeSourceProofs {
-				return nil, true, false
-			}
-			seen[source] = true
-			sources = append(sources, source)
+		if !appendUnique(referenced) {
+			return nil, true, false
 		}
 	}
 	if len(sources) > 0 && h.resumeSourcesWithExtensionsCurrent(ctx, nil, sources) != nil {

@@ -30,7 +30,7 @@ func (s *Store) CheckOriginalBatch(ctx context.Context, tenant uint64, rev, kb s
 	}
 	for ids := range slices.Chunk(keys, 200) {
 		if types.IsIMOriginalsLiveMode(rev) {
-			files, err := liveOriginalFiles(ctx, db, tenant, kb, ids, nil)
+			files, err := liveOriginalFiles(ctx, db, tenant, kb, ids, s.fileSource(ctx))
 			if err != nil || len(files) != len(ids) {
 				return ErrInvalid
 			}
@@ -48,7 +48,7 @@ func (s *Store) CheckOriginalBatch(ctx context.Context, tenant uint64, rev, kb s
 		if err := db.Table("octo_open_knowledge_files").Where("tenant_id=? AND policy_revision=? AND knowledge_base_id=? AND knowledge_id IN ?", tenant, rev, kb, ids).Find(&prior).Error; err != nil || len(prior) != len(ids) {
 			return ErrInvalid
 		}
-		current, err := openFiles(db, tenant, []string{kb}, nil, prior)
+		current, err := openFilesScoped(db, tenant, []string{kb}, s.fileSource(ctx), prior, true)
 		if err != nil || len(current) != len(prior) {
 			return ErrInvalid
 		}

@@ -473,7 +473,7 @@ func TestMembershipFailureOnlyRetriesServerAndTransportErrors(t *testing.T) {
 	}
 	for _, err := range []error{errAPIUnavailable, &apiStatusError{Status: http.StatusBadGateway}} {
 		require.ErrorIs(t, membershipFailure(err, true), im.ErrOctoMembershipUnavailable)
-		require.ErrorIs(t, membershipFailure(err, false), im.ErrScopeDenied)
+		require.ErrorIs(t, membershipFailure(err, false), im.ErrOctoMembershipUnavailable)
 	}
 }
 
@@ -503,4 +503,74 @@ func TestGroupProbeBodyFailureClassification(t *testing.T) {
 		require.Error(t, err)
 		require.ErrorIs(t, membershipFailure(err, true), tc.want)
 	}
+}
+
+func TestAdmissionRetriesTransientHTTPAndMidTurnRecheckMakesZeroHTTP(t *testing.T) {
+	db := openFastMemorySQLite(t, false)
+	require.NoError(t, db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.Connection{}, &octointegration.KnowledgeManagementGrant{}))
+	for _, sql := range []string{
+		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, enabled BOOLEAN, credentials TEXT, knowledge_base_id TEXT, updated_at DATETIME, deleted_at DATETIME)`,
+		`CREATE TABLE knowledge_bases (id TEXT,tenant_id INTEGER,deleted_at DATETIME, im_visibility TEXT NOT NULL DEFAULT 'restricted', is_temporary BOOLEAN NOT NULL DEFAULT FALSE)`,
+		`INSERT INTO knowledge_bases(id,tenant_id,deleted_at) VALUES ('kb',1,NULL)`,
+		`INSERT INTO im_channels VALUES ('channel',1,1,'{"account_id":"account","bot_uid":"bot","allowed_dm_uids":["owner"]}','kb',CURRENT_TIMESTAMP,NULL)`,
+	} {
+		require.NoError(t, db.Exec(sql).Error)
+	}
+	now := time.Now()
+	scope := octointegration.Scope{
+		ID: "scope", TenantID: 1, AccountID: "account", GroupID: "group", DisplayName: "group",
+		NameSource: "octo", SyncStatus: "verified", VerifiedAt: &now, MemberQuestionsEnabled: true,
+	}
+	require.NoError(t, db.Create(&scope).Error)
+	require.NoError(t, db.Create(&octointegration.Connection{TenantID: 1, AccountID: "account", Token: "snapshot"}).Error)
+	require.NoError(t, db.Create(&octointegration.Binding{TenantID: 1, ScopeID: scope.ID, KnowledgeBaseID: "kb"}).Error)
+
+	var httpCalls atomic.Int32
+	var failCount atomic.Int32
+	failCount.Store(2) // fail first 2 admission probes with 503, succeed on 3rd
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := httpCalls.Add(1)
+		if n <= failCount.Load() {
+			http.Error(w, "upstream busy", http.StatusServiceUnavailable)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/members") {
+			_, _ = w.Write([]byte(`[{"uid":"human","robot":0,"role":0}]`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	a, err := NewAdapter("bf_test", "bot")
+	require.NoError(t, err)
+	a.api.base = server.URL
+	a.api.readBackoffs = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	testURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	a.api.http.Transport = privateFriendRoundTrip(func(req *http.Request) (*http.Response, error) {
+		request := req.Clone(req.Context())
+		request.URL.Scheme, request.URL.Host = testURL.Scheme, testURL.Host
+		return server.Client().Transport.RoundTrip(request)
+	})
+	a.policy = runtimePolicy(db, a, "channel", 1, "account", "snapshot")
+
+	msg := &im.IncomingMessage{
+		Platform: Platform, UserID: "human", ChatID: "group", ChatType: im.ChatTypeGroup,
+		Extra: map[string]string{"octo_channel_id": "group", "octo_group_id": "group", "octo_addressed": "true"},
+	}
+	// 1. Admission retries transient 503 via RetryOctoMembership and succeeds once upstream recovers.
+	admitted, err := a.AuthorizeExecution(context.Background(), nil, msg)
+	require.NoError(t, err)
+	require.NotNil(t, admitted)
+	require.Equal(t, []string{"kb"}, admitted.KnowledgeBaseIDs)
+	require.GreaterOrEqual(t, httpCalls.Load(), int32(3))
+
+	// 2. When upstream remains persistently unavailable on admission, return ErrOctoMembershipUnavailable (never ErrScopeDenied).
+	failCount.Store(100)
+	httpCalls.Store(0)
+	_, err = a.AuthorizeExecution(context.Background(), nil, msg)
+	require.ErrorIs(t, err, im.ErrOctoMembershipUnavailable)
+	require.NotErrorIs(t, err, im.ErrScopeDenied)
 }

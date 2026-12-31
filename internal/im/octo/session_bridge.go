@@ -21,13 +21,142 @@ import (
 	"github.com/google/uuid"
 )
 
+func parseBridgeQuoteInput(quoteInboxInput, mentionUID, mentionName string) (*im.IncomingMessage, string, string) {
+	if strings.TrimSpace(quoteInboxInput) == "" {
+		return nil, mentionUID, mentionName
+	}
+	var parsed im.IncomingMessage
+	if json.Unmarshal([]byte(quoteInboxInput), &parsed) != nil || parsed.UserID == "" {
+		return nil, mentionUID, mentionName
+	}
+	if mentionName != "" && (parsed.UserName == "" || parsed.UserName == parsed.UserID) {
+		parsed.UserName = mentionName
+	}
+	if mentionUID == "" {
+		mentionUID = parsed.UserID
+	}
+	if mentionName == "" {
+		mentionName = parsed.UserName
+	}
+	return &parsed, mentionUID, mentionName
+}
+
+func bridgeStableTurnID(quoteIn *im.IncomingMessage) string {
+	if quoteIn == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(quoteIn.MessageID); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(quoteIn.Extra["octo_message_id"]); id != "" {
+		return id
+	}
+	return ""
+}
+
+// bridgeReplyClientMsgNo returns a deterministic UUIDv5 client_msg_no when a
+// stable turn identifier is present (preventing duplicate sends on retries
+// while keeping distinct bridge messages collision-free), and falls back to a
+// random per-batch key when unquoted.
+func bridgeReplyClientMsgNo(
+	tenant uint64,
+	targetChannelID string,
+	channelType int,
+	turnID string,
+	bodyHash string,
+	fallbackBatchID string,
+	segIdx int,
+	totalSegments int,
+) string {
+	if turnID != "" {
+		seed := fmt.Sprintf("web:%d:%s:%d:%s:%s", tenant, targetChannelID, channelType, turnID, bodyHash)
+		return deterministicClientMsgNo(seed, segIdx)
+	}
+	if totalSegments > 1 {
+		return "web:" + fallbackBatchID + ":p" + strconv.Itoa(segIdx+1)
+	}
+	return "web:" + fallbackBatchID
+}
+
+// bridgeFileClientMsgNo derives a deterministic UUIDv5 client_msg_no for a
+// bridge file delivery when a stable turn identifier is present, or a random
+// UUIDv4 when unquoted.
+func bridgeFileClientMsgNo(
+	tenant uint64,
+	targetChannelID string,
+	channelType int,
+	turnID string,
+	fileName string,
+	data []byte,
+) string {
+	if turnID != "" {
+		seed := fmt.Sprintf(
+			"webfile:%d:%s:%d:%s:%s:%s",
+			tenant, targetChannelID, channelType, turnID, fileName, sha256Hex(data),
+		)
+		return deterministicClientMsgNo(seed, 0)
+	}
+	return "webfile:" + uuid.NewString()
+}
+
+func buildBridgeOverflowMessage(
+	tenant uint64,
+	targetChannelID string,
+	channelType int,
+	quoteIn *im.IncomingMessage,
+	mentionUID string,
+	mentionName string,
+	bodyHash string,
+	fallbackBatchID string,
+) *im.IncomingMessage {
+	turnID := bridgeStableTurnID(quoteIn)
+	sourceID := "bridge:" + fallbackBatchID
+	if turnID != "" {
+		turnSeed := fmt.Sprintf("%d:%s:%d:%s:%s", tenant, targetChannelID, channelType, turnID, bodyHash)
+		sourceID = "bridge:" + sha256Hex([]byte(turnSeed))[:32]
+	}
+	extra := map[string]string{
+		"octo_channel_id":   targetChannelID,
+		"octo_channel_type": strconv.Itoa(channelType),
+	}
+	userID := mentionUID
+	userName := mentionName
+	if quoteIn != nil {
+		if quoteIn.UserID != "" {
+			userID = quoteIn.UserID
+		}
+		if quoteIn.UserName != "" {
+			userName = quoteIn.UserName
+		}
+		if id := quoteIn.Extra["octo_message_id"]; id != "" {
+			extra["octo_message_id"] = id
+		}
+		if orig := quoteIn.Extra["octo_original_payload"]; orig != "" {
+			extra["octo_original_payload"] = orig
+		}
+		if key := quoteIn.Extra["octo_card_event_key"]; key != "" {
+			extra["octo_card_event_key"] = key
+		}
+	}
+	if channelType == 1 {
+		userID = targetChannelID
+	}
+	return &im.IncomingMessage{
+		UserID:    userID,
+		UserName:  userName,
+		MessageID: sourceID,
+		Extra:     extra,
+	}
+}
+
 // SendSessionBridgeReply sends a Bot text message back along the exact return
 // path of an Octo session (DM / group / subarea). For group/subarea targets,
 // segment 1 ALWAYS carries a native Octo @mention (UID + UTF-16 entity), and
 // every segment quotes the latest user message when quoteInboxInput is present.
 // Long content is cleanly split under Octo's rune and 10 KiB payload limits,
 // and extreme overflows (> 5 segments) automatically convert to a .md file
-// attachment when the channel enables allow_file_delivery.
+// attachment when the channel enables allow_file_delivery (backed by the
+// durable fileDeliveryJournal whenever a.db != nil).
 func (a *Adapter) SendSessionBridgeReply(
 	ctx context.Context,
 	tenant uint64,
@@ -49,22 +178,7 @@ func (a *Adapter) SendSessionBridgeReply(
 		return "", errors.New("invalid octo return target")
 	}
 
-	var quoteIn *im.IncomingMessage
-	if strings.TrimSpace(quoteInboxInput) != "" {
-		var parsed im.IncomingMessage
-		if json.Unmarshal([]byte(quoteInboxInput), &parsed) == nil && parsed.UserID != "" {
-			if mentionName != "" && (parsed.UserName == "" || parsed.UserName == parsed.UserID) {
-				parsed.UserName = mentionName
-			}
-			quoteIn = &parsed
-			if mentionUID == "" {
-				mentionUID = parsed.UserID
-			}
-			if mentionName == "" {
-				mentionName = parsed.UserName
-			}
-		}
-	}
+	quoteIn, mentionUID, mentionName := parseBridgeQuoteInput(quoteInboxInput, mentionUID, mentionName)
 
 	// Preserve private-original protection before any splitting or .md upload (NEW-B01).
 	if quoteIn != nil && quoteIn.PrivateOriginalReply() {
@@ -109,63 +223,96 @@ func (a *Adapter) SendSessionBridgeReply(
 			allowBridgeOverflow = false
 		}
 	}
-	if allowBridgeOverflow {
-		fileName := overflowMarkdownFilename("reply", body)
-		fileRcpt, sentName, outcome, fErr := a.sendSessionBridgeFileWithOutcome(
-			ctx, tenant, targetChannelID, channelType,
-			fileName, []byte(body), "text/markdown; charset=utf-8", quoteInboxInput, true,
+
+	turnID := bridgeStableTurnID(quoteIn)
+	bodyHash := sha256Hex([]byte(body))
+	fallbackBatchID := uuid.NewString()
+
+	return a.deliverSegmentedText(ctx, segmentedDeliverySpec{
+		Text:                body,
+		SplitOptions:        opts,
+		PrecomputedSegments: segments,
+		WriteBoundary:       boundaryAfterFirstOrOverflow,
+		AllowOverflow:       allowBridgeOverflow,
+		TryOverflow: func(overflowCtx context.Context) (string, string, error) {
+			return a.deliverBridgeOverflowMarkdown(
+				overflowCtx, tenant, targetChannelID, channelType,
+				body, bodyHash, fallbackBatchID, quoteInboxInput, quoteIn, mentionUID, mentionName,
+			)
+		},
+		BeforeSegment: func(segCtx context.Context, _, _ int, _ string, _, _ bool) error {
+			return im.CheckPlatformWrite(segCtx)
+		},
+		SendSegment: func(segCtx context.Context, segIdx, total int, seg string, isLeadIn bool) (string, error) {
+			payload := buildPayload(segIdx, seg)
+			idx := segIdx
+			if isLeadIn {
+				idx = 0
+			}
+			clientNo := bridgeReplyClientMsgNo(
+				tenant, targetChannelID, channelType, turnID, bodyHash, fallbackBatchID, idx, total,
+			)
+			var response struct {
+				ID json.RawMessage `json:"message_id"`
+			}
+			if err := a.api.post(segCtx, "/v1/bot/sendMessage", map[string]any{
+				"channel_id":    targetChannelID,
+				"channel_type":  channelType,
+				"client_msg_no": clientNo,
+				"payload":       payload,
+			}, &response); err != nil {
+				return "", err
+			}
+			rcpt := wire.ReadID(response.ID)
+			if rcpt == "" {
+				return "", errors.New("missing Octo delivery acknowledgement")
+			}
+			return rcpt, nil
+		},
+	})
+}
+
+// deliverBridgeOverflowMarkdown delivers a >5-segment bridge reply as a .md
+// (or .md.zip) attachment, using the durable fileDeliveryJournal when
+// available (a.db != nil) to prevent duplicate uploads on crash/retry and
+// falling back to stateless bridge file upload otherwise.
+func (a *Adapter) deliverBridgeOverflowMarkdown(
+	ctx context.Context,
+	tenant uint64,
+	targetChannelID string,
+	channelType int,
+	body string,
+	bodyHash string,
+	fallbackBatchID string,
+	quoteInboxInput string,
+	quoteIn *im.IncomingMessage,
+	mentionUID string,
+	mentionName string,
+) (string, string, error) {
+	if a.fileDeliveryStore() != nil {
+		bridgeFileIn := buildBridgeOverflowMessage(
+			tenant, targetChannelID, channelType, quoteIn, mentionUID, mentionName, bodyHash, fallbackBatchID,
 		)
-		switch outcome {
-		case "sent":
-			if sentName == "" {
-				sentName = fileName
+		authorize := func(checkCtx context.Context) error {
+			if err := im.CheckPlatformWrite(checkCtx); err != nil {
+				return err
 			}
-			segments = []string{buildOverflowLeadIn(body, sentName, opts)}
-		case "unknown", "denied":
-			return fileRcpt, fErr
-		default:
-			// Definite pre-send failure (e.g. presign unavailable): fall back to full segments.
-		}
-	}
-
-	batchID := uuid.NewString()
-	var firstReceipt string
-	for i, seg := range segments {
-		if i > 0 {
-			if err := a.sleepSegmentDelay(ctx); err != nil {
-				return firstReceipt, err
+			if !a.channelAllowsFileDelivery(checkCtx) {
+				return im.ErrScopeDenied
 			}
+			return nil
 		}
-		if err := im.CheckPlatformWrite(ctx); err != nil {
-			return firstReceipt, err
-		}
-
-		payload := buildPayload(i, seg)
-
-		var response struct {
-			ID json.RawMessage `json:"message_id"`
-		}
-		clientNo := "web:" + batchID
-		if len(segments) > 1 {
-			clientNo = "web:" + batchID + ":p" + strconv.Itoa(i+1)
-		}
-		if err := a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
-			"channel_id":    targetChannelID,
-			"channel_type":  channelType,
-			"client_msg_no": clientNo,
-			"payload":       payload,
-		}, &response); err != nil {
-			return firstReceipt, err
-		}
-		rcpt := wire.ReadID(response.ID)
-		if rcpt == "" {
-			return firstReceipt, errors.New("missing Octo delivery acknowledgement")
-		}
-		if firstReceipt == "" {
-			firstReceipt = rcpt
-		}
+		return a.deliverOverflowMarkdownFile(ctx, bridgeFileIn, body, "reply", authorize)
 	}
-	return firstReceipt, nil
+	fileName := overflowMarkdownFilename("reply", body)
+	_, sentName, outcome, err := a.sendSessionBridgeFileWithOutcome(
+		ctx, tenant, targetChannelID, channelType,
+		fileName, []byte(body), "text/markdown; charset=utf-8", quoteInboxInput, a.db != nil, false,
+	)
+	if sentName == "" {
+		sentName = fileName
+	}
+	return sentName, outcome, err
 }
 
 func buildBridgeTextPayload(channelType int, text, mentionUID, mentionName string) map[string]any {
@@ -202,7 +349,7 @@ func (a *Adapter) SendSessionBridgeFile(
 	quoteInboxInput string,
 ) (string, string, error) {
 	rcpt, sentName, _, err := a.sendSessionBridgeFileWithOutcome(
-		ctx, tenant, targetChannelID, channelType, fileName, data, contentType, quoteInboxInput, false,
+		ctx, tenant, targetChannelID, channelType, fileName, data, contentType, quoteInboxInput, false, true,
 	)
 	return rcpt, sentName, err
 }
@@ -221,8 +368,9 @@ func (a *Adapter) sendSessionBridgeFileWithOutcome(
 	contentType string,
 	quoteInboxInput string,
 	requireFileSwitch bool,
+	requireDB bool,
 ) (string, string, string, error) {
-	if a.db == nil || a.tenantID != tenant {
+	if (requireDB && a.db == nil) || a.api == nil || a.tenantID != tenant {
 		return "", "", "failed", errors.New("octo channel mismatch")
 	}
 	if targetChannelID == "" || (channelType != 1 && channelType != 2 && channelType != 5) {
@@ -321,16 +469,19 @@ func (a *Adapter) sendSessionBridgeFileWithOutcome(
 		"name": sendName,
 		"size": len(sendBytes),
 	}
+	var quoteIn *im.IncomingMessage
 	if strings.TrimSpace(quoteInboxInput) != "" {
 		var in im.IncomingMessage
-		if json.Unmarshal([]byte(quoteInboxInput), &in) == nil && wire.DecimalID(in.Extra["octo_message_id"]) &&
-			in.UserID != "" {
-			if original := compactOriginalQuotePayload(in.Extra["octo_original_payload"]); len(original) > 0 {
-				payload["reply"] = map[string]any{
-					"message_id": in.Extra["octo_message_id"],
-					"from_uid":   in.UserID,
-					"from_name":  in.UserName,
-					"payload":    original,
+		if json.Unmarshal([]byte(quoteInboxInput), &in) == nil && in.UserID != "" {
+			quoteIn = &in
+			if wire.DecimalID(in.Extra["octo_message_id"]) {
+				if original := compactOriginalQuotePayload(in.Extra["octo_original_payload"]); len(original) > 0 {
+					payload["reply"] = map[string]any{
+						"message_id": in.Extra["octo_message_id"],
+						"from_uid":   in.UserID,
+						"from_name":  in.UserName,
+						"payload":    original,
+					}
 				}
 			}
 		}
@@ -339,13 +490,16 @@ func (a *Adapter) sendSessionBridgeFileWithOutcome(
 	if err := checkFileWrite(); err != nil {
 		return "", sendName, "denied", err
 	}
+	clientNo := bridgeFileClientMsgNo(
+		tenant, targetChannelID, channelType, bridgeStableTurnID(quoteIn), sendName, sendBytes,
+	)
 	var result struct {
 		ID json.RawMessage `json:"message_id"`
 	}
 	if err := a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
 		"channel_id":    targetChannelID,
 		"channel_type":  channelType,
-		"client_msg_no": "webfile:" + uuid.NewString(),
+		"client_msg_no": clientNo,
 		"payload":       payload,
 	}, &result); err != nil {
 		return "", sendName, "unknown", err

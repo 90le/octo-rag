@@ -130,7 +130,19 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 		if scopeErr != nil {
 			return OctoPrincipal{}, ErrScopeDenied
 		}
-		current, err := authorizeExecution(callCtx, req.adapter, req.channel, req.msg)
+		checkChannel := req.channel
+		if req.octoBinding != nil {
+			fresh, err := req.octoBinding.liveChannel(callCtx)
+			if err != nil {
+				return OctoPrincipal{}, err
+			}
+			checkChannel = fresh
+			callCtx = withIMTurnState(callCtx, func(st *imTurnState) {
+				st.liveOctoChannel = fresh
+				st.admittedOctoScope = admitted
+			})
+		}
+		current, err := authorizeExecution(callCtx, req.adapter, checkChannel, req.msg)
 		if err != nil {
 			return OctoPrincipal{}, err
 		}

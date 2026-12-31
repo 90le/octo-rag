@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -157,13 +160,28 @@ func (s *Service) bindOctoExecution(ctx context.Context, adapter Adapter, channe
 	return b
 }
 
-// scopeLookupError preserves the denial contract without hiding a timed-out
-// lookup. Only errors carrying actual DeadlineExceeded evidence are retryable;
-// explicit not-found or revocation errors always return plain ErrScopeDenied.
-func scopeLookupError(_ context.Context, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return errors.Join(ErrScopeDenied, context.DeadlineExceeded)
+// scopeLookupError distinguishes real authorization revocations from transient
+// upstream/network/timeout errors so transient failures are never disguised as
+// ErrScopeDenied ("相关资料或会话权限已变更").
+func scopeLookupError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
 	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	if errors.Is(err, ErrOctoMembershipUnavailable) {
+		logger.Warnf(ctx, "[IM] scope check unavailable sub_reason=remote_membership_unavailable: %v", err)
+		return err
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, ErrScopeDenied) {
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) {
+			logger.Warnf(ctx, "[IM] scope lookup transient failure sub_reason=remote_membership_unavailable: %v", err)
+			return err
+		}
+	}
+	logger.Warnf(ctx, "[IM] scope denied sub_reason=real_scope_revoked: %v", err)
 	return ErrScopeDenied
 }
 
@@ -236,6 +254,17 @@ func (b *octoExecutionBinding) checkOpenOriginal(ctx context.Context, kbID, docI
 func IsLiveOctoRecheck(ctx context.Context, channel *IMChannel) bool {
 	st := imTurnStateFromContext(ctx)
 	return channel != nil && st != nil && st.liveOctoChannel == channel && ctx.Err() == nil
+}
+
+// AdmittedOctoScope returns the immutable turn-admission scope carried during
+// a mid-turn local recheck so adapter policies can verify local DB grants
+// without repeating remote membership HTTP calls.
+func AdmittedOctoScope(ctx context.Context) *ExecutionScope {
+	st := imTurnStateFromContext(ctx)
+	if st == nil {
+		return nil
+	}
+	return st.admittedOctoScope
 }
 
 // agentSecurityCovers compares the grants used at admission, excluding model,
@@ -366,6 +395,7 @@ func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) 
 		}
 		checkCtx := withIMTurnState(attempt, func(s *imTurnState) {
 			s.liveOctoChannel = fresh
+			s.admittedOctoScope = b.admittedScope
 		})
 		current, err = authorizeExecution(checkCtx, b.adapter, fresh, &b.msg)
 		return err
@@ -374,6 +404,7 @@ func (b *octoExecutionBinding) recheck(ctx context.Context) (*IMChannel, error) 
 		return nil, scopeLookupError(ctx, err)
 	}
 	if !current.coversAdmission(b.admittedScope, b.scopeDigest) {
+		logger.Warnf(ctx, "[IM] scope coverage narrowed sub_reason=real_scope_revoked channel=%s scope=%s", b.channelID, b.scopeID)
 		return nil, ErrScopeDenied
 	}
 	db := b.service.db.WithContext(ctx)

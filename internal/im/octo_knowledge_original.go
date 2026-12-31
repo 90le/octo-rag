@@ -58,10 +58,30 @@ func (m *IncomingMessage) privateOriginal(scope *ExecutionScope) bool {
 	return false
 }
 
-// Only the verified DM may display original metadata until the service
-// has a separate explicit audience grant. Message text cannot widen it.
+// CanShowCandidates reports whether original-file metadata may be displayed
+// in the current conversation. DMs are always allowed; authorized group/subarea
+// chats are allowed in live mode unless the user requested a private-only reply.
 func (r turnKnowledgeReader) CanShowCandidates() bool {
-	return r.binding != nil && r.binding.msg.ChatType == ChatTypeDirect
+	if r.binding == nil {
+		return false
+	}
+	if r.binding.msg.ChatType == ChatTypeDirect {
+		return true
+	}
+	if r.binding.msg.ChatType == ChatTypeGroup {
+		openOriginals := ""
+		if r.binding.admittedScope != nil {
+			openOriginals = r.binding.admittedScope.OpenOriginals
+		} else if r.binding.msg.executionScope != nil {
+			openOriginals = r.binding.msg.executionScope.OpenOriginals
+		}
+		if types.IsIMOriginalsLiveMode(openOriginals) &&
+			!r.binding.msg.PrivateOriginalReply() &&
+			!r.binding.msg.privateOriginal(r.binding.admittedScope) {
+			return true
+		}
+	}
+	return false
 }
 
 type turnKnowledgeReader struct{ binding *octoExecutionBinding }

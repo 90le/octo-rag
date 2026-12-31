@@ -3,6 +3,8 @@ package im
 import (
 	"context"
 	"fmt"
+	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,10 +120,10 @@ func TestOctoExecutionBindingProbeDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(req.ctx, -time.Second)
 	defer cancel()
 	_, err := b.liveChannel(ctx)
-	require.ErrorIs(t, err, ErrScopeDenied)
+	require.NotErrorIs(t, err, ErrScopeDenied)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	_, err = b.recheck(ctx)
-	require.ErrorIs(t, err, ErrScopeDenied)
+	require.NotErrorIs(t, err, ErrScopeDenied)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
 	var target string
@@ -135,7 +137,7 @@ func TestOctoExecutionBindingProbeDeadline(t *testing.T) {
 		target = table
 		failure = fmt.Errorf("lookup: %w", context.DeadlineExceeded)
 		_, err = b.recheck(req.ctx)
-		require.ErrorIs(t, err, ErrScopeDenied)
+		require.NotErrorIs(t, err, ErrScopeDenied)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		failure = gorm.ErrRecordNotFound
 		_, err = b.recheck(req.ctx)
@@ -208,4 +210,69 @@ func TestAgentSecurityCovers(t *testing.T) {
 	none.SkillsSelectionMode = "none"
 	none.AllowedTools = []string{}
 	require.True(t, agentSecurityCovers(&none, &base, scope))
+}
+
+type transientNetTimeoutError struct{}
+
+func (transientNetTimeoutError) Error() string   { return "i/o timeout" }
+func (transientNetTimeoutError) Timeout() bool   { return true }
+func (transientNetTimeoutError) Temporary() bool { return true }
+
+var _ net.Error = transientNetTimeoutError{}
+
+type recheckObservingAdapter struct {
+	Adapter
+	recheckSeen atomic.Int32
+	remoteCalls atomic.Int32
+}
+
+func (a *recheckObservingAdapter) AuthorizeExecution(ctx context.Context, ch *IMChannel, msg *IncomingMessage) (*ExecutionScope, error) {
+	if IsLiveOctoRecheck(ctx, ch) && AdmittedOctoScope(ctx) != nil {
+		a.recheckSeen.Add(1)
+	} else {
+		a.remoteCalls.Add(1)
+	}
+	return a.Adapter.(ExecutionAuthorizer).AuthorizeExecution(ctx, ch, msg)
+}
+
+func TestMidTurnWatchSkipsRemoteMembershipAndBlocksRealDBRevocation(t *testing.T) {
+	// 1. Transient errors must never be converted into ErrScopeDenied.
+	for _, err := range []error{
+		ErrOctoMembershipUnavailable,
+		fmt.Errorf("wrapped: %w", ErrOctoMembershipUnavailable),
+		context.DeadlineExceeded,
+		transientNetTimeoutError{},
+		context.Canceled,
+	} {
+		got := scopeLookupError(t.Context(), err)
+		require.NotErrorIs(t, got, ErrScopeDenied, "transient error must not be disguised as ErrScopeDenied: %v", err)
+	}
+	// Real record-not-found / scope denials still map to ErrScopeDenied.
+	require.ErrorIs(t, scopeLookupError(t.Context(), gorm.ErrRecordNotFound), ErrScopeDenied)
+	require.ErrorIs(t, scopeLookupError(t.Context(), ErrScopeDenied), ErrScopeDenied)
+
+	// 2. Mid-turn recheck always passes IsLiveOctoRecheck=true and AdmittedOctoScope!=nil
+	//    (so octo.Adapter never performs remote HTTP membership calls), and immediately
+	//    blocks on real DB channel revocation.
+	f := newResendFixture(t)
+	req := f.admit(t, "owner", "group", "hello", "")
+	b := req.octoBinding
+	require.NotNil(t, b)
+
+	obs := &recheckObservingAdapter{Adapter: b.adapter}
+	b.adapter = obs
+
+	// Repeated mid-turn rechecks pass IsLiveOctoRecheck=true + AdmittedOctoScope!=nil with 0 remote calls.
+	for range 3 {
+		_, err := b.recheck(req.ctx)
+		require.NoError(t, err)
+	}
+	require.Equal(t, int32(3), obs.recheckSeen.Load())
+	require.Equal(t, int32(0), obs.remoteCalls.Load(), "mid-turn recheck must not trigger remote admission calls")
+
+	// Real DB revocation: disable the channel -> recheck must immediately return ErrScopeDenied.
+	require.NoError(t, f.service.db.Exec("UPDATE im_channels SET enabled = 0 WHERE id = ?", b.channelID).Error)
+	_, err := b.recheck(req.ctx)
+	require.ErrorIs(t, err, ErrScopeDenied)
+	require.Equal(t, int32(0), obs.remoteCalls.Load())
 }

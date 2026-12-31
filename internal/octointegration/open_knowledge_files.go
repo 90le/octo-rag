@@ -13,8 +13,32 @@ import (
 	"gorm.io/gorm"
 )
 
-type openFileSource interface {
+// OpenFileSource reads tenant-scoped knowledge source files for SHA-256
+// resolution and lazy content_hash backfill.
+type OpenFileSource interface {
 	GetKnowledgeFile(context.Context, string) (io.ReadCloser, string, error)
+}
+
+type openFileSource = OpenFileSource
+
+type openFileSourceCtxKey struct{}
+
+// WithOpenFileSourceContext attaches a knowledge file reader to ctx for
+// downstream Store lookups that do not directly hold KnowledgeService.
+func WithOpenFileSourceContext(ctx context.Context, source OpenFileSource) context.Context {
+	if ctx == nil || source == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, openFileSourceCtxKey{}, source)
+}
+
+// OpenFileSourceFromContext returns the OpenFileSource attached to ctx, if any.
+func OpenFileSourceFromContext(ctx context.Context) OpenFileSource {
+	if ctx == nil {
+		return nil
+	}
+	src, _ := ctx.Value(openFileSourceCtxKey{}).(OpenFileSource)
+	return src
 }
 
 // WithOpenFileSource wires the tenant file reader for older source uploads.
@@ -51,6 +75,10 @@ func boundOriginalResources(db *gorm.DB, tenant uint64, keys []string) (map[[2]s
 // Restrict each batch to authorized knowledge IDs and source bindings.
 // Never re-hash the entire corpus while admitting an IM message.
 func openFiles(db *gorm.DB, tenant uint64, ids []string, source openFileSource, prior []OpenFile) ([]OpenFile, error) {
+	return openFilesScoped(db, tenant, ids, source, prior, source == nil && len(prior) > 0)
+}
+
+func openFilesScoped(db *gorm.DB, tenant uint64, ids []string, source openFileSource, prior []OpenFile, priorOnly bool) ([]OpenFile, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -69,7 +97,7 @@ func openFiles(db *gorm.DB, tenant uint64, ids []string, source openFileSource, 
 	var docs []types.Knowledge
 	q := db.Model(&types.Knowledge{}).Select("id,tenant_id,knowledge_base_id,title,type,channel,parse_status,enable_status,file_name,file_path,file_hash,metadata,updated_at,octo_lifecycle,octo_content_revision").
 		Where("tenant_id = ? AND knowledge_base_id IN ? AND enable_status = ?", tenant, ids, "enabled")
-	if source == nil && len(prior) > 0 {
+	if priorOnly && len(prior) > 0 {
 		keys := make([]string, 0, len(prior))
 		for _, p := range prior {
 			keys = append(keys, p.KnowledgeID)
@@ -103,6 +131,9 @@ func openFiles(db *gorm.DB, tenant uint64, ids []string, source openFileSource, 
 						return err
 					}
 					if hash != "" {
+						if !validOriginalDigest(res.ContentHash) {
+							backfillResourceContentHash(db.Statement.Context, db, tenant, res, hash)
+						}
 						f.SHA256 = hash
 						f.ResourceID = res.ID
 					}
@@ -141,15 +172,11 @@ func openFiles(db *gorm.DB, tenant uint64, ids []string, source openFileSource, 
 }
 
 func openResourceDigest(ctx context.Context, tenant uint64, f OpenFile, res types.StoredResource, source openFileSource, old OpenFile) (string, error) {
-	if res.ContentHash != "" {
-		hash, err := hex.DecodeString(res.ContentHash)
-		if err != nil || len(hash) != sha256.Size {
-			return "", nil
-		}
-		return res.ContentHash, nil
+	if validOriginalDigest(res.ContentHash) {
+		return strings.ToLower(res.ContentHash), nil
 	}
-	if old.ResourceID == res.ID && old.Revision == f.Revision {
-		return old.SHA256, nil
+	if old.ResourceID == res.ID && old.Revision == f.Revision && validOriginalDigest(old.SHA256) {
+		return strings.ToLower(old.SHA256), nil
 	}
 	if source == nil {
 		return "", nil
@@ -174,6 +201,26 @@ func openResourceDigest(ctx context.Context, tenant uint64, f OpenFile, res type
 		return "", io.ErrUnexpectedEOF
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// backfillResourceContentHash atomically persists a computed 64-hex SHA-256
+// onto an active resource row without mutating updated_at (which participates
+// in OpenFile.Revision). Best-effort: read-only or concurrent writes never
+// fail the lookup.
+func backfillResourceContentHash(ctx context.Context, db *gorm.DB, tenant uint64, res types.StoredResource, digest string) {
+	if db == nil || tenant == 0 || res.ID == "" || res.Size <= 0 || !validOriginalDigest(digest) {
+		return
+	}
+	if validOriginalDigest(res.ContentHash) {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_ = db.WithContext(ctx).Exec(
+		"UPDATE resources SET content_hash = ? WHERE tenant_id = ? AND id = ? AND state = ? AND deleted_at IS NULL AND content_hash = ? AND location_hash = ? AND size = ?",
+		strings.ToLower(digest), tenant, res.ID, types.ResourceStateActive, res.ContentHash, res.LocationHash, res.Size,
+	).Error
 }
 
 type openFileRow struct {
@@ -236,7 +283,7 @@ func liveOriginalFiles(ctx context.Context, db *gorm.DB, tenant uint64, kb strin
 	for i := range docs {
 		k := &docs[i]
 		handle, _ := types.ParseResourcePath(k.FilePath)
-		f, err := liveSourceFile(ctx, k, resources[[2]string{k.ID, handle}], src)
+		f, err := liveSourceFile(ctx, db, k, resources[[2]string{k.ID, handle}], src)
 		if err != nil {
 			return nil, err
 		}
@@ -253,7 +300,7 @@ func validOriginalDigest(value string) bool {
 	return err == nil
 }
 
-func liveSourceFile(ctx context.Context, k *types.Knowledge, res types.StoredResource, src openFileSource) (OpenFile, error) {
+func liveSourceFile(ctx context.Context, db *gorm.DB, k *types.Knowledge, res types.StoredResource, src openFileSource) (OpenFile, error) {
 	f := OpenFile{KnowledgeBaseID: k.KnowledgeBaseID, KnowledgeID: k.ID, Name: k.FileName, Revision: types.KnowledgeDistributionFingerprint(k)}
 	if f.Name == "" {
 		f.Name = k.Title
@@ -273,13 +320,15 @@ func liveSourceFile(ctx context.Context, k *types.Knowledge, res types.StoredRes
 		f.Revision = digestOpen([]any{f.Revision, res.ID, res.LocationHash, res.Size, res.UpdatedAt.UTC().UnixMicro()})
 		f.SHA256 = res.ContentHash
 		if !validOriginalDigest(f.SHA256) && src != nil {
-			res.ContentHash = ""
 			sum, err := openResourceDigest(ctx, k.TenantID, f, res, src, OpenFile{})
 			if err != nil {
 				return OpenFile{}, err
 			}
+			if validOriginalDigest(sum) {
+				backfillResourceContentHash(ctx, db, k.TenantID, res, sum)
+			}
 			f.SHA256 = sum
-		} else if f.SHA256 == "" {
+		} else if !validOriginalDigest(f.SHA256) && validOriginalDigest(k.FileHash) {
 			f.SHA256 = k.FileHash
 		}
 	case trustedLegacySource(k):
@@ -307,7 +356,7 @@ func (s *Store) LiveOriginal(ctx context.Context, tenant uint64, kbID, docID str
 	if s == nil || s.db == nil {
 		return OpenFile{}, ErrInvalid
 	}
-	files, err := liveOriginalFiles(ctx, s.db, tenant, kbID, []string{docID}, nil)
+	files, err := liveOriginalFiles(ctx, s.db, tenant, kbID, []string{docID}, s.fileSource(ctx))
 	if err != nil {
 		return OpenFile{}, err
 	}
@@ -320,7 +369,7 @@ func (s *Store) CheckOpenOriginal(ctx context.Context, tenant uint64, revision, 
 		return "", ErrInvalid
 	}
 	if types.IsIMOriginalsLiveMode(revision) {
-		files, err := liveOriginalFiles(ctx, s.db, tenant, kbID, []string{docID}, nil)
+		files, err := liveOriginalFiles(ctx, s.db, tenant, kbID, []string{docID}, s.fileSource(ctx))
 		if err != nil {
 			return "", err
 		}
@@ -346,7 +395,7 @@ func (s *Store) CheckOpenOriginal(ctx context.Context, tenant uint64, revision, 
 	if approved.SHA256 == "" {
 		return "", ErrInvalid
 	}
-	files, err := openFiles(db, tenant, []string{kbID}, nil, []OpenFile{approved})
+	files, err := openFilesScoped(db, tenant, []string{kbID}, s.fileSource(ctx), []OpenFile{approved}, true)
 	if err != nil {
 		return "", err
 	}
@@ -409,8 +458,23 @@ func (s *Store) VerifyOpenOriginalDigest(
 		var resource types.StoredResource
 		if err := db.Where("id = ? AND tenant_id = ? AND handle = ? AND state = ? AND lifecycle = ? AND deleted_at IS NULL AND expires_at IS NULL",
 			pinnedResourceID, tenant, handle, types.ResourceStateActive, types.ResourceLifecyclePersistent).
-			Take(&resource).Error; err != nil || resource.Size <= 0 || resource.ContentHash == "" ||
-			resource.ContentHash != wantDigest {
+			Take(&resource).Error; err != nil || resource.Size <= 0 {
+			return ErrInvalid
+		}
+		gotDigest := resource.ContentHash
+		if !validOriginalDigest(gotDigest) {
+			src := s.fileSource(ctx)
+			if src == nil {
+				return ErrInvalid
+			}
+			sum, err := openResourceDigest(ctx, tenant, approved, resource, src, OpenFile{})
+			if err != nil || !validOriginalDigest(sum) {
+				return ErrInvalid
+			}
+			backfillResourceContentHash(ctx, db, tenant, resource, sum)
+			gotDigest = sum
+		}
+		if !strings.EqualFold(gotDigest, wantDigest) {
 			return ErrInvalid
 		}
 		docHandle, ok := types.ParseResourcePath(k.FilePath)

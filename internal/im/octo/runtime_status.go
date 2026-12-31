@@ -7,19 +7,13 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/client"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 )
 
-var errAPIUnavailable = errors.New("Octo API unavailable")
+var errAPIUnavailable = client.ErrAPIUnavailable
 
-type apiStatusError struct {
-	Status       int
-	ContentType  string
-	OfficialCode string
-	BodyIsHTML   bool
-}
-
-func (e *apiStatusError) Error() string { return fmt.Sprintf("Octo API returned HTTP %d", e.Status) }
+type apiStatusError = client.StatusError
 
 func retryRegistration(err error) bool {
 	if errors.Is(err, errAPIUnavailable) {

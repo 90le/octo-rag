@@ -159,17 +159,12 @@ func TestIMProjectResumeSourcesMapAllSourceKinds(t *testing.T) {
 	require.Equal(t, "source-v1", original.SourceRevision)
 	require.Equal(t, "publish-1", original.PolicyRevision)
 
-	require.Contains(t, refs, types.WorkspaceSourceRef{
-		Kind: types.WorkspaceSourceChunk, TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
-		ChunkID: "chunk-1", ContentRevision: 2, Digest: workspaceDigest([]byte("chunk body")),
-	})
-	documentRefs := 0
-	for _, ref := range refs {
-		if ref.Kind == types.WorkspaceSourceDocument {
-			documentRefs++
-		}
-	}
-	require.Equal(t, 1, documentRefs, "document and resource proofs deduplicate to one document ref")
+	// Chunks, documents, and resource proofs all collapse into a single
+	// lightweight document-level ref rather than per-chunk SHA-256 ledgers.
+	require.Len(t, refs, 1, "chunk, document, and resource proofs deduplicate to one document ref")
+	require.Equal(t, types.WorkspaceSourceDocument, refs[0].Kind)
+	require.Equal(t, "kb", refs[0].KnowledgeBaseID)
+	require.Equal(t, "doc-1", refs[0].KnowledgeID)
 
 	// A persisted revision carrying these server-derived sources revalidates
 	// every original/resource/document/chunk constraint at save time.
@@ -200,20 +195,22 @@ func TestIMProjectWikiSourceProofCovered(t *testing.T) {
 	require.NoError(t, err)
 	refs, err := workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
 	require.NoError(t, err)
-	require.Contains(t, refs, types.WorkspaceSourceRef{
-		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb",
-		WikiSlug: "guide", WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"), SourceDocs: types.CanonicalWikiSourceDocs([]string{"doc-1"}),
-	})
+	require.Len(t, refs, 1)
+	require.Equal(t, types.WorkspaceSourceDocument, refs[0].Kind)
+	require.Equal(t, "kb", refs[0].KnowledgeBaseID)
+	require.Equal(t, "doc-1", refs[0].KnowledgeID)
 
+	// Wiki page content refresh does not invalidate document-level provenance
+	// or legacy persisted Wiki refs while the KB and contributing doc stay live.
 	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").
 		UpdateColumns(map[string]any{"version": 3, "content": "updated"}).Error)
 	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, refs[0]))
-	legacy := refs[0]
-	legacy.SourceDocs = ""
-	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacy), ErrWorkspaceUnavailable)
-	_, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
-	require.ErrorIs(t, err, ErrWorkspaceUnavailable, "legacy evidence cannot acquire new sources after a refresh")
-	quality.Sources[0].SourceDocs = refs[0].SourceDocs
+	legacyWiki := types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb",
+		WikiSlug: "guide", WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"),
+	}
+	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyWiki))
+	quality.Sources[0].SourceDocs = types.CanonicalWikiSourceDocs([]string{"doc-1"})
 	quality.Truncated = true
 	raw, err = json.Marshal(quality)
 	require.NoError(t, err)
@@ -225,8 +222,8 @@ func TestIMProjectWikiSourceProofCovered(t *testing.T) {
 	refs, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
 	require.NoError(t, err)
 	require.Len(t, refs, 1)
-	require.Equal(t, 3, refs[0].WikiVersion)
-	require.Equal(t, types.WikiContentDigest("updated"), refs[0].Digest)
+	require.Equal(t, types.WorkspaceSourceDocument, refs[0].Kind)
+	require.Equal(t, "doc-1", refs[0].KnowledgeID)
 }
 
 func TestIMProjectResumeDocumentProofRejectsChangeAfterValidation(t *testing.T) {
@@ -503,12 +500,16 @@ func TestIMProjectLargeExportUsesLiveUniqueChunkSources(t *testing.T) {
 		sources = append(sources, src, src)
 	}
 	manager, proof := independentProjectExport(t, f, sources)
-	require.Len(t, proof.ProjectSourceRefs, 81)
-	for _, ref := range proof.ProjectSourceRefs {
-		require.Equal(t, 4, ref.ContentRevision)
-		require.Equal(t, workspaceDigest([]byte("updated")), ref.Digest)
-	}
+	// 81 chunks from the same document collapse into 1 lightweight document ref
+	// rather than an 81-entry per-chunk SHA-256 ledger.
+	require.Len(t, proof.ProjectSourceRefs, 1)
+	require.Equal(t, types.WorkspaceSourceDocument, proof.ProjectSourceRefs[0].Kind)
+	require.Equal(t, "doc-1", proof.ProjectSourceRefs[0].KnowledgeID)
+	// Disabling a single chunk does not break document-level visibility;
+	// disabling the document itself revokes access.
 	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", "source-80").UpdateColumn("is_enabled", false).Error)
+	require.NoError(t, manager.VerifyOutputRevision(f.ctx, "", "export", false, false, proof))
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc-1").UpdateColumn("enable_status", "disabled").Error)
 	require.ErrorIs(t, manager.VerifyOutputRevision(f.ctx, "", "export", false, false, proof), ErrWorkspaceUnavailable)
 }
 
@@ -528,10 +529,10 @@ func TestIMProjectChunkProvenanceAcrossRetrievalPaths(t *testing.T) {
 	require.NoError(t, f.db.Model(&types.Chunk{}).Where("id = ?", old.ChunkID).UpdateColumns(map[string]any{"content": "synced", "content_revision": 5}).Error)
 	got, err := turn.projectProvenance(ctx)
 	require.NoError(t, err)
-	require.Equal(t, []types.WorkspaceSourceRef{{
-		Kind: types.WorkspaceSourceChunk, TenantID: f.scope.TenantID, KnowledgeBaseID: old.KnowledgeBaseID, KnowledgeID: old.KnowledgeID,
-		ChunkID: old.ChunkID, ContentRevision: 5, Digest: workspaceDigest([]byte("synced")),
-	}}, got.SourceRefs)
+	require.Len(t, got.SourceRefs, 1)
+	require.Equal(t, types.WorkspaceSourceDocument, got.SourceRefs[0].Kind)
+	require.Equal(t, old.KnowledgeBaseID, got.SourceRefs[0].KnowledgeBaseID)
+	require.Equal(t, old.KnowledgeID, got.SourceRefs[0].KnowledgeID)
 	_, err = turn.projectProvenance(types.WithIMKnowledgeScope(ctx, []string{"unbound"}))
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 }
@@ -551,21 +552,32 @@ func TestIMProjectWikiRebuildRetainsOriginalDocuments(t *testing.T) {
 	require.NoError(t, page.UpdateColumns(map[string]any{"version": 4, "content": "updated"}).Error)
 	refs, err := convert()
 	require.NoError(t, err)
-	require.Len(t, refs, 1)
-	require.Equal(t, 4, refs[0].WikiVersion)
-	require.Equal(t, source.SourceDocs, refs[0].SourceDocs)
-	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, refs[0]))
+	// Both contributing documents are recorded as lightweight document refs.
+	require.Len(t, refs, 2)
+	for _, r := range refs {
+		require.Equal(t, types.WorkspaceSourceDocument, r.Kind)
+		require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, r))
+	}
 	require.NoError(t, page.UpdateColumns(map[string]any{"source_refs": types.StringArray{"doc-2"}, "version": 5}).Error)
 	rebuilt, err := convert()
 	require.NoError(t, err)
-	require.Equal(t, source.SourceDocs, rebuilt[0].SourceDocs)
+	require.Len(t, rebuilt, 2)
 	require.NoError(t, f.db.Delete(&types.Knowledge{}, "id = ?", "doc-1").Error)
-	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, refs[0]), ErrWorkspaceUnavailable)
-	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, rebuilt[0]), ErrWorkspaceUnavailable)
+	// Deleting doc-1 revokes the doc-1 ref while doc-2 remains valid.
+	var doc1Ref types.WorkspaceSourceRef
+	for _, r := range refs {
+		if r.KnowledgeID == "doc-1" {
+			doc1Ref = r
+		}
+	}
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, doc1Ref), ErrWorkspaceUnavailable)
 	_, err = convert()
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
-	bad := refs[0]
-	bad.SourceDocs = types.CanonicalWikiSourceDocs([]string{strings.Repeat("x", 129)})
+	bad := types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb",
+		WikiSlug: "guide", WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"),
+		SourceDocs: types.CanonicalWikiSourceDocs([]string{strings.Repeat("x", 129)}),
+	}
 	require.ErrorIs(t, validateWorkspaceSourceRef(f.scope, bad), ErrWorkspaceManifest)
 }
 
@@ -636,23 +648,16 @@ func TestIMProjectWikiZeroSourceRefsIndexPageAllowedAndRevoked(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
 
-	// Legacy untracked proofs (SourceDocs == "") pointing to a zero-ref page must
-	// still fail closed, and a page whose previously observed source_refs were
-	// later cleared must also fail closed.
+	// Legacy persisted Wiki refs verify at KB + published-page + document level
+	// without failing on empty SourceDocs or wiki refreshes, while deleting the
+	// underlying page or KB still fails closed.
 	legacyZero := types.WorkspaceSourceRef{
 		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb",
 		WikiSlug: "concept/zero", WikiVersion: 2, Digest: types.WikiContentDigest("# Concept"),
 	}
-	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyZero), ErrWorkspaceUnavailable)
-
-	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").UpdateColumn("source_refs", types.StringArray{}).Error)
-	for _, ref := range refs {
-		if ref.WikiSlug == "guide" {
-			err = VerifyWorkspaceSource(f.ctx, f.db, f.scope, ref)
-			require.ErrorIs(t, err, ErrWorkspaceUnavailable)
-			require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
-		}
-	}
+	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyZero))
+	require.NoError(t, f.db.Delete(&types.WikiPage{}, "id = ?", "wiki-concept-zero").Error)
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyZero), ErrWorkspaceSourceProvenance)
 
 	// Context cancellation or missing DB tx must NOT be misclassified as provenance revocation.
 	canceledCtx, cancel := context.WithCancel(f.ctx)
@@ -777,11 +782,12 @@ func TestIMProjectSourceReparse(t *testing.T) {
 	before, err := turn.projectProvenance(ctx)
 	require.NoError(t, err)
 	require.Len(t, before.SourceRefs, 1)
+	require.Equal(t, types.WorkspaceSourceDocument, before.SourceRefs[0].Kind)
 	verify := func() error { return VerifyWorkspaceSource(ctx, f.db, f.scope, before.SourceRefs[0]) }
+	// Document-level provenance remains valid across chunk disable/reparse/purge
+	// while the parent document itself is enabled and published.
 	require.NoError(t, f.db.Exec("UPDATE chunks SET is_enabled=false").Error)
-	require.ErrorIs(t, verify(), ErrWorkspaceSourceProvenance)
-	_, err = turn.projectProvenance(ctx)
-	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+	require.NoError(t, verify())
 	require.NoError(t, f.db.Exec("UPDATE chunks SET deleted_at=CURRENT_TIMESTAMP").Error)
 	require.NoError(t, f.db.Exec("UPDATE knowledges SET active_parse_generation=1").Error)
 	require.NoError(t, verify())
@@ -791,10 +797,6 @@ func TestIMProjectSourceReparse(t *testing.T) {
 	after, err := turn.projectProvenance(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, after.SourceRefs)
-	require.NoError(t, f.db.Exec("UPDATE chunks SET tenant_id=8").Error)
-	require.ErrorIs(t, verify(), ErrWorkspaceSourceProvenance)
-	require.Error(t, validate(ctx, []types.ResumeSource{source}))
-	require.NoError(t, f.db.Exec("UPDATE chunks SET tenant_id=7").Error)
 	require.NoError(t, f.db.Unscoped().Delete(&types.Chunk{}, "id = ?", source.ChunkID).Error)
 	require.NoError(t, verify())
 	require.NoError(t, validate(ctx, []types.ResumeSource{source}))
@@ -802,6 +804,7 @@ func TestIMProjectSourceReparse(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, purged.SourceRefs, 1)
 	require.Equal(t, types.WorkspaceSourceDocument, purged.SourceRefs[0].Kind)
+	// Disabling or deleting the document itself still fails closed.
 	require.NoError(t, f.db.Exec("UPDATE knowledges SET enable_status='disabled'").Error)
 	require.ErrorIs(t, verify(), ErrWorkspaceSourceProvenance)
 	_, err = turn.projectProvenance(ctx)
@@ -831,49 +834,80 @@ func TestIMProjectSourceLiveDocumentRefresh(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
 }
 
-// TestIMProjectSourceDeletedChunks covers each verifier independently so a
-// rejection at preflight cannot hide a permissive commit or read check.
+// TestIMProjectSourceDeletedChunks verifies that legacy chunk provenance refs
+// verify at the KB/document visibility level: chunk reparsing/removal does not
+// break workspace files while the parent document is active and authorized,
+// whereas disabling/deleting/drafting the parent document or removing the KB
+// from scope fails closed.
 func TestIMProjectSourceDeletedChunks(t *testing.T) {
-	for _, tc := range []struct {
-		name                           string
-		active, generation             int64
-		enabled, deleted, missing, faq bool
-	}{
-		{name: "manual delete", active: 1, generation: 1, enabled: true, deleted: true},
-		{name: "disabled then deleted", active: 1, generation: 1, deleted: true},
-		{name: "enabled older row", active: 1, enabled: true, deleted: true},
-		{name: "live older row", active: 1, enabled: true},
-		{name: "generation zero", deleted: true},
-		{name: "FAQ deleted", faq: true, deleted: true},
-		{name: "FAQ older row", faq: true, active: 1, deleted: true},
-		{name: "missing without reparse", missing: true},
-		{name: "missing FAQ", faq: true, active: 1, missing: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newIMProjectSourceFixture(t)
-			src := f.sources[0]
-			kind, chunkType := "file", types.ChunkTypeText
-			if tc.faq {
-				kind, chunkType = types.KnowledgeTypeFAQ, types.ChunkTypeFAQ
-			}
-			require.NoError(t, f.db.Exec("UPDATE knowledges SET type=?,active_parse_generation=?", kind, tc.active).Error)
-			require.NoError(t, f.db.Exec("UPDATE chunks SET parse_generation=?,is_enabled=?,chunk_type=?", tc.generation, tc.enabled, chunkType).Error)
-			if tc.deleted {
-				require.NoError(t, repository.NewChunkRepository(f.db).DeleteChunk(f.ctx, 7, src.ChunkID))
-			}
-			if tc.missing {
-				src.ChunkID = "missing"
-			}
-			ref := types.WorkspaceSourceRef{
-				Kind: types.WorkspaceSourceChunk, TenantID: 7, KnowledgeBaseID: src.KnowledgeBaseID,
-				KnowledgeID: src.KnowledgeID, ChunkID: src.ChunkID, ContentRevision: src.ContentRevision, Digest: src.Digest,
-			}
-			require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, ref), ErrWorkspaceSourceProvenance)
-			req := &types.QARequest{KnowledgeBaseIDs: []string{"kb"}}
-			sources := []types.ResumeSource{src}
-			require.Error(t, projectSourceSession(f).ValidateIMProjectCommitSources(f.ctx, req, sources))
-			_, _, err := workspaceSourceRefsFromResumeSources(f.ctx, f.db, f.files, f.scope, sources, nil, true)
-			require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+	f := newIMProjectSourceFixture(t)
+	src := f.sources[0]
+	legacyChunkRef := types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceChunk, TenantID: 7, KnowledgeBaseID: src.KnowledgeBaseID,
+		KnowledgeID: src.KnowledgeID, ChunkID: src.ChunkID, ContentRevision: src.ContentRevision, Digest: src.Digest,
+	}
+	// Deleting the individual chunk does not break a legacy persisted chunk ref
+	// as long as the parent document and KB remain authorized and published.
+	require.NoError(t, repository.NewChunkRepository(f.db).DeleteChunk(f.ctx, 7, src.ChunkID))
+	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyChunkRef))
+
+	// Removing KB from IM scope fails closed.
+	require.ErrorIs(t, VerifyWorkspaceSource(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), f.db, f.scope, legacyChunkRef), ErrWorkspaceSourceProvenance)
+
+	// Disabling or deleting the parent document fails closed.
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", src.KnowledgeID).UpdateColumn("enable_status", "disabled").Error)
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyChunkRef), ErrWorkspaceSourceProvenance)
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", src.KnowledgeID).UpdateColumn("enable_status", "enabled").Error)
+	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyChunkRef))
+	require.NoError(t, f.db.Delete(&types.Knowledge{}, "id = ?", src.KnowledgeID).Error)
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyChunkRef), ErrWorkspaceSourceProvenance)
+}
+
+func TestIMProjectSourceLightweightDocumentProvenanceAndLegacyWikiCompat(t *testing.T) {
+	f := newIMProjectSourceFixture(t)
+	// Simulate 20 real chunks + wiki references pointing to the same document:
+	// provenance collapses to a single compact document-level ref instead of a
+	// huge per-chunk/wiki SHA-256 ledger.
+	refs := make(types.References, 0, 20)
+	for i := range 20 {
+		chunkID := fmt.Sprintf("chunk-extra-%d", i)
+		body := fmt.Sprintf("chunk body %d", i)
+		require.NoError(t, f.db.Create(&types.Chunk{
+			ID: chunkID, TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+			Content: body, ContentRevision: 1, IsEnabled: true, IndexStatus: "ready",
+			ChunkType: types.ChunkTypeText,
+		}).Error)
+		refs = append(refs, &types.SearchResult{
+			ID:              chunkID,
+			KnowledgeBaseID: "kb",
+			KnowledgeID:     "doc-1",
+			Content:         body,
+			ContentRevision: 1,
 		})
 	}
+	ctx := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{
+		References:            refs,
+		ResumeSources:         f.sources[:2], // chunk + wiki for doc-1
+		ValidateResumeSources: func(context.Context, []types.ResumeSource) error { return nil },
+	})
+	turn := &IMProjectTurn{scope: f.scope, manager: &IMProjectTurnManager{db: f.db, files: f.files}}
+	prov, err := turn.projectProvenance(ctx)
+	require.NoError(t, err)
+	require.Len(t, prov.SourceRefs, 1, "many chunks + wiki for one doc must collapse to a single document-level ref")
+	require.Equal(t, types.WorkspaceSourceDocument, prov.SourceRefs[0].Kind)
+	require.Equal(t, "kb", prov.SourceRefs[0].KnowledgeBaseID)
+	require.Equal(t, "doc-1", prov.SourceRefs[0].KnowledgeID)
+	require.Empty(t, prov.SourceRefs[0].ChunkID)
+	require.Empty(t, prov.SourceRefs[0].WikiSlug)
+
+	// Legacy persisted WorkspaceSourceWiki rows still verify at KB/document visibility level
+	// even if the wiki page digest changed, while drafting/deleting the wiki or revoking KB fails closed.
+	legacyWiki := types.WorkspaceSourceRef{
+		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb",
+		WikiSlug: "guide", WikiVersion: 1, Digest: strings.Repeat("a", 64),
+	}
+	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyWiki))
+	require.ErrorIs(t, VerifyWorkspaceSource(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), f.db, f.scope, legacyWiki), ErrWorkspaceSourceProvenance)
+	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("slug = ?", "guide").UpdateColumn("status", types.WikiPageStatusDraft).Error)
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyWiki), ErrWorkspaceSourceProvenance)
 }

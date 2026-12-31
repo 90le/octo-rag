@@ -134,6 +134,9 @@ func resolveLiveOriginal(ctx context.Context, db *gorm.DB, tenant uint64, k *typ
 // turn after checking its current mention scope. Never pass a network writer.
 func (s *Store) ReadOriginal(ctx context.Context, src openFileSource, k *types.Knowledge, index int, stage io.Writer) (types.KnowledgeOriginalRef, error) {
 	var empty types.KnowledgeOriginalRef
+	if src == nil {
+		src = s.fileSource(ctx)
+	}
 	tenant, _ := types.TenantIDFromContext(ctx)
 	revision, open := types.IMOriginalsFromContext(ctx)
 	if !open || revision == "" || src == nil || stage == nil || tenant == 0 || k == nil || k.TenantID != tenant || !types.IsCurrentReferenceDocument(k) || !types.IMOriginalScopeAllows(ctx, k.KnowledgeBaseID) || index < 0 {

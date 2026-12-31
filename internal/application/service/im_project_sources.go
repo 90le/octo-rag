@@ -423,15 +423,8 @@ func workspaceSourceRefsFromEvidence(
 		if !ok {
 			return errWorkspaceProvenance()
 		}
-		if chunkID != "" {
-			chunk, err := workspaceCitationChunk(ctx, db, doc, chunkID)
-			if err != nil {
-				return err
-			}
-			if chunk != nil {
-				return add(workspaceChunkRef(chunk))
-			}
-		}
+		// Record lightweight document-level provenance instead of storing and
+		// re-hashing every individual chunk SHA-256 on generated workspace files.
 		return add(workspaceDocumentRef(doc))
 	}
 	var visit func(*types.SearchResult, int) error
@@ -495,13 +488,33 @@ func workspaceSourceRefsFromEvidence(
 				if err != nil {
 					return nil, err
 				}
-				// A legacy proof may acquire IDs only after an exact page match.
-				if ref.SourceDocs == "" {
-					ref.SourceDocs = types.CanonicalWikiSourceDocs(page.SourceRefs)
+				// Record lightweight document-level provenance for each
+				// contributing document rather than per-page SHA-256 ledgers.
+				// Fall back to a single Wiki ref only for zero-source pages
+				// (e.g. built-in index pages) so KB visibility is still tracked.
+				contributors := page.SourceKnowledgeIDs()
+				if source.SourceDocs != "" && source.SourceDocs != types.WikiSourceDocsNone {
+					if original, ok := types.ParseWikiSourceDocs(source.SourceDocs); ok {
+						contributors = append(contributors, original...)
+					}
 				}
-				ref.WikiVersion, ref.Digest = page.Version, types.WikiContentDigest(page.Content)
-				if err := add(ref); err != nil {
-					return nil, err
+				if len(contributors) == 0 {
+					if ref.SourceDocs == "" {
+						ref.SourceDocs = types.WikiSourceDocsNone
+					}
+					ref.WikiVersion, ref.Digest = page.Version, types.WikiContentDigest(page.Content)
+					if err := add(ref); err != nil {
+						return nil, err
+					}
+				} else {
+					for _, docID := range contributors {
+						if docID == "" {
+							continue
+						}
+						if err := addCitation(source.Library, docID, ""); err != nil {
+							return nil, err
+						}
+					}
 				}
 			default:
 				return nil, ErrWorkspaceUnavailable
@@ -804,16 +817,9 @@ func workspaceSourceRefsFromResumeSources(
 			if err != nil {
 				return nil, nil, err
 			}
-			chunk, err := workspaceCitationChunk(ctx, db, document, source.ChunkID)
-			if err != nil {
-				return nil, nil, err
-			}
-			if chunk == nil {
-				err = addDocumentRef(document)
-			} else {
-				err = addRef(workspaceChunkRef(chunk))
-			}
-			if err != nil {
+			// Record lightweight document-level provenance instead of per-chunk
+			// SHA-256 ledgers.
+			if err := addDocumentRef(document); err != nil {
 				return nil, nil, err
 			}
 		case types.ResumeSourceKindDocument:

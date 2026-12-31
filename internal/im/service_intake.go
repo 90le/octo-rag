@@ -434,10 +434,10 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	}
 
 	sessionCtx = types.WithSessionID(sessionCtx, session.ID)
-	sessionCtx = bindIMTurnWeb(sessionCtx, adapter, channel, msg, scope, nativeQuestion)
 	// A grant carries only the selected identity; execution requires independent checks.
 	// Bind the original Agent identity; each execution revalidates the live scope.
 	binding := s.bindOctoExecution(sessionCtx, adapter, channel, msg, channelSession, session, savedAgent, scope)
+	sessionCtx = bindIMTurnWeb(sessionCtx, binding, adapter, channel, msg, scope, nativeQuestion)
 	if binding != nil && scope != nil && scope.OpenOriginals != "" {
 		sessionCtx = types.WithIMOriginalCheck(sessionCtx, binding.checkOpenOriginal)
 		sessionCtx = types.WithKnowledgeOriginals(sessionCtx, turnKnowledgeReader{binding: binding})

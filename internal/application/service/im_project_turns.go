@@ -70,6 +70,10 @@ type IMProjectTurnRuntime interface {
 	Begin(context.Context, IMProjectTurnStart) (IMProjectTurnSession, error)
 }
 
+type openKnowledgeFileSource interface {
+	GetKnowledgeFile(context.Context, string) (io.ReadCloser, string, error)
+}
+
 // IMProjectTurnManager opens the project already bound to an admitted native
 // IM mapping, restores its prior revision into the controlled project area,
 // and commits only a sealed, validated final snapshot.
@@ -82,6 +86,24 @@ type IMProjectTurnManager struct {
 	fallback        sandbox.Manager
 	policy          WorkspaceSandboxPolicy
 	skills          *TenantSkillService
+	openFiles       openKnowledgeFileSource
+}
+
+// WithOpenFileSource wires the tenant knowledge file reader so original-file
+// workspace verification can self-heal and backfill missing resources.content_hash.
+func (m *IMProjectTurnManager) WithOpenFileSource(source openKnowledgeFileSource) *IMProjectTurnManager {
+	if m == nil {
+		return nil
+	}
+	m.openFiles = source
+	return m
+}
+
+func (m *IMProjectTurnManager) withOpenFiles(ctx context.Context) context.Context {
+	if m == nil || m.openFiles == nil {
+		return ctx
+	}
+	return withOpenKnowledgeFileSourceContext(ctx, m.openFiles)
 }
 
 // NewIMProjectTurnManager wires the production project turn runtime to the
@@ -128,10 +150,11 @@ type IMProjectTurn struct {
 	// committed is the durable receipt returned by turn.Save. Once set, a
 	// retry may only retry stopping the container and must never run the
 	// commit callback or abort the saved revision.
-	committed      *WorkspaceManifest
-	unchangedProof IMProjectOutputProof
-	mirrored       map[string]sandbox.IMProjectFile // successful guarded writes, by relative name
-	limits         types.IMProjectLimits
+	committed        *WorkspaceManifest
+	unchangedProof   IMProjectOutputProof
+	mirrored         map[string]sandbox.IMProjectFile // successful guarded writes, by relative name
+	mirroredExisting map[string]sandbox.IMProjectFile // idempotent matches with existing working files
+	limits           types.IMProjectLimits
 }
 
 type imWorkspaceFreeBytes interface {
@@ -201,6 +224,7 @@ func (m *IMProjectTurnManager) VerifyRevision(ctx context.Context, revisionID st
 	if m == nil || m.db == nil || ctx == nil || ctx.Err() != nil || !workspaceID(revisionID) {
 		return ErrWorkspaceUnavailable
 	}
+	ctx = m.withOpenFiles(ctx)
 	store, scope, err := m.deliveryStore(ctx)
 	if err != nil {
 		return err
@@ -403,6 +427,7 @@ func (m *IMProjectTurnManager) loadWorkspaceCopyLinks(
 func (m *IMProjectTurnManager) VerifyOutputRevision(
 	ctx context.Context, revisionID, messageID string, projectBound, headOnly bool, proofs ...IMProjectOutputProof,
 ) error {
+	ctx = m.withOpenFiles(ctx)
 	standalone := len(proofs) == 1 && !headOnly
 	if len(proofs) > 1 || (standalone && (projectBound || revisionID != "")) ||
 		(len(proofs) == 1 && !workspaceID(messageID)) {
@@ -708,6 +733,7 @@ func (m *IMProjectTurnManager) Begin(ctx context.Context, start IMProjectTurnSta
 	if m == nil || m.db == nil || ctx == nil || ctx.Err() != nil || !workspaceID(start.TurnID) || start.Fence == nil {
 		return nil, ErrWorkspaceUnavailable
 	}
+	ctx = m.withOpenFiles(ctx)
 	identity, err := imWorkspaceIdentityFromContext(ctx)
 	if err != nil || !identity.Project || !types.HasIMKnowledgeScope(ctx) {
 		return nil, ErrWorkspaceUnavailable
@@ -1184,6 +1210,7 @@ func (t *IMProjectTurn) Apply(ctx context.Context) context.Context {
 	if t.limits.MaxProjectBytes > 0 || t.limits.MaxFileBytes > 0 {
 		ctx = types.WithIMProjectLimits(ctx, t.limits)
 	}
+	ctx = t.manager.withOpenFiles(ctx)
 	ctx = context.WithValue(ctx, activeIMProjectKey{}, t.grant.TurnBarrier)
 	ctx = agent.WithActiveIMProject(ctx, t.grant.TurnBarrier)
 	if t.direct != nil {
@@ -1465,6 +1492,9 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 			}
 			// A failed first startup can leave no binding after the drain.
 			if t.direct.failed.Load() {
+				if t.direct.containerUnavailable.Load() && !t.direct.hasStagedChanges() {
+					return ErrIMWorkspaceHydrationFailed
+				}
 				return t.direct.failure(ErrWorkspaceUnavailable)
 			}
 			var commitErr error
@@ -1481,6 +1511,9 @@ func (t *IMProjectTurn) Finish(ctx context.Context) (*WorkspaceManifest, bool, e
 	}
 	if t.direct != nil && t.direct.failed.Load() {
 		abort()
+		if t.direct.containerUnavailable.Load() && !t.direct.hasStagedChanges() {
+			return nil, false, ErrIMWorkspaceHydrationFailed
+		}
 		return nil, false, errors.Join(t.direct.failure(ErrWorkspaceUnavailable), sealErr)
 	}
 	if sealErr != nil {
@@ -1898,9 +1931,29 @@ func (t *IMProjectTurn) reserveMirroredChanges(ctx context.Context, changes []Wo
 	return changes
 }
 
+func (t *IMProjectTurn) matchesWorkingFile(ctx context.Context, sid, name string, wantSize int64, wantDigest string) (matched bool, exists bool) {
+	file := "/workspace/project/" + name
+	size, digest, err := t.guard.StatWorkingProjectFile(ctx, sid, file, sandbox.IMMaxProjectFileBytes)
+	if err != nil {
+		// Fall back to bounded read if the backend lacks WorkingProjectFileStatter.
+		if errors.Is(err, types.ErrIMSandboxDenied) {
+			body, readErr := t.guard.ReadWorkingProjectFile(ctx, sid, file, sandbox.IMMaxProjectFileBytes)
+			if readErr != nil {
+				return false, false
+			}
+			return int64(len(body)) == wantSize && workspaceDigest(body) == wantDigest, true
+		}
+		return false, false
+	}
+	return size == wantSize && digest == wantDigest, true
+}
+
 // MirrorOutput runs before sealing. Never use an unconditional working write:
 // restore is create-only, and replacement requires the pre-turn digest. Both
 // helpers enforce NOFOLLOW, the pinned container and live tree quotas.
+// If /workspace/<name> already exists in the current turn with identical size
+// and SHA-256, treat it as idempotent success while keeping conflict protection
+// when content differs.
 func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []byte) error {
 	_, maxFile := effectiveIMProjectLimits(ctx)
 	if t == nil || ctx == nil || t.guard == nil || t.grant.TurnBarrier == nil ||
@@ -1908,6 +1961,8 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 		strings.Contains(name, "/") || int64(len(data)) > maxFile {
 		return types.ErrIMSandboxDenied
 	}
+	digest := workspaceDigest(data)
+	candidate := sandbox.IMProjectFile{Path: name, Size: int64(len(data)), SHA256: digest}
 	// In-memory mirrors participate in the same cancellable direct drain as
 	// file tools. Do not keep the finish lock while rechecking authorization.
 	if t.direct != nil {
@@ -1919,9 +1974,18 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 			return err
 		}
 		t.direct.mu.Lock()
-		_, touched := t.direct.staged[name]
+		existing, touched := t.direct.staged[name]
 		t.direct.mu.Unlock()
 		if touched {
+			if existing.Size == candidate.Size && existing.SHA256 == digest {
+				t.finishMu.Lock()
+				if t.mirroredExisting == nil {
+					t.mirroredExisting = make(map[string]sandbox.IMProjectFile)
+				}
+				t.mirroredExisting[name] = candidate
+				t.finishMu.Unlock()
+				return nil
+			}
 			return ErrWorkspaceConflict
 		}
 	}
@@ -1934,11 +1998,22 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 	key := fold(name)
 	var previous string
 	var candidates []WorkspaceDelta
-	for path, file := range t.mirrored {
-		if fold(path) == key {
+	for p, file := range t.mirrored {
+		if fold(p) == key {
+			if p == name && file.Size == candidate.Size && file.SHA256 == digest {
+				return nil
+			}
 			return ErrWorkspaceConflict
 		}
 		candidates = append(candidates, WorkspaceDelta{Path: file.Path, Size: file.Size, SHA256: file.SHA256})
+	}
+	for p, file := range t.mirroredExisting {
+		if fold(p) == key {
+			if p == name && file.Size == candidate.Size && file.SHA256 == digest {
+				return nil
+			}
+			return ErrWorkspaceConflict
+		}
 	}
 	if t.base != nil {
 		for _, old := range t.base.Files {
@@ -1949,23 +2024,31 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 			}
 		}
 	}
-	digest := workspaceDigest(data)
-	candidate := sandbox.IMProjectFile{Path: name, Size: int64(len(data)), SHA256: digest}
 	candidates = append(candidates, WorkspaceDelta{Path: name, Size: candidate.Size, SHA256: digest})
 	if err := t.checkMirrorCapacity(ctx, candidates); err != nil {
 		return err
 	}
 	sid := t.scope.SessionID
+	var writeErr error
 	if previous == "" {
-		if err := t.guard.RestoreIMProjectFile(ctx, sid, name, digest, int64(len(data)), bytes.NewReader(data)); err != nil {
-			return err
-		}
+		writeErr = t.guard.RestoreIMProjectFile(ctx, sid, name, digest, int64(len(data)), bytes.NewReader(data))
 	} else {
 		file := "/workspace/project/" + name
-		if err := t.guard.WriteWorkingProjectFile(ctx, sid, file, data, previous); err != nil {
-			// A mirror must never recreate a removed base file.
-			return err
+		writeErr = t.guard.WriteWorkingProjectFile(ctx, sid, file, data, previous)
+	}
+	if writeErr != nil {
+		if !errors.Is(writeErr, types.ErrIMSandboxDenied) && !errors.Is(writeErr, context.Canceled) {
+			if matched, exists := t.matchesWorkingFile(ctx, sid, name, candidate.Size, digest); matched {
+				if t.mirroredExisting == nil {
+					t.mirroredExisting = make(map[string]sandbox.IMProjectFile)
+				}
+				t.mirroredExisting[name] = candidate
+				return nil
+			} else if exists {
+				return ErrWorkspaceConflict
+			}
 		}
+		return writeErr
 	}
 	if t.mirrored == nil {
 		t.mirrored = make(map[string]sandbox.IMProjectFile)
@@ -1979,8 +2062,10 @@ func (t *IMProjectTurn) MirrorOutput(ctx context.Context, name string, data []by
 // downloads have their own retention and must never expose a workspace URL.
 func (t *IMProjectTurn) BindMirroredDelivery(ctx context.Context, revisionID, messageID string, index int, artifact types.MessageArtifact) error {
 	receipt := t.committedReceipt()
+	matched := t.mirrored[artifact.FileName].SHA256 == artifact.ContentHash ||
+		t.mirroredExisting[artifact.FileName].SHA256 == artifact.ContentHash
 	if receipt == nil || receipt.RevisionID != revisionID || receipt.TurnID != messageID || index < 0 ||
-		t.store == nil || artifact.ContentHash == "" || t.mirrored[artifact.FileName].SHA256 != artifact.ContentHash {
+		t.store == nil || artifact.ContentHash == "" || !matched {
 		return ErrWorkspaceConflict
 	}
 	return t.store.within(ctx, t.scope, "bind", func(tx *gorm.DB, h workspaceHead) error {

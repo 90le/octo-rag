@@ -58,6 +58,63 @@ func (p *teamPlan) read(ctx context.Context) (*collaboration.Group, error) {
 	return g, nil
 }
 
+func (p *teamPlan) hasGroupRow(ctx context.Context) (bool, error) {
+	if p == nil || p.binding == nil || p.binding.service == nil || p.binding.service.db == nil {
+		return false, ErrScopeDenied
+	}
+	var count int64
+	if err := p.binding.service.db.WithContext(ctx).Table("agent_collaborations").
+		Where("id = ? AND tenant_id = ? AND session_id = ?", p.message, p.binding.tenantID, p.binding.sessionID).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// allowStaging permits mid-turn artifact staging (stageWorkspace and
+// DeliverKnowledgeOriginal) under multi-agent collaboration (auto mode) when
+// either no collaboration group has been created yet (g == nil) or the group
+// is still active/running/completed with !stopping && !failed && plan.revision == 0
+// && FilesAllowed(). Final completion verification still runs in finishIMProjectTurn.
+func (p *teamPlan) allowStaging(ctx context.Context) (bool, error) {
+	if p == nil || p.turn == nil || p.binding == nil || ctx == nil || ctx.Err() != nil {
+		return false, ErrScopeDenied
+	}
+	p.turn.mu.Lock()
+	stopping := p.turn.stopping
+	failed := p.turn.failed
+	planRev := p.turn.status.PlanRevision
+	auth := p.turn.authorize
+	p.turn.mu.Unlock()
+	if stopping || failed || p.revision != 0 || planRev != 0 {
+		return false, nil
+	}
+	if auth != nil && auth(ctx) != nil {
+		return false, ErrScopeDenied
+	}
+	b := p.binding
+	g, err := appservice.ReadChannelGoals(ctx, b.service.db, b.sessionID, p.message)
+	if err != nil {
+		exists, dbErr := p.hasGroupRow(ctx)
+		if dbErr == nil && !exists {
+			return true, nil
+		}
+		return false, ErrScopeDenied
+	}
+	if g == nil {
+		return true, nil
+	}
+	if g.Scope.ID != p.message || g.PlanRevision != p.revision || g.HasLiveDrainingRun(time.Now()) {
+		return false, ErrScopeDenied
+	}
+	switch g.Status {
+	case "", "active", "running", "completed":
+	default:
+		return false, nil
+	}
+	return g.FilesAllowed(), nil
+}
+
 func (p *teamPlan) markPartial() {
 	if p == nil {
 		return

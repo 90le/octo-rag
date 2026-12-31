@@ -492,6 +492,15 @@ func (t *imArtifactTurn) authorize(ctx context.Context) error {
 	if err := types.CheckOriginalInputs(ctx); err != nil {
 		return ErrScopeDenied
 	}
+	if t.req.octoBinding != nil {
+		if _, err := t.req.octoBinding.recheck(ctx); err != nil {
+			return err
+		}
+		if t.admittedScope != nil && !t.admittedScope.AllowFileDelivery {
+			return ErrScopeDenied
+		}
+		return nil
+	}
 	current, err := authorizeExecution(ctx, t.req.adapter, t.req.channel, t.req.msg)
 	if err != nil || current == nil || !current.AllowFileDelivery ||
 		!current.coversAdmission(t.admittedScope, t.fingerprint) {

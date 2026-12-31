@@ -191,7 +191,7 @@ func (s *Service) resumeOctoTeam(ctx context.Context, source Adapter, channelID 
 			ctx = types.WithIMOriginalCheck(ctx, binding.checkOpenOriginal)
 		}
 	}
-	ctx = bindIMTurnWeb(ctx, adapter, channel, msg, scope, imNativeQuestion(msg))
+	ctx = bindIMTurnWeb(ctx, binding, adapter, channel, msg, scope, imNativeQuestion(msg))
 	req := &qaRequest{ctx: ctx, cancel: cancel, msg: msg, session: session, agent: agent, adapter: adapter, channel: channel, channelID: channelID, scope: scope, octoBinding: binding, tenant: tenant}
 	ctx = event.WithCompletionEvidence(ctx)
 	ctx = s.businessContext(ctx, req, scope)

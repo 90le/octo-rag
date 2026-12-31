@@ -22,6 +22,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/client"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
@@ -40,7 +41,7 @@ func effectiveMaxGeneratedFileBytes(ctx context.Context) int64 {
 	return types.EffectiveIMAttachmentBytes(ctx)
 }
 
-var errUnsupportedFileType = errors.New("octo file type unsupported")
+var errUnsupportedFileType = client.ErrUnsupportedFileType
 
 // canZipFallback reports whether a file rejected by Octo's presign endpoint
 // with errUnsupportedFileType can be packaged into a .zip archive and retried.

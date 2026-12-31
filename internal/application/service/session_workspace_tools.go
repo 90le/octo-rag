@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -39,19 +40,36 @@ type stagedDirectFile struct {
 	Mirrored bool
 }
 
+// ErrIMWorkspaceHydrationFailed marks a non-revocation workspace container
+// hydration failure (e.g. Docker transfer/storage I/O error). Container tools
+// become unavailable for the remainder of the turn while allowing the model
+// to return a plain-text answer if no workspace mutations or attachments exist.
+var ErrIMWorkspaceHydrationFailed = errors.Join(errors.New("im workspace hydration failed"), ErrWorkspaceUnavailable)
+
+func isIMWorkspaceRevocationError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, ErrWorkspaceSourceProvenance) ||
+		errors.Is(err, types.ErrIMSandboxDenied) ||
+		errors.Is(err, types.ErrIMWorkspaceLeaseLost) ||
+		errors.Is(err, context.Canceled)
+}
+
 // SessionWorkspaceFileStore serializes in-memory edits with first hydration.
 // The durable base and the original reservation stay unchanged until Finish.
 type SessionWorkspaceFileStore struct {
-	mu       sync.Mutex
-	owner    *IMProjectTurn
-	db       *gorm.DB
-	service  *SessionWorkspaceService
-	staged   map[string]stagedDirectFile
-	hydrated bool
-	legacy   bool
-	failed   atomic.Bool
-	cause    atomic.Pointer[error]
-	closed   atomic.Bool
+	mu                   sync.Mutex
+	owner                *IMProjectTurn
+	db                   *gorm.DB
+	service              *SessionWorkspaceService
+	staged               map[string]stagedDirectFile
+	hydrated             bool
+	legacy               bool
+	failed               atomic.Bool
+	containerUnavailable atomic.Bool
+	cause                atomic.Pointer[error]
+	closed               atomic.Bool
 	// Admission and drain never wait on the tree lock or on backend I/O.
 	stateMu  sync.Mutex
 	inFlight int
@@ -256,7 +274,10 @@ func (d *SessionWorkspaceFileStore) checkSources(ctx context.Context) error {
 	if ctx.Value(directPreflightKey{}) == d {
 		return nil
 	}
-	return d.authorize(ctx)
+	if err := d.authorize(ctx); err != nil {
+		return errors.Join(types.ErrIMSandboxDenied, err)
+	}
+	return nil
 }
 
 func (d *SessionWorkspaceFileStore) authorize(ctx context.Context) error {
@@ -281,7 +302,13 @@ func (d *SessionWorkspaceFileStore) beforeSandboxIO(ctx context.Context) (result
 	}
 	defer func() {
 		if resultErr != nil {
-			d.markFailed()
+			if isIMWorkspaceRevocationError(resultErr) {
+				d.markFailedWith(resultErr)
+			} else {
+				logger.Warnf(ctx, "[IMWorkspace] beforeSandboxIO failed sub_reason=workspace_hydration_failed: %v", resultErr)
+				d.containerUnavailable.Store(true)
+				d.markFailedWith(ErrIMWorkspaceHydrationFailed)
+			}
 		}
 	}()
 
@@ -306,6 +333,9 @@ func (d *SessionWorkspaceFileStore) beforeSandboxIO(ctx context.Context) (result
 		return err
 	})
 	if err != nil {
+		if !isIMWorkspaceRevocationError(err) {
+			return errors.Join(ErrIMWorkspaceHydrationFailed, err)
+		}
 		return err
 	}
 	d.mu.Lock()
@@ -321,7 +351,7 @@ func (d *SessionWorkspaceFileStore) beforeSandboxIO(ctx context.Context) (result
 func (d *SessionWorkspaceFileStore) restoreFiles(ctx context.Context, id string, staged map[string]stagedDirectFile) error {
 	t := d.owner
 	if err := d.authorize(ctx); err != nil {
-		return err
+		return errors.Join(types.ErrIMSandboxDenied, err)
 	}
 	backend, err := t.guard.projectStore()
 	if err != nil {
@@ -363,7 +393,10 @@ func (d *SessionWorkspaceFileStore) restoreFiles(ctx context.Context, id string,
 	if err := t.turn.check(ctx); err != nil {
 		return err
 	}
-	return d.authorize(ctx)
+	if err := d.authorize(ctx); err != nil {
+		return errors.Join(types.ErrIMSandboxDenied, err)
+	}
+	return nil
 }
 
 type discardBase struct{}
@@ -529,8 +562,18 @@ func (d *SessionWorkspaceFileStore) write(ctx context.Context, req SessionWorksp
 
 func (d *SessionWorkspaceFileStore) mirror(ctx context.Context, name string, data []byte) (bool, error) {
 	t := d.owner
+	digest := workspaceDigest(data)
 	return d.withDirect(ctx, t.scope.SessionID, func(call context.Context, op *directWorkspaceOp) error {
-		if _, touched := d.staged[name]; touched {
+		if existing, touched := d.staged[name]; touched {
+			if existing.Size == int64(len(data)) && existing.SHA256 == digest {
+				t.finishMu.Lock()
+				if t.mirroredExisting == nil {
+					t.mirroredExisting = make(map[string]sandbox.IMProjectFile)
+				}
+				t.mirroredExisting[name] = existing.IMProjectFile
+				t.finishMu.Unlock()
+				return nil
+			}
 			return ErrWorkspaceConflict
 		}
 		req := SessionWorkspaceWriteRequest{RelPath: name, Data: data, CreateOnly: true}

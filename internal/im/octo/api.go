@@ -1,28 +1,20 @@
 package octo
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"math/rand/v2"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/im/octo/client"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 )
 
-var errRelayConnection = errors.New("octo connection failed")
-
-const apiBase = "https://im.deepminer.com.cn/api"
+var errRelayConnection = client.ErrRelayConnection
 
 type apiClient struct {
 	token        string
@@ -31,97 +23,45 @@ type apiClient struct {
 	readBackoffs []time.Duration
 }
 
-func newAPITransport() *http.Transport {
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          64,
-		MaxIdleConnsPerHost:   32,
-		MaxConnsPerHost:       64,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-}
-
 func newAPI(token string) (*apiClient, error) {
-	if !strings.HasPrefix(token, "bf_") || strings.ContainsAny(token, " \r\n\t") || len(token) > 512 {
-		return nil, errors.New("invalid Octo Bot credential")
+	inner, err := client.NewAPI(token)
+	if err != nil {
+		return nil, err
 	}
 	return &apiClient{
-		token: token,
-		base:  apiBase,
-		http: &http.Client{
-			Timeout:       20 * time.Second,
-			Transport:     newAPITransport(),
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		token: inner.Token,
+		base:  inner.Base,
+		http:  inner.HTTP,
 	}, nil
+}
+
+func (c *apiClient) asClientAPI() *client.API {
+	return &client.API{
+		Token:        c.token,
+		Base:         c.base,
+		HTTP:         c.http,
+		ReadBackoffs: c.readBackoffs,
+		IsTransientBodyReadErr: func(method, reqPath string, err error) bool {
+			return method == http.MethodGet &&
+				strings.HasSuffix(reqPath, "/members") &&
+				octointegration.IsTransientMembershipRead(err)
+		},
+	}
 }
 
 func (c *apiClient) post(ctx context.Context, path string, body any, out any) error {
 	return c.request(ctx, http.MethodPost, path, body, out)
 }
 
-var pureReadBackoffs = []time.Duration{80 * time.Millisecond, 240 * time.Millisecond, 600 * time.Millisecond}
-
 func isPureReadRequest(method, path string) bool {
-	if method == http.MethodGet {
-		return true
-	}
-	if method != http.MethodPost {
-		return false
-	}
-	switch path {
-	case "/v1/bot/messages/sync",
-		"/v1/bot/messages/_search",
-		"/v1/bot/messages/_search_around",
-		"/v1/bot/messages/_search_files",
-		"/v1/bot/messages/_search_media":
-		return true
-	default:
-		return false
-	}
-}
-
-func isRetryableReadError(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
-		return false
-	}
-	var status *apiStatusError
-	if errors.As(err, &status) {
-		switch status.Status {
-		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			return true
-		}
-		return false // Zero retry on 401/403 or other non-transient statuses.
-	}
-	if errors.Is(err, errRelayConnection) || errors.Is(err, errAPIUnavailable) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	var netErr net.Error
-	return errors.As(err, &netErr) && netErr.Timeout()
-}
-
-func jitteredDelay(base time.Duration) time.Duration {
-	if base <= 0 {
-		return 0
-	}
-	spread := int64(base / 4)
-	if spread <= 0 {
-		return base
-	}
-	return base + time.Duration(rand.Int64N(2*spread)-spread)
+	return client.IsPureReadRequest(method, path)
 }
 
 func (c *apiClient) cacheIdentity() string {
 	if c == nil || c.token == "" {
 		return fmt.Sprintf("anon:%p", c)
 	}
-	sum := sha256.Sum256([]byte(c.token))
-	return hex.EncodeToString(sum[:])
+	return c.asClientAPI().CacheIdentity()
 }
 
 func cacheableRelayGETGroup(method, path string) (groupID string, ok bool) {
@@ -246,102 +186,16 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 }
 
 func (c *apiClient) readBackoffSchedule() []time.Duration {
-	if c != nil && c.readBackoffs != nil {
-		return c.readBackoffs
-	}
-	return pureReadBackoffs
+	return c.asClientAPI().ReadBackoffSchedule()
 }
 
-func (c *apiClient) requestWithRetry(ctx context.Context, method, path string, payload []byte, pureRead bool) ([]byte, int, http.Header, error) {
-	var lastErr error
-	backoffs := c.readBackoffSchedule()
-	attempts := 1
-	if pureRead {
-		attempts += len(backoffs)
-	}
-	for attempt := 0; attempt < attempts; attempt++ {
-		if attempt > 0 {
-			delay := jitteredDelay(backoffs[attempt-1])
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, 0, nil, ctx.Err()
-			case <-timer.C:
-			}
-		}
-		raw, statusCode, headers, err := c.doRequestOnce(ctx, method, path, payload)
-		if err != nil {
-			lastErr = err
-			if pureRead && ctx.Err() == nil && isRetryableReadError(err) && attempt+1 < attempts {
-				continue
-			}
-			return nil, 0, nil, err
-		}
-		return raw, statusCode, headers, nil
-	}
-	return nil, 0, nil, lastErr
-}
-
-func (c *apiClient) doRequestOnce(ctx context.Context, method, path string, payload []byte) ([]byte, int, http.Header, error) {
-	var reader io.Reader
-	if payload != nil {
-		reader = bytes.NewReader(payload)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
-	if err != nil {
-		return nil, 0, nil, errors.New("invalid Octo API request")
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		var op *net.OpError
-		if ctx.Err() == nil && errors.As(err, &op) && !op.Timeout() && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
-			return nil, 0, nil, errors.Join(errAPIUnavailable, errRelayConnection)
-		}
-		return nil, 0, nil, errAPIUnavailable
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Retain only specific, non-sensitive protocol codes and content-type
-		// metadata. Never expose or log the raw response body.
-		statusErr := &apiStatusError{
-			Status:      resp.StatusCode,
-			ContentType: strings.TrimSpace(resp.Header.Get("Content-Type")),
-		}
-		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
-			body, readErr := io.ReadAll(io.LimitReader(resp.Body, wire.MaxPacket+1))
-			if readErr == nil && len(body) > 0 {
-				statusErr.BodyIsHTML = looksLikeHTML(body)
-			}
-			if readErr == nil && len(body) <= wire.MaxPacket {
-				code, innerStatus := extractOfficialErrorCode(body)
-				statusErr.OfficialCode = code
-				if resp.StatusCode == http.StatusBadRequest {
-					switch code {
-					case "err.server.bot_api.file_type_unsupported":
-						return nil, resp.StatusCode, resp.Header, errors.Join(statusErr, errUnsupportedFileType)
-					case "err.server.bot_api.query_failed":
-						if method == http.MethodGet && innerStatus == http.StatusInternalServerError {
-							return nil, resp.StatusCode, resp.Header, errors.Join(statusErr, errRelayQueryFailed)
-						}
-					}
-				}
-			}
-		}
-		return nil, resp.StatusCode, resp.Header, statusErr
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxPacket+1))
-	// Only member-list probes may retry an interrupted response. Never
-	// turn an uncertain write or an oversized response into a retry.
-	if len(raw) <= wire.MaxPacket && method == http.MethodGet && strings.HasSuffix(path, "/members") && octointegration.IsTransientMembershipRead(err) {
-		return nil, resp.StatusCode, resp.Header, errAPIUnavailable
-	}
-	if err != nil || len(raw) > wire.MaxPacket {
-		return nil, resp.StatusCode, resp.Header, errors.New("invalid Octo API response")
-	}
-	return raw, resp.StatusCode, resp.Header.Clone(), nil
+func (c *apiClient) requestWithRetry(
+	ctx context.Context,
+	method, path string,
+	payload []byte,
+	pureRead bool,
+) ([]byte, int, http.Header, error) {
+	return c.asClientAPI().DoWithRetry(ctx, method, path, payload, pureRead)
 }
 
 func decodeAPIResponse(statusCode int, headers http.Header, raw []byte, out any) error {
@@ -349,39 +203,18 @@ func decodeAPIResponse(statusCode int, headers http.Header, raw []byte, out any)
 		if out == nil {
 			return nil
 		}
-		return errors.New("empty Octo API response")
+		return errors.New("empty octo API response")
 	}
 	if roster, strict := out.(*completeMembers); strict {
-		// The native members endpoint returns one complete raw array. An
-		// envelope or partial response requires a separate completeness proof.
-		if statusCode != http.StatusOK || headers.Get("Link") != "" || headers.Get("Content-Range") != "" || headers.Get("X-Next-Page") != "" || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
-			return errors.New("incomplete member response")
+		if err := client.ValidateStrictArrayHeaders(statusCode, headers, raw); err != nil {
+			return err
 		}
 		if err := json.Unmarshal(raw, out); err != nil {
 			return errors.New("invalid member list")
 		}
-		if total := headers.Get("X-Total-Count"); total != "" && total != strconv.Itoa(len(*roster)) {
-			return errors.New("incomplete member count")
-		}
-		return nil
+		return client.ValidateStrictArrayCount(headers, len(*roster))
 	}
-	var envelope map[string]json.RawMessage
-	if !json.Valid(raw) {
-		return errors.New("invalid Octo API JSON")
-	}
-	_ = json.Unmarshal(raw, &envelope) // Native member lists are raw arrays.
-	if success, ok := envelope["success"]; ok && string(success) != "true" {
-		return errors.New("Octo API rejected request")
-	}
-	if data, ok := envelope["data"]; ok {
-		raw = data
-	}
-	if out != nil {
-		if string(raw) == "null" || json.Unmarshal(raw, out) != nil {
-			return errors.New("invalid Octo API result")
-		}
-	}
-	return nil
+	return client.DecodeEnvelope(raw, out)
 }
 
 type registration struct {
@@ -396,7 +229,7 @@ func (c *apiClient) register(ctx context.Context) (registration, error) {
 	var result registration
 	err := c.post(ctx, "/v1/bot/register", map[string]string{"agent_platform": "octo-rag", "plugin_version": "0.1.0"}, &result)
 	if err == nil && (result.UID == "" || result.Token == "" || result.WS == "") {
-		err = errors.New("incomplete Octo registration")
+		err = errors.New("incomplete octo registration")
 	}
 	return result, err
 }

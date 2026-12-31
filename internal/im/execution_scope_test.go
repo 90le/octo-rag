@@ -469,7 +469,9 @@ func TestOctoActorOriginRejectsContextDrift(t *testing.T) {
 	require.NoError(t, o.verifyContext(ctx))
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	for _, other := range []context.Context{cancelled, types.WithSessionID(ctx, "other"), context.WithValue(ctx, types.TenantIDContextKey, uint64(2)), types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "other"})} {
+	require.ErrorIs(t, o.verifyContext(cancelled), context.Canceled)
+	require.NotErrorIs(t, o.verifyContext(cancelled), ErrScopeDenied)
+	for _, other := range []context.Context{types.WithSessionID(ctx, "other"), context.WithValue(ctx, types.TenantIDContextKey, uint64(2)), types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalIMUser, ID: "other"})} {
 		require.ErrorIs(t, o.verifyContext(other), ErrScopeDenied)
 	}
 }

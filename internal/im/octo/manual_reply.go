@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
-	"github.com/google/uuid"
 )
 
 // DeliverManualReply quotes the saved question with its native identity. Its
@@ -27,88 +25,59 @@ func (a *Adapter) DeliverManualReply(
 		return "", err
 	}
 	opts := a.replySplitOptions(in, kind, nil)
-	segments := splitOctoSegments(body, opts)
-	if len(segments) == 1 {
-		payload, _ := nativeReplyPayload(in, kind, segments[0])
-		var response struct {
-			ID json.RawMessage `json:"message_id"`
-		}
-		err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
-			"channel_id": channel, "channel_type": kind, "client_msg_no": id, "payload": payload,
-		}, &response)
-		return wire.ReadID(response.ID), err
-	}
-
-	if len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(in, scope, false) {
-		authorize := func(checkCtx context.Context) error {
-			_, liveScope, _, _, aErr := a.checkManualReplyTarget(checkCtx, target)
-			if aErr != nil || !a.canOverflowToMarkdownFile(in, liveScope, false) {
-				return im.ErrOctoDenied
+	return a.deliverSegmentedText(ctx, segmentedDeliverySpec{
+		Text:          body,
+		SplitOptions:  opts,
+		WriteBoundary: boundaryAfterFirstOrOverflow,
+		AllowOverflow: a.canOverflowToMarkdownFile(in, scope, false),
+		TryOverflow: func(overflowCtx context.Context) (string, string, error) {
+			authorize := func(checkCtx context.Context) error {
+				_, liveScope, _, _, aErr := a.checkManualReplyTarget(checkCtx, target)
+				if aErr != nil || !a.canOverflowToMarkdownFile(in, liveScope, false) {
+					return im.ErrOctoDenied
+				}
+				return nil
+			}
+			// Use a dedicated file-journal turn key for this manual reply so it
+			// never collides with an earlier automated turn's octo_file_deliveries.
+			manualFileIn := *in
+			manualFileIn.MessageID = "manual:" + id
+			return a.deliverOverflowMarkdownFile(overflowCtx, &manualFileIn, body, "reply", authorize)
+		},
+		BeforeSegment: func(segCtx context.Context, segIdx, total int, _ string, isLeadIn, overflowAttempted bool) error {
+			if isLeadIn || segIdx > 0 || overflowAttempted {
+				if _, _, _, _, err := a.checkManualReplyTarget(segCtx, target); err != nil {
+					return err
+				}
+			}
+			if isLeadIn || total > 1 || overflowAttempted {
+				if err := im.CheckPlatformWrite(segCtx); err != nil {
+					return err
+				}
 			}
 			return nil
-		}
-		// Use a dedicated file-journal turn key for this manual reply so it
-		// never collides with an earlier automated turn's octo_file_deliveries.
-		manualFileIn := *in
-		manualFileIn.MessageID = "manual:" + id
-		deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(ctx, &manualFileIn, body, "reply", authorize)
-		switch outcome {
-		case "sent":
-			if _, _, _, _, err := a.checkManualReplyTarget(ctx, target); err != nil {
-				return "", err
+		},
+		SendSegment: func(segCtx context.Context, segIdx, total int, seg string, isLeadIn bool) (string, error) {
+			payload, _ := nativeReplyPayloadWithOptions(in, kind, seg, segIdx == 0 || isLeadIn)
+			clientNo := id
+			if !isLeadIn && segIdx > 0 {
+				clientNo = deterministicClientMsgNo(id, segIdx)
 			}
-			if err := im.CheckPlatformWrite(ctx); err != nil {
-				return "", err
-			}
-			leadIn := buildOverflowLeadIn(body, deliveredName, opts)
-			payload, _ := nativeReplyPayload(in, kind, leadIn)
 			var response struct {
 				ID json.RawMessage `json:"message_id"`
 			}
-			err = a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
-				"channel_id": channel, "channel_type": kind, "client_msg_no": id, "payload": payload,
-			}, &response)
-			return wire.ReadID(response.ID), err
-		case "denied", "unknown":
-			return "", fErr
-		}
-	}
-
-	var firstReceipt string
-	for i, seg := range segments {
-		if i > 0 {
-			if err := a.sleepSegmentDelay(ctx); err != nil {
-				return firstReceipt, err
+			if err := a.api.post(segCtx, "/v1/bot/sendMessage", map[string]any{
+				"channel_id": channel, "channel_type": kind, "client_msg_no": clientNo, "payload": payload,
+			}, &response); err != nil {
+				return "", err
 			}
-			if _, _, _, _, err := a.checkManualReplyTarget(ctx, target); err != nil {
-				return firstReceipt, err
+			rcpt := wire.ReadID(response.ID)
+			if !isLeadIn && total > 1 && rcpt == "" {
+				return "", errors.New("missing Octo delivery acknowledgement")
 			}
-		}
-		if err := im.CheckPlatformWrite(ctx); err != nil {
-			return firstReceipt, err
-		}
-		payload, _ := nativeReplyPayloadWithOptions(in, kind, seg, i == 0)
-		clientNo := id
-		if i > 0 {
-			clientNo = uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("%s:p%d", id, i+1))).String()
-		}
-		var response struct {
-			ID json.RawMessage `json:"message_id"`
-		}
-		if err := a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
-			"channel_id": channel, "channel_type": kind, "client_msg_no": clientNo, "payload": payload,
-		}, &response); err != nil {
-			return firstReceipt, err
-		}
-		rcpt := wire.ReadID(response.ID)
-		if rcpt == "" {
-			return firstReceipt, errors.New("missing Octo delivery acknowledgement")
-		}
-		if firstReceipt == "" {
-			firstReceipt = rcpt
-		}
-	}
-	return firstReceipt, nil
+			return rcpt, nil
+		},
+	})
 }
 
 // ManualReplyRecipientName resolves the display name of the authorized original sender.

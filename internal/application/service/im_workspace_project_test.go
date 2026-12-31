@@ -938,8 +938,8 @@ func TestIMWorkspaceProjectLiveSourcesAndRevocation(t *testing.T) {
 		require.NoError(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, ref))
 	}
 	require.NoError(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, otherWikiRef))
-	require.ErrorIs(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, emptyWikiRef), ErrWorkspaceUnavailable)
-	require.ErrorIs(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, malformedWikiRef), ErrWorkspaceUnavailable)
+	require.NoError(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, emptyWikiRef))
+	require.NoError(t, VerifyWorkspaceSource(sourceCtx, f.db, scope, malformedWikiRef))
 	body := []byte("draft")
 	edit := WorkspaceDelta{
 		FileID: "draft", Path: "draft.md", Kind: "document", Size: int64(len(body)), SHA256: workspaceDigest(body),

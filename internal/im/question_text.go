@@ -50,7 +50,7 @@ func imQuestionText(msg *IncomingMessage) string {
 
 // bindIMTurnWeb runs only after native admission and session resolution.
 // The original body narrows the outbound text. It grants no authority.
-func bindIMTurnWeb(ctx context.Context, adapter Adapter, channel *IMChannel, msg *IncomingMessage, scope *ExecutionScope, body string) context.Context {
+func bindIMTurnWeb(ctx context.Context, binding *octoExecutionBinding, adapter Adapter, channel *IMChannel, msg *IncomingMessage, scope *ExecutionScope, body string) context.Context {
 	if scope == nil {
 		return ctx
 	}
@@ -59,8 +59,20 @@ func bindIMTurnWeb(ctx context.Context, adapter Adapter, channel *IMChannel, msg
 	}
 	admitted, scopeErr := scope.ValidateAndClone()
 	ctx = types.WithIMPublicWebAuthorizer(ctx, func(checkCtx context.Context) error {
+		if scopeErr != nil {
+			return ErrScopeDenied
+		}
+		if binding != nil {
+			if _, err := binding.recheck(checkCtx); err != nil {
+				return err
+			}
+			return nil
+		}
 		current, err := authorizeExecution(checkCtx, adapter, channel, msg)
-		if scopeErr != nil || err != nil || !current.MonotonicallyCovers(admitted) || !current.AllowPublicWeb {
+		if err != nil {
+			return scopeLookupError(checkCtx, err)
+		}
+		if !current.MonotonicallyCovers(admitted) || !current.AllowPublicWeb {
 			return ErrScopeDenied
 		}
 		return nil
