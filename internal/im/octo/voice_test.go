@@ -307,22 +307,7 @@ func TestPermitsReplyRevokesWhenVoiceTranscriptionDisabled(t *testing.T) {
 func TestVerifyAndReserveSteerEnforcesInboxPersistenceLiveAuthAndNoAmbiguousReceipts(t *testing.T) {
 	t.Parallel()
 	db := openFastMemorySQLite(t, true)
-	require.NoError(t, db.Exec(`
-		CREATE TABLE octo_message_inbox (
-			channel_id TEXT NOT NULL,
-			message_id TEXT NOT NULL,
-			tenant_id INTEGER NOT NULL,
-			input TEXT NOT NULL,
-			reply TEXT NOT NULL DEFAULT '',
-			authority TEXT NOT NULL DEFAULT '',
-			state TEXT NOT NULL,
-			attempts INTEGER NOT NULL DEFAULT 0,
-			error_code TEXT NOT NULL DEFAULT '',
-			created_at DATETIME,
-			updated_at DATETIME,
-			PRIMARY KEY (channel_id, message_id)
-		)
-	`).Error)
+	require.NoError(t, db.AutoMigrate(&Inbox{}))
 
 	allow := true
 	a := &Adapter{
@@ -400,6 +385,24 @@ func TestVerifyAndReserveSteerEnforcesInboxPersistenceLiveAuthAndNoAmbiguousRece
 	require.NoError(t, db.Model(&Inbox{}).Where("message_id = ?", targetMsg.MessageID).Update("state", "reply_pending").Error)
 	_, err = a.VerifyAndReserveSteer(t.Context(), follow3, targetMsg.MessageID)
 	require.Error(t, err)
+
+	// 4b. Target hot columns (ack_digest, team_claim_id, reply_plan_state) fail closed.
+	require.NoError(t, db.Model(&Inbox{}).Where("message_id = ?", targetMsg.MessageID).Updates(map[string]any{
+		"state": "processing", "ack_digest": "digest-1",
+	}).Error)
+	_, err = a.VerifyAndReserveSteer(t.Context(), follow3, targetMsg.MessageID)
+	require.Error(t, err)
+	require.NoError(t, db.Model(&Inbox{}).Where("message_id = ?", targetMsg.MessageID).Updates(map[string]any{
+		"ack_digest": "", "team_claim_id": "team-1",
+	}).Error)
+	_, err = a.VerifyAndReserveSteer(t.Context(), follow3, targetMsg.MessageID)
+	require.Error(t, err)
+	require.NoError(t, db.Model(&Inbox{}).Where("message_id = ?", targetMsg.MessageID).Updates(map[string]any{
+		"team_claim_id": "", "reply_plan_state": "uncertain",
+	}).Error)
+	_, err = a.VerifyAndReserveSteer(t.Context(), follow3, targetMsg.MessageID)
+	require.Error(t, err)
+	require.NoError(t, db.Model(&Inbox{}).Where("message_id = ?", targetMsg.MessageID).Update("reply_plan_state", "").Error)
 
 	// 5. Revoked live authorization returns ErrScopeDenied.
 	require.NoError(t, db.Model(&Inbox{}).Where("message_id = ?", targetMsg.MessageID).Update("state", "processing").Error)
