@@ -430,6 +430,8 @@ func shouldCancelRelayTurnState(state string, err error) bool {
 }
 
 func (g *productGrant) waitSingle(ctx context.Context, slot productSlot, window relayWindow) error {
+	resumeSlot := types.ParkWorkerSlot(ctx)
+	defer resumeSlot()
 	b := g.parent
 	for {
 		group, err := b.Runtime.Store.Read(ctx, b.Scope)

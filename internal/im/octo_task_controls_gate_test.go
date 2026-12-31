@@ -556,21 +556,9 @@ func TestOctoLockFailureNoticeIsBlockedByTaskGate(t *testing.T) {
 	req := dequeueBridgeRequest(t, f)
 	req.scope.AllowFileDelivery = true
 	key := imTurnKey(&types.Session{TenantID: 7, ID: req.session.ID})
-	held, release := make(chan struct{}), make(chan struct{})
-	holderDone := make(chan struct{})
-	go func() {
-		defer close(holderDone)
-		_ = f.service.localTurnLocks.withLock(context.Background(), key, func(context.Context) error {
-			close(held)
-			<-release
-			return nil
-		})
-	}()
-	select {
-	case <-held:
-	case <-time.After(5 * time.Second):
-		t.Fatal("turn lock was not acquired")
-	}
+	// Quarantine the session so executeQARequest fails closed immediately with
+	// ErrLockBusy and verifies the lock-failure notice obeys octoTaskGate.
+	f.service.quarantinedTurns.Store(key, true)
 
 	var failGate atomic.Bool
 	failGate.Store(true)
@@ -603,10 +591,5 @@ func TestOctoLockFailureNoticeIsBlockedByTaskGate(t *testing.T) {
 	require.Empty(t, f.adapter.replies[msg.MessageID], "lock-failure notice must obey the Octo task gate")
 	f.adapter.mu.Unlock()
 	failGate.Store(false)
-	close(release)
-	select {
-	case <-holderDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("turn lock holder did not release")
-	}
+	f.service.quarantinedTurns.Delete(key)
 }

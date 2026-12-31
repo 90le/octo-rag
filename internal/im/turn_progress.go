@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // Text-only plans can be claimed before sandbox preparation. One standalone
@@ -31,11 +32,14 @@ func octoPreparationRoute(req *qaRequest) (early, singleFile, hasFiles bool) {
 }
 
 type turnProgress struct {
-	card      ProcessingProgress
-	started   bool
-	cancel    context.CancelFunc
-	pending   []string
-	showTools bool
+	card       ProcessingProgress
+	started    bool
+	cancel     context.CancelFunc
+	unregister func()
+	pending    []string
+	showTools  bool
+	service    *Service
+	session    *types.Session
 }
 
 func (d *turnProgress) start(ctx *context.Context, req *qaRequest, team *octoTeamTurn) {
@@ -63,6 +67,9 @@ func (d *turnProgress) start(ctx *context.Context, req *qaRequest, team *octoTea
 	msg := cloneOctoIncoming(req.msg)
 	d.card = notifier.StartProcessingProgress(cardCtx, &msg)
 	if d.card != nil {
+		if d.service != nil && d.session != nil {
+			d.unregister = d.service.registerSessionProgress(d.session, d.card)
+		}
 		hideTools := !d.showTools
 		*ctx = withIMTurnState(*ctx, func(s *imTurnState) {
 			s.processingProgress = d.card
@@ -88,6 +95,10 @@ func (d *turnProgress) report(stage string) {
 }
 
 func (d *turnProgress) finish(result ProcessingResult) {
+	if d.unregister != nil {
+		d.unregister()
+		d.unregister = nil
+	}
 	if d.cancel != nil {
 		defer d.cancel()
 	}

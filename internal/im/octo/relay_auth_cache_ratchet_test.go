@@ -367,6 +367,14 @@ func TestRelayNativeNonDoneReplySkipsThirdSync(t *testing.T) {
 			writeRelayFixture(t, w, delegationThread, testRelayGroup, testRelayChild, testRelayChannel, 1)
 		case "/v1/bot/messages/sync":
 			syncs.Add(1)
+			var req struct {
+				Start uint32 `json:"start_message_seq"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Start > 51 {
+				writeRelayFixture(t, w, "%s", `{"messages":[]}`)
+				return
+			}
 			writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":"501","message_seq":51,"from_uid":"expert_bot","payload":{"type":1,"content":"plain answer","reply":{"message_id":"%s"}}}]}`, testRelayChannel, id)
 		default:
 			t.Errorf("unexpected route %s", r.URL.Path)

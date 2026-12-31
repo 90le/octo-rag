@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
@@ -64,19 +65,84 @@ type settledSyncEntry struct {
 	uses int
 }
 
+type relayScanKey struct {
+	targetID string
+	revision int64
+	groupID  string
+	botUID   string
+	child    string
+	question string
+	start    uint32
+}
+
+type relayScanState struct {
+	messages       []oi.RelayReply
+	lastSeq        uint32
+	exclusive      bool
+	hasProgress    bool
+	bodyObservedAt time.Time
+	bodyEndSeq     uint32
+	bodyCount      int
+	updatedAt      time.Time
+}
+
 type settledSyncCache struct {
 	mu      sync.Mutex
 	entries map[settledSyncKey]settledSyncEntry
+	scans   map[relayScanKey]*relayScanState
 }
 
 func newSettledSyncCache() *settledSyncCache {
-	return &settledSyncCache{entries: make(map[settledSyncKey]settledSyncEntry)}
+	return &settledSyncCache{
+		entries: make(map[settledSyncKey]settledSyncEntry),
+		scans:   make(map[relayScanKey]*relayScanState),
+	}
 }
 
 const (
 	settledSyncTTL     = 5 * time.Second
 	settledSyncMaxUses = 2
+	relayScanStateTTL  = 15 * time.Minute
 )
+
+// relayAdaptiveSettleWait bounds the quiet-period confirmation for dedicated
+// non-[RELAY_DONE] replies. Waking early on a WS remote wakeup avoids blind
+// sleeps during multi-chunk bursts, while already-stabilized replies skip
+// waiting completely.
+var relayAdaptiveSettleWait = 400 * time.Millisecond
+
+func (c *settledSyncCache) getScan(t oi.RelayTarget, child, question string, start uint32) (relayScanState, bool) {
+	if c == nil || start == 0 {
+		return relayScanState{}, false
+	}
+	key := relayScanKey{t.ID, t.Revision, t.GroupID, t.BotUID, child, question, start}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st, ok := c.scans[key]
+	if !ok || st == nil || time.Since(st.updatedAt) > relayScanStateTTL {
+		delete(c.scans, key)
+		return relayScanState{}, false
+	}
+	cp := *st
+	cp.messages = slices.Clone(st.messages)
+	return cp, true
+}
+
+func (c *settledSyncCache) putScan(t oi.RelayTarget, child, question string, start uint32, st relayScanState) {
+	if c == nil || start == 0 {
+		return
+	}
+	key := relayScanKey{t.ID, t.Revision, t.GroupID, t.BotUID, child, question, start}
+	cp := st
+	cp.messages = slices.Clone(st.messages)
+	cp.updatedAt = time.Now()
+	c.mu.Lock()
+	if c.scans == nil {
+		c.scans = make(map[relayScanKey]*relayScanState)
+	}
+	c.scans[key] = &cp
+	c.mu.Unlock()
+}
 
 func (c *settledSyncCache) put(t oi.RelayTarget, child, question string, through uint32, page oi.RelayReplyPage) {
 	if c == nil || through == 0 || !page.Complete {
@@ -435,14 +501,15 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 	if !n.dedicated {
 		return n.readReplies(ctx, t, child, question, start, after, 0)
 	}
-	// Rebuild from the question so a previous foreign message cannot be
-	// hidden by a cursor advance or restart. A quiet period determines only
-	// completion, never the sender, recipient or question association.
-	page, err := n.readReplies(ctx, t, child, question, start, start, 0)
+	// Preserve full prefix integrity from start (for foreign-message and
+	// exclusive-thread tracking) while fetching only incremental deltas when no
+	// editable progress card is pending in the verified prefix.
+	page, state, err := n.readDedicatedReplies(ctx, t, child, question, start)
 	if err != nil {
 		return page, err
 	}
 	if !settleBody(page.Messages, after) {
+		n.settledCache().putScan(t, child, question, start, state)
 		// Record an explicit terminal span read from start so the immediate
 		// ReplayReplies call in PollReplies avoids re-reading the same messages.
 		for _, m := range page.Messages {
@@ -459,36 +526,144 @@ func (n *RelayNative) SyncReplies(ctx context.Context, t oi.RelayTarget, child, 
 		}
 		return page, nil
 	}
-	select {
-	case <-ctx.Done():
-		return oi.RelayReplyPage{}, ctx.Err()
-	case <-time.After(2 * time.Second):
-	}
-	if err := n.verify(withoutForceFresh(ctx), t); err != nil {
-		return oi.RelayReplyPage{}, err
-	}
-	info, err := n.Adapter.InspectRelayThread(withForceFresh(ctx), t.GroupID, child)
-	if err != nil {
-		return oi.RelayReplyPage{}, err
-	}
-	if !info.Writable || info.Archived {
-		return oi.RelayReplyPage{}, oi.ErrRelayTopicClosed
-	}
-	again, err := n.readReplies(ctx, t, child, question, start, start, 0)
-	if err != nil {
-		return oi.RelayReplyPage{}, err
-	}
-	if !slices.Equal(page.Messages, again.Messages) {
-		// Preserve the cursor until the complete set has settled.
-		return oi.RelayReplyPage{Complete: true}, nil
-	}
+
+	now := time.Now()
 	end := relayBodyEnd(page.Messages)
+	endSeq := page.Messages[end].Seq
+	bodyCount := len(page.Messages)
+	alreadyObserved := !state.bodyObservedAt.IsZero() &&
+		state.bodyEndSeq == endSeq &&
+		state.bodyCount == bodyCount
+	if !alreadyObserved {
+		state.bodyObservedAt = now
+		state.bodyEndSeq = endSeq
+		state.bodyCount = bodyCount
+	}
+	n.settledCache().putScan(t, child, question, start, state)
+
+	// Wait only the remaining adaptive settle window (not a mandatory 2s blind
+	// sleep). An early WS wakeup may trigger an early re-sync to detect
+	// [RELAY_DONE] or newly arrived chunks, but MUST NOT prematurely finalize
+	// an unchanged non-[RELAY_DONE] reply before relayAdaptiveSettleWait elapses.
+	wakeCh, unsubWake := collaboration.SubscribeRemoteWakeup(child)
+	defer unsubWake()
+
+	for {
+		wokeEarly := false
+		remaining := relayAdaptiveSettleWait - time.Since(state.bodyObservedAt)
+		if remaining > 0 {
+			timer := time.NewTimer(remaining)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return oi.RelayReplyPage{}, ctx.Err()
+			case <-wakeCh:
+				timer.Stop()
+				wokeEarly = true
+			case <-timer.C:
+			}
+		}
+
+		if err := n.verify(withoutForceFresh(ctx), t); err != nil {
+			return oi.RelayReplyPage{}, err
+		}
+		info, err := n.Adapter.InspectRelayThread(withForceFresh(ctx), t.GroupID, child)
+		if err != nil {
+			return oi.RelayReplyPage{}, err
+		}
+		if !info.Writable || info.Archived {
+			return oi.RelayReplyPage{}, oi.ErrRelayTopicClosed
+		}
+		again, nextState, err := n.readDedicatedReplies(ctx, t, child, question, start)
+		if err != nil {
+			return oi.RelayReplyPage{}, err
+		}
+		// If a terminal marker arrived during the settle wait, return immediately
+		// without waiting out the remainder of the quiet period.
+		for _, m := range again.Messages {
+			if m.Seq > after && m.Final {
+				n.settledCache().putScan(t, child, question, start, nextState)
+				n.settledCache().put(t, child, question, m.Seq, trimRelayPageThrough(again, m.Seq))
+				return again, nil
+			}
+		}
+		if !slices.Equal(page.Messages, again.Messages) {
+			// Record the updated observation timestamp so the next poll does not
+			// sleep again once the new messages have stabilized.
+			if nextEnd := relayBodyEnd(again.Messages); nextEnd >= 0 {
+				nextState.bodyObservedAt = time.Now()
+				nextState.bodyEndSeq = again.Messages[nextEnd].Seq
+				nextState.bodyCount = len(again.Messages)
+			} else {
+				nextState.bodyObservedAt = time.Time{}
+				nextState.bodyEndSeq = 0
+				nextState.bodyCount = 0
+			}
+			n.settledCache().putScan(t, child, question, start, nextState)
+			// Preserve the cursor until the complete set has settled.
+			return oi.RelayReplyPage{Complete: true}, nil
+		}
+		if wokeEarly && time.Since(state.bodyObservedAt) < relayAdaptiveSettleWait {
+			// Spurious or delayed WS wakeup for the already-observed message:
+			// keep waiting for the remainder of the quiet period.
+			continue
+		}
+		break
+	}
 	page.Messages[end].Final = true
-	// Two identical full reads separated by the settle period already prove
-	// the complete span from start through end; cache single-use for ReplayReplies.
+	// Two identical verified reads separated by the settle window already prove
+	// the complete span from start through end; cache for ReplayReplies.
 	through := page.Messages[end].Seq
 	n.settledCache().put(t, child, question, through, trimRelayPageThrough(page, through))
 	return page, nil
+}
+
+func (n *RelayNative) readDedicatedReplies(ctx context.Context, t oi.RelayTarget, child, question string, start uint32) (oi.RelayReplyPage, relayScanState, error) {
+	if prev, ok := n.settledCache().getScan(t, child, question, start); ok && !prev.hasProgress && prev.lastSeq > start {
+		delta, nextLastSeq, nextExclusive, err := n.readRepliesWithState(ctx, t, child, question, start, prev.lastSeq, 0, prev.exclusive)
+		if err != nil {
+			return oi.RelayReplyPage{}, relayScanState{}, err
+		}
+		combined := make([]oi.RelayReply, 0, len(prev.messages)+len(delta.Messages))
+		combined = append(combined, prev.messages...)
+		combined = append(combined, delta.Messages...)
+		hasProgress := prev.hasProgress
+		for _, m := range delta.Messages {
+			if m.Kind == "progress" {
+				hasProgress = true
+			}
+		}
+		st := prev
+		st.messages = combined
+		st.lastSeq = max(prev.lastSeq, nextLastSeq)
+		st.exclusive = nextExclusive
+		st.hasProgress = hasProgress
+		return oi.RelayReplyPage{Messages: combined, Complete: delta.Complete}, st, nil
+	}
+
+	initialExclusive := n.dedicated && (start == 1 || child == n.previousChild && n.previousEnd > 0 && start > n.previousEnd && start-n.previousEnd == 1)
+	page, nextLastSeq, nextExclusive, err := n.readRepliesWithState(ctx, t, child, question, start, start, 0, initialExclusive)
+	if err != nil {
+		return oi.RelayReplyPage{}, relayScanState{}, err
+	}
+	hasProgress := false
+	for _, m := range page.Messages {
+		if m.Kind == "progress" {
+			hasProgress = true
+		}
+	}
+	st := relayScanState{
+		messages:    page.Messages,
+		lastSeq:     max(start, nextLastSeq),
+		exclusive:   nextExclusive,
+		hasProgress: hasProgress,
+	}
+	if prev, ok := n.settledCache().getScan(t, child, question, start); ok {
+		st.bodyObservedAt = prev.bodyObservedAt
+		st.bodyEndSeq = prev.bodyEndSeq
+		st.bodyCount = prev.bodyCount
+	}
+	return page, st, nil
 }
 
 func settleBody(messages []oi.RelayReply, after uint32) bool {
@@ -543,19 +718,24 @@ func (n *RelayNative) ReplayReplies(ctx context.Context, t oi.RelayTarget, child
 }
 
 func (n *RelayNative) readReplies(ctx context.Context, t oi.RelayTarget, child, question string, start, after, through uint32) (oi.RelayReplyPage, error) {
-	var span oi.RelayReplyPage
 	exclusive := n.dedicated && (start == 1 || child == n.previousChild && n.previousEnd > 0 && start > n.previousEnd && start-n.previousEnd == 1)
+	span, _, _, err := n.readRepliesWithState(ctx, t, child, question, start, after, through, exclusive)
+	return span, err
+}
+
+func (n *RelayNative) readRepliesWithState(ctx context.Context, t oi.RelayTarget, child, question string, start, after, through uint32, exclusive bool) (oi.RelayReplyPage, uint32, bool, error) {
+	var span oi.RelayReplyPage
 	for {
 		page, err := n.Adapter.ReadRelayPage(ctx, t.GroupID, child, after)
 		if err != nil {
-			return oi.RelayReplyPage{}, err
+			return oi.RelayReplyPage{}, after, exclusive, err
 		}
 		if len(page) == 0 && through != 0 {
-			return oi.RelayReplyPage{}, oi.ErrRelayDenied
+			return oi.RelayReplyPage{}, after, exclusive, oi.ErrRelayDenied
 		}
 		for _, m := range page {
 			if m.Seq-start > relayMaxSpan || m.ID == question {
-				return oi.RelayReplyPage{}, oi.ErrRelayDenied
+				return oi.RelayReplyPage{}, after, exclusive, oi.ErrRelayDenied
 			}
 			if m.addressedElsewhere(n.Adapter.uid) {
 				// Preserve the sequence, but discard the unrelated payload.
@@ -576,12 +756,12 @@ func (n *RelayNative) readReplies(ctx context.Context, t oi.RelayTarget, child, 
 			break
 		}
 		if err := n.verifyChild(ctx, t, child); err != nil {
-			return oi.RelayReplyPage{}, err
+			return oi.RelayReplyPage{}, after, exclusive, err
 		}
 	}
 	if err := n.verify(ctx, t); err != nil {
-		return oi.RelayReplyPage{}, err
+		return oi.RelayReplyPage{}, after, exclusive, err
 	}
 	span.Complete = true
-	return span, nil
+	return span, after, exclusive, nil
 }

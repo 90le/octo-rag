@@ -393,7 +393,10 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 			}
 		})
 	}
-	if err := eg.Wait(); err != nil {
+	resumeSlot := types.ParkWorkerSlot(ctx)
+	err = eg.Wait()
+	resumeSlot()
+	if err != nil {
 		buckets.warn(ctx, "additional_dispatch", f.strategy, len(tasks), 0)
 		return err
 	}
@@ -532,6 +535,8 @@ func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, inde
 	if after, e := n.startSeq(ctx, t, child, id); e != nil || after != cursor+1 {
 		return empty, oi.ErrRelayDenied
 	}
+	resumeSlot := types.ParkWorkerSlot(ctx)
+	defer resumeSlot()
 	delay := 250 * time.Millisecond
 	for {
 		page, e := n.SyncReplies(ctx, t, child, id, 0)

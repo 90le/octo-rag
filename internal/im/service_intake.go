@@ -1018,6 +1018,13 @@ func (s *Service) cancelClearedSessionTasks(
 	cancelled := false
 	if channel.isOcto() && s.db != nil {
 		now := s.octoTaskNow()
+		var taskIDs []string
+		_ = s.db.WithContext(ctx).Model(&OctoTaskRef{}).
+			Where("tenant_id = ? AND channel_id = ? AND session_id = ? AND channel_session_id = ? AND owner_user_id = ?",
+				channel.TenantID, channel.ID, session.SessionID, session.ID, msg.UserID).
+			Where("state IN ? AND stop_requested_at IS NULL",
+				[]string{octoTaskStateQueued, octoTaskStateRunning, octoTaskStateWaiting}).
+			Pluck("task_id", &taskIDs).Error
 		res := s.db.WithContext(ctx).Model(&OctoTaskRef{}).
 			Where("tenant_id = ? AND channel_id = ? AND session_id = ? AND channel_session_id = ? AND owner_user_id = ?",
 				channel.TenantID, channel.ID, session.SessionID, session.ID, msg.UserID).
@@ -1036,7 +1043,13 @@ func (s *Service) cancelClearedSessionTasks(
 				session.SessionID, res.Error)
 		} else if res.RowsAffected > 0 {
 			cancelled = true
+			for _, taskID := range taskIDs {
+				s.notifyOctoTaskStop(ctx, taskID)
+			}
 		}
+	}
+	if s.localTurnLocks.cancelWaiters(imTurnKey(&types.Session{ID: session.SessionID, TenantID: channel.TenantID})) {
+		cancelled = true
 	}
 	if s.qaQueue != nil && s.qaQueue.removeSession(inflightKey, session.SessionID) {
 		cancelled = true

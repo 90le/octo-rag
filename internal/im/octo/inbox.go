@@ -123,7 +123,17 @@ func (a *Adapter) accept(ctx context.Context, msg *im.IncomingMessage, handler f
 		return err
 	}
 	row := Inbox{ChannelID: a.channelID, MessageID: msg.MessageID, TenantID: a.tenantID, Input: string(data), State: "queued", Authority: encodeAuthority(scope)}
-	result := a.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+	var result *gorm.DB
+	if a.asyncRecoveryActive.Load() {
+		a.recoveryGate.RLock()
+		result = a.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		if result.Error == nil && result.RowsAffected > 0 {
+			a.liveAccepted.Store(msg.MessageID, struct{}{})
+		}
+		a.recoveryGate.RUnlock()
+	} else {
+		result = a.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+	}
 	if result.Error != nil {
 		return result.Error
 	}
@@ -501,16 +511,60 @@ func (a *Adapter) finishNoReply(ctx context.Context, msg *im.IncomingMessage) {
 	}).Error
 }
 
+// startAsyncInboxRecovery launches startup inbox recovery in a background
+// goroutine so the WebSocket connection opens immediately on restart. While
+// active, recoveryGate + liveAccepted guarantee that live messages inserted
+// concurrently by accept() are never misclassified or double-dispatched.
+func (a *Adapter) startAsyncInboxRecovery(ctx context.Context, handler func(context.Context, *im.IncomingMessage) error) {
+	if a == nil || a.db == nil {
+		return
+	}
+	if !a.asyncRecoveryActive.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer func() {
+			a.recoveryGate.Lock()
+			a.asyncRecoveryActive.Store(false)
+			a.liveAccepted.Range(func(key, _ any) bool {
+				a.liveAccepted.Delete(key)
+				return true
+			})
+			a.recoveryGate.Unlock()
+		}()
+		a.recoverInbox(ctx, handler)
+	}()
+}
+
 func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context, *im.IncomingMessage) error) {
 	var cursorTime time.Time
 	cursorID := ""
+	seen := make(map[string]struct{})
 	for ctx.Err() == nil {
 		var rows []Inbox
+		var liveSnapshot map[string]struct{}
 		query := a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND state IN ?", a.tenantID, a.channelID, []string{"queued", "processing", "reply_pending"})
 		if cursorID != "" {
 			query = query.Where("created_at > ? OR (created_at = ? AND message_id > ?)", cursorTime, cursorTime, cursorID)
 		}
-		if query.Order("created_at, message_id").Limit(20).Find(&rows).Error != nil {
+		var findErr error
+		if a.asyncRecoveryActive.Load() {
+			a.recoveryGate.Lock()
+			findErr = query.Order("created_at, message_id").Limit(20).Find(&rows).Error
+			if findErr == nil && len(rows) > 0 {
+				liveSnapshot = make(map[string]struct{})
+				a.liveAccepted.Range(func(key, _ any) bool {
+					if id, ok := key.(string); ok {
+						liveSnapshot[id] = struct{}{}
+					}
+					return true
+				})
+			}
+			a.recoveryGate.Unlock()
+		} else {
+			findErr = query.Order("created_at, message_id").Limit(20).Find(&rows).Error
+		}
+		if findErr != nil {
 			logger.Warnf(ctx, "[IM] Octo inbox recovery unavailable")
 			return
 		}
@@ -522,6 +576,16 @@ func (a *Adapter) recoverInbox(ctx context.Context, handler func(context.Context
 				return
 			}
 			cursorTime, cursorID = row.CreatedAt, row.MessageID
+			if _, duplicate := seen[row.MessageID]; duplicate {
+				continue
+			}
+			seen[row.MessageID] = struct{}{}
+			if _, isLive := liveSnapshot[row.MessageID]; isLive {
+				continue
+			}
+			if _, isLive := a.liveAccepted.Load(row.MessageID); isLive {
+				continue
+			}
 			var msg im.IncomingMessage
 			if json.Unmarshal([]byte(row.Input), &msg) != nil || msg.MessageID != row.MessageID {
 				_ = a.inboxQuery(ctx, row.MessageID).Updates(map[string]any{"state": "failed", "error_code": "invalid_stored_input", "updated_at": time.Now()}).Error
@@ -637,33 +701,248 @@ func (a *Adapter) retryStoredReply(ctx context.Context, msg *im.IncomingMessage,
 	}
 }
 
+var (
+	// deliveryRetryBackoffs schedules fast event-driven retries for retryable
+	// outbound send failures instead of waiting for a 30s ticker + 25s window.
+	deliveryRetryBackoffs = []time.Duration{
+		1 * time.Second,
+		3 * time.Second,
+		10 * time.Second,
+	}
+	// deliverySafetySweepInterval is the low-frequency background sweep that
+	// recovers cross-instance stale rows, expires team claims, and closes
+	// exhausted retries without generating idle DB polling QPS.
+	deliverySafetySweepInterval = 5 * time.Minute
+	// deliveryCrossInstanceQuiet prevents the low-frequency safety sweep from
+	// racing with another replica's in-flight send attempt.
+	deliveryCrossInstanceQuiet = 25 * time.Second
+)
+
+func deliveryRetryDelay(attempt int) time.Duration {
+	if len(deliveryRetryBackoffs) == 0 {
+		return time.Second
+	}
+	idx := attempt - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(deliveryRetryBackoffs) {
+		idx = len(deliveryRetryBackoffs) - 1
+	}
+	return deliveryRetryBackoffs[idx]
+}
+
+func (a *Adapter) ensureRetryWakeLocked() chan struct{} {
+	if a.retryWake == nil {
+		a.retryWake = make(chan struct{}, 1)
+	}
+	return a.retryWake
+}
+
+func (a *Adapter) wakeDeliveryRetry(messageID string, attempt int) {
+	if a == nil || messageID == "" {
+		return
+	}
+	dueAt := time.Now().Add(deliveryRetryDelay(attempt))
+	a.retryMu.Lock()
+	if a.retrySchedule == nil {
+		a.retrySchedule = make(map[string]time.Time)
+	}
+	if existing, ok := a.retrySchedule[messageID]; !ok || dueAt.Before(existing) {
+		a.retrySchedule[messageID] = dueAt
+	}
+	wake := a.ensureRetryWakeLocked()
+	a.retryMu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Adapter) clearDeliveryRetry(messageID string) {
+	if a == nil || messageID == "" {
+		return
+	}
+	a.retryMu.Lock()
+	delete(a.retrySchedule, messageID)
+	a.retryMu.Unlock()
+}
+
+func (a *Adapter) nextDeliveryRetryDelay(now time.Time) (time.Duration, bool) {
+	a.retryMu.Lock()
+	defer a.retryMu.Unlock()
+	if len(a.retrySchedule) == 0 {
+		return 0, false
+	}
+	var earliest time.Time
+	for _, due := range a.retrySchedule {
+		if earliest.IsZero() || due.Before(earliest) {
+			earliest = due
+		}
+	}
+	wait := earliest.Sub(now)
+	if wait < 0 {
+		wait = 0
+	}
+	return wait, true
+}
+
+func (a *Adapter) takeDueDeliveryRetries(now time.Time) []string {
+	a.retryMu.Lock()
+	defer a.retryMu.Unlock()
+	if len(a.retrySchedule) == 0 {
+		return nil
+	}
+	var due []string
+	for id, at := range a.retrySchedule {
+		if !at.After(now) {
+			due = append(due, id)
+			delete(a.retrySchedule, id)
+		}
+	}
+	return due
+}
+
 func (a *Adapter) retryDeliveries(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
+	a.retryMu.Lock()
+	wake := a.ensureRetryWakeLocked()
+	a.retryMu.Unlock()
+
+	var (
+		retryTimer  *time.Timer
+		retryTimerC <-chan time.Time
+	)
+	stopRetryTimer := func() {
+		if retryTimer != nil {
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			retryTimerC = nil
+		}
+	}
+	armRetryTimer := func() {
+		delay, ok := a.nextDeliveryRetryDelay(time.Now())
+		if !ok {
+			stopRetryTimer()
+			return
+		}
+		if retryTimer == nil {
+			retryTimer = time.NewTimer(delay)
+		} else {
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			retryTimer.Reset(delay)
+		}
+		retryTimerC = retryTimer.C
+	}
+	defer stopRetryTimer()
+
+	armRetryTimer()
+	safetyTicker := time.NewTicker(deliverySafetySweepInterval)
+	defer safetyTicker.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			a.expireTeamClaims(ctx)
-			a.markExhaustedReplies(ctx)
-			var rows []Inbox
-			if a.db.WithContext(ctx).Where("tenant_id = ? AND channel_id = ? AND state = ? AND (attempts < ? OR input LIKE ?) AND updated_at < ?", a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%", time.Now().Add(-25*time.Second)).Limit(20).Find(&rows).Error != nil {
-				continue
-			}
-			for _, row := range rows {
-				var msg im.IncomingMessage
-				if json.Unmarshal([]byte(row.Input), &msg) == nil {
-					if msg.Extra[nativeAckKey] != "" {
-						if _, err := a.reconcileAcknowledgedReply(ctx, row, &msg); err != nil {
-							logger.Warnf(ctx, "[IM] Octo acknowledged reply reconciliation unavailable")
-						}
-						continue
-					}
-					a.retryStoredReply(ctx, &msg, row.Reply)
+		case <-wake:
+			armRetryTimer()
+		case <-retryTimerC:
+			retryTimerC = nil
+			a.processDueDeliveryRetries(ctx)
+			armRetryTimer()
+		case <-safetyTicker.C:
+			a.runDeliverySafetySweep(ctx)
+			armRetryTimer()
+		}
+	}
+}
+
+func (a *Adapter) processDueDeliveryRetries(ctx context.Context) {
+	if a.db == nil {
+		return
+	}
+	dueIDs := a.takeDueDeliveryRetries(time.Now())
+	if len(dueIDs) == 0 {
+		return
+	}
+	activeSet := make(map[string]struct{})
+	for _, id := range a.activeDeliveryIDs() {
+		activeSet[id] = struct{}{}
+	}
+	readyIDs := make([]string, 0, len(dueIDs))
+	for _, id := range dueIDs {
+		if _, busy := activeSet[id]; busy {
+			a.wakeDeliveryRetry(id, 1)
+			continue
+		}
+		readyIDs = append(readyIDs, id)
+	}
+	if len(readyIDs) == 0 {
+		return
+	}
+	var rows []Inbox
+	if a.db.WithContext(ctx).
+		Where("tenant_id = ? AND channel_id = ? AND state = ? AND message_id IN ?",
+			a.tenantID, a.channelID, "reply_pending", readyIDs).
+		Find(&rows).Error != nil {
+		for _, id := range readyIDs {
+			a.wakeDeliveryRetry(id, 2)
+		}
+		return
+	}
+	a.processPendingDeliveryRows(ctx, rows, true)
+}
+
+func (a *Adapter) runDeliverySafetySweep(ctx context.Context) {
+	if a.db == nil {
+		return
+	}
+	a.expireTeamClaims(ctx)
+	a.markExhaustedReplies(ctx)
+	q := a.db.WithContext(ctx).
+		Where("tenant_id = ? AND channel_id = ? AND state = ? AND (attempts < ? OR input LIKE ?) AND updated_at < ?",
+			a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%", time.Now().Add(-deliveryCrossInstanceQuiet))
+	if active := a.activeDeliveryIDs(); len(active) > 0 {
+		q = q.Where("message_id NOT IN ?", active)
+	}
+	var rows []Inbox
+	if q.Limit(20).Find(&rows).Error != nil {
+		return
+	}
+	a.processPendingDeliveryRows(ctx, rows, false)
+}
+
+func (a *Adapter) processPendingDeliveryRows(ctx context.Context, rows []Inbox, rescheduleAck bool) {
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		var msg im.IncomingMessage
+		if json.Unmarshal([]byte(row.Input), &msg) != nil {
+			continue
+		}
+		if msg.Extra[nativeAckKey] != "" {
+			if _, err := a.reconcileAcknowledgedReply(ctx, row, &msg); err != nil {
+				logger.Warnf(ctx, "[IM] Octo acknowledged reply reconciliation unavailable")
+				if rescheduleAck {
+					a.wakeDeliveryRetry(row.MessageID, row.Attempts+1)
 				}
 			}
+			continue
 		}
+		if row.Attempts >= 3 {
+			a.markExhaustedReplies(ctx)
+			continue
+		}
+		a.retryStoredReply(ctx, &msg, row.Reply)
 	}
 }
 
@@ -680,6 +959,17 @@ func (a *Adapter) recordReplyFailure(ctx context.Context, id, code string) {
 		"error_code": gorm.Expr("CASE WHEN attempts >= ? THEN ? ELSE ? END", 3, "delivery_retry_exhausted", code),
 		"updated_at": time.Now(),
 	}).Error
+	var row struct {
+		State    string
+		Attempts int
+	}
+	if a.inboxQuery(writeCtx, id).Select("state", "attempts").Take(&row).Error == nil {
+		if row.State == "reply_pending" && row.Attempts < 3 {
+			a.wakeDeliveryRetry(id, row.Attempts)
+		} else {
+			a.clearDeliveryRetry(id)
+		}
+	}
 }
 
 func (a *Adapter) markExhaustedReplies(ctx context.Context) {

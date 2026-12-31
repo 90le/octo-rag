@@ -111,7 +111,7 @@ func NewFactoryWithProductExecutorAndProject(
 				return
 			case <-time.After(time.Second):
 			}
-			adapter.recoverInbox(runCtx, routedHandler)
+			adapter.startAsyncInboxRecovery(runCtx, routedHandler)
 			go adapter.runConfirmationEvents(runCtx, routedHandler)
 			go adapter.runConfirmationCardReconciliation(runCtx)
 			go func() {

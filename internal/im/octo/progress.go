@@ -21,23 +21,24 @@ import (
 // leave the process; raw thoughts, tool arguments and retrieval results do not.
 // Groups require an explicit native mention of this Bot.
 type progressCard struct {
-	adapter     *Adapter
-	message     *im.IncomingMessage
-	updates     chan struct{}
-	finish      chan im.ProcessingResult
-	done        chan struct{}
-	once        sync.Once
-	mu          sync.Mutex
-	history     []string
-	hideTools   bool
-	started     time.Time
-	team        *teamProgress
-	stoppedTeam bool
-	output      im.OutputProgress
-	product     im.ProductWaitProgress
-	evidence    progressEvidence
-	visible     atomic.Bool
-	seq         int64
+	adapter        *Adapter
+	message        *im.IncomingMessage
+	updates        chan struct{}
+	finish         chan im.ProcessingResult
+	done           chan struct{}
+	once           sync.Once
+	mu             sync.Mutex
+	history        []string
+	hideTools      bool
+	started        time.Time
+	team           *teamProgress
+	stoppedTeam    bool
+	output         im.OutputProgress
+	product        im.ProductWaitProgress
+	evidence       progressEvidence
+	sessionPending int
+	visible        atomic.Bool
+	seq            int64
 }
 
 type cardTemplateRef struct {
@@ -156,7 +157,35 @@ func hasStates(states []string, required ...string) bool {
 	return true
 }
 
-var _ im.ProcessingProgressNotifier = (*Adapter)(nil)
+var (
+	_ im.ProcessingProgressNotifier = (*Adapter)(nil)
+	_ im.SessionQueueProgress       = (*progressCard)(nil)
+)
+
+const maxDisplaySessionPending = 99
+
+// ReportSessionPending updates only the bounded count of follow-up turns
+// waiting behind this turn in the same session's FIFO lane. Queued message
+// text is never accepted or rendered.
+func (p *progressCard) ReportSessionPending(count int) {
+	if p == nil {
+		return
+	}
+	if count < 0 {
+		count = 0
+	}
+	if count > maxDisplaySessionPending {
+		count = maxDisplaySessionPending
+	}
+	p.mu.Lock()
+	if p.sessionPending == count {
+		p.mu.Unlock()
+		return
+	}
+	p.sessionPending = count
+	p.notify()
+	p.mu.Unlock()
+}
 
 // StartProcessingProgress creates a capability-gated card for an admitted message.
 func (a *Adapter) StartProcessingProgress(

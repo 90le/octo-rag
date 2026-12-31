@@ -15,6 +15,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/common/redislock"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -199,6 +200,84 @@ func (s *Service) LoadAndStartChannels() error {
 // other application replicas. Redis Pub/Sub provides the fast path; callback
 // freshness checks and the leader renewal DB check remain the durable fallback
 // if an event is missed while a replica is disconnected.
+type relayWakeupEvent struct {
+	Key            string `json:"key"`
+	SourceInstance string `json:"source_instance"`
+}
+
+// startRelayWakeupBridge connects collaboration.NotifyRemoteWakeup to Redis
+// Pub/Sub when Redis is available so WS wakeups received by the leader replica
+// wake relay waiters running on peer replicas. Wakeups remain strictly
+// untrusted hints — woken waiters still perform verified /messages/sync reads.
+func (s *Service) startRelayWakeupBridge() {
+	if s == nil || s.redis == nil || s.stopped.Load() {
+		return
+	}
+	s.relayWakeOnce.Do(func() {
+		unregister := collaboration.RegisterRemoteWakeupBroadcaster(func(key string) {
+			if s.stopped.Load() || s.redis == nil || key == "" {
+				return
+			}
+			payload, err := json.Marshal(relayWakeupEvent{
+				Key:            key,
+				SourceInstance: s.instanceID,
+			})
+			if err != nil {
+				return
+			}
+			pubCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := s.redis.Publish(pubCtx, RedisChannelRelayWakeup, payload).Err(); err != nil {
+				logger.Warnf(context.Background(), "[IM] Publish relay wakeup hint failed: %v", err)
+			}
+		})
+		s.unregisterWakeMu.Lock()
+		s.unregisterWake = unregister
+		s.unregisterWakeMu.Unlock()
+
+		pubsub := s.redis.Subscribe(context.Background(), RedisChannelRelayWakeup)
+		subCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_, _ = pubsub.Receive(subCtx)
+		cancel()
+
+		go func() {
+			defer func() { _ = pubsub.Close() }()
+			msgCh := pubsub.Channel()
+			for {
+				select {
+				case <-s.stopCh:
+					return
+				case msg, ok := <-msgCh:
+					if !ok {
+						return
+					}
+					var evt relayWakeupEvent
+					if err := json.Unmarshal([]byte(msg.Payload), &evt); err != nil {
+						continue
+					}
+					if evt.Key == "" || evt.SourceInstance == s.instanceID {
+						continue
+					}
+					collaboration.NotifyRemoteWakeupLocal(evt.Key)
+				}
+			}
+		}()
+	})
+}
+
+func (s *Service) stopRelayWakeupBridge() {
+	if s == nil {
+		return
+	}
+	s.unregisterWakeMu.Lock()
+	unreg := s.unregisterWake
+	s.unregisterWake = nil
+	s.unregisterWakeMu.Unlock()
+	if unreg != nil {
+		unreg()
+	}
+}
+
 func (s *Service) startChannelConfigSubscriber() {
 	if s.redis == nil {
 		return

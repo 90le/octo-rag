@@ -331,11 +331,19 @@ func (f *relayFlow) platform(t *testing.T) http.HandlerFunc {
 				return
 			}
 			if f.plainReplies.Load() {
+				if request.Start >= 7 {
+					writeRelayFixture(t, w, "%s", `{"messages":[]}`)
+					return
+				}
 				if request.Start == 6 {
 					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":601,"message_seq":6,"from_uid":"expert_bot","payload":{"type":1,"content":"补充说明"}}]}`, request.Channel)
 					return
 				}
 				if request.Channel != testRelayChannel {
+					if request.Start > 2 {
+						writeRelayFixture(t, w, "%s", `{"messages":[]}`)
+						return
+					}
 					writeRelayFixture(t, w, `{"messages":[{"channel_id":"%s","channel_type":5,"message_id":601,"message_seq":2,"from_uid":"expert_bot","payload":{"type":1,"content":"补充说明"}}]}`, request.Channel)
 					return
 				}

@@ -79,6 +79,18 @@ const (
 	// RedisChannelConfig broadcasts durable im_channels mutations so every
 	// application replica invalidates its local adapter/config snapshot.
 	RedisChannelConfig = "im:channel:config"
+	// RedisChannelOctoTaskStopPrefix broadcasts durable Octo task stop barriers
+	// so workers cancel in <50ms without 200ms per-task DB polling.
+	RedisChannelOctoTaskStopPrefix = "im:octo:task:stop:"
+	// RedisChannelRelayWakeup bridges untrusted WS relay wakeup hints across
+	// replicas so remote waiters run verified SyncReplies immediately.
+	RedisChannelRelayWakeup = "im:octo:relay:wakeup"
+	// RedisKeyOctoTaskRecoveryLeader elects a single recovery sweeper across
+	// replicas so N instances do not stampede octo_task_refs every 15s.
+	RedisKeyOctoTaskRecoveryLeader = "im:octo:task:recovery:leader"
+	// RedisChannelTurnReleasePrefix notifies waiting replicas when a session
+	// turn lock is released so cross-instance FIFO handoff wakes promptly.
+	RedisChannelTurnReleasePrefix = "im:turn:release:"
 
 	defaultRateLimitWindow      = 60 * time.Second
 	defaultRateLimitMaxRequests = 10
@@ -215,16 +227,25 @@ type Service struct {
 	// inflight tracks in-progress QA requests, keyed by userKey
 	// ("channelID:userID:chatID"). Allows /stop to abort a running request
 	// on this instance and look up (sessionID, messageID) for StreamManager.
-	inflight         sync.Map // userKey -> *inflightEntry
-	octoTeams        sync.Map // opaque handle -> *octoTeamTurn, live only
-	localTurnLocks   imTurnLocks
-	sandboxDrains    atomic.Int32
-	quarantinedTurns sync.Map
-	octoTaskClock    func() time.Time
-	octoTaskLeaseTTL time.Duration
-	octoHeartbeatTTL time.Duration
-	octoRecoveryTTL  time.Duration
-	octoRecoveryOnce sync.Once
+	inflight          sync.Map // userKey -> *inflightEntry
+	octoTeams         sync.Map // opaque handle -> *octoTeamTurn, live only
+	localTurnLocks    imTurnLocks
+	sessionProgressMu sync.RWMutex
+	sessionProgress   map[string]SessionQueueProgress
+	sandboxDrains     atomic.Int32
+	quarantinedTurns  sync.Map
+	octoTaskClock     func() time.Time
+	octoTaskLeaseTTL  time.Duration
+	octoHeartbeatTTL  time.Duration
+	octoRecoveryTTL   time.Duration
+	octoStopPollTTL   time.Duration
+	octoRecoveryOnce  sync.Once
+	octoTaskStopMu    sync.Mutex
+	octoTaskStopSubs  map[string]map[chan struct{}]struct{}
+	octoStopSubOnce   sync.Once
+	relayWakeOnce     sync.Once
+	unregisterWakeMu  sync.Mutex
+	unregisterWake    func()
 
 	// qaQueue manages bounded queuing and worker-pool execution of QA requests,
 	// providing backpressure to protect downstream LLM resources.
@@ -366,6 +387,8 @@ func NewService(
 	go s.rateLimiter.StartCleanup(s.stopCh)
 
 	if redisClient != nil {
+		s.startRelayWakeupBridge()
+		s.ensureOctoTaskStopSubscriber()
 		globalInfo := "unlimited"
 		if globalMaxWorkers > 0 {
 			globalInfo = fmt.Sprintf("%d", globalMaxWorkers)
@@ -392,6 +415,7 @@ func (s *Service) Stop() {
 	s.stopOnce.Do(func() {
 		s.stopped.Store(true)
 		close(s.stopCh)
+		s.stopRelayWakeupBridge()
 		if s.qaQueue != nil {
 			s.qaQueue.Stop()
 		}

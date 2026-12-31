@@ -201,8 +201,9 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 				ExpectedVersion: octoCommandExpectedVersion(target.Ref),
 				RuntimeVersion:  runtimeTarget.Version, RuntimePayload: runtimeTarget.Payload,
 				MemberTaskID: runtimeTarget.MemberTaskID, MemberRunID: runtimeTarget.MemberRunID,
-				NativeRevision: c.nativeRevision,
-				ReceivedAt:     s.octoControlReceivedAt(ctx, b, b.msg.MessageID),
+				NativeRevision:       c.nativeRevision,
+				DeferLocalStopNotify: action == octoActionStop,
+				ReceivedAt:           s.octoControlReceivedAt(ctx, b, b.msg.MessageID),
 			})
 			if aerr != nil {
 				logger.Warnf(ctx, "[IM] Octo task control admission failed")
@@ -255,6 +256,9 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 				reply = octoTaskStatusText(target.Ref)
 			}
 		}
+	}
+	if enforced && !decision.Replayed && decision.Accepted && c.action == teamStop && c.id != "" {
+		s.notifyOctoTaskStopLocal(c.id)
 	}
 	if followup != nil {
 		return followup, true, nil
