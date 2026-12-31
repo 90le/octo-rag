@@ -251,6 +251,17 @@ func verifyIMDockerContainer(
 	key SessionSandboxKey,
 	imageID, policy string,
 ) error {
+	return verifyIMDockerContainerWithLegacyTmpfs(c, img, binding, key, imageID, policy, false)
+}
+
+func verifyIMDockerContainerWithLegacyTmpfs(
+	c container.InspectResponse,
+	img image.InspectResponse,
+	binding SessionSandboxBinding,
+	key SessionSandboxKey,
+	imageID, policy string,
+	allowLegacyTmpfs bool,
+) error {
 	deny := func(reason string) error { return fmt.Errorf("octo sandbox: unsafe container: %s", reason) }
 	if !imImageID.MatchString(imageID) || img.ID != imageID || img.Config == nil || len(img.Config.Volumes) != 0 ||
 		c.ID != binding.SandboxID || c.Image != imageID || c.Config == nil || c.HostConfig == nil {
@@ -277,7 +288,9 @@ func verifyIMDockerContainer(
 		len(h.PortBindings) != 0 {
 		return deny("network, host namespace, devices or mounts")
 	}
-	if !h.ReadonlyRootfs || len(h.Tmpfs) != 2 || h.Tmpfs[SessionWorkspaceRoot] != imWorkspaceTmpfs ||
+	workspaceTmpfs := h.Tmpfs[SessionWorkspaceRoot]
+	tmpfsAllowed := workspaceTmpfs == imWorkspaceTmpfs || (allowLegacyTmpfs && workspaceTmpfs == imLegacyWorkspaceTmpfs)
+	if !h.ReadonlyRootfs || len(h.Tmpfs) != 2 || !tmpfsAllowed ||
 		h.Tmpfs["/tmp"] != imTmpTmpfs ||
 		h.ShmSize != 64<<20 {
 		return deny("read-only root or bounded temporary filesystems")
@@ -593,7 +606,10 @@ func (m *SessionBoundManager) QuiesceIMSession(
 		}
 		// Prove ownership and the complete IM envelope BEFORE stopping. A
 		// matching ordinary Docker session is not authority to touch it.
-		if err = m.verifyIMContainer(locked, session, key, current, current.policy); err != nil {
+		// Allow stopping and rotating a pre-upgrade 256 MiB workspace tmpfs
+		// container only when its policy differs from the active turn policy.
+		allowLegacyTmpfs := current.policy != types.IMSandboxPolicyFromContext(locked)
+		if err = m.verifyIMContainerWithLegacyTmpfs(locked, session, key, current, current.policy, allowLegacyTmpfs); err != nil {
 			return err
 		}
 		if err = m.stopIMContainer(locked, current.actual); err != nil {

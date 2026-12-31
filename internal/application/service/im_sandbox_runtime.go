@@ -209,7 +209,7 @@ func withIMSandboxPolicy(ctx context.Context) (context.Context, error) {
 		Shell, Skill             bool
 		Project                  bool `json:"Project,omitempty"`
 	}{
-		2,
+		3,
 		grant.TenantID,
 		grant.SessionID,
 		grant.ConfigID,

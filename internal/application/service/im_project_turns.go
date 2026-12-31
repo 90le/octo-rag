@@ -1601,13 +1601,13 @@ func (t *IMProjectTurn) deltas(
 			key := identity{current.SHA256, current.Size}
 			added[key] = append(added[key], len(changes))
 		}
-		body := append([]byte(nil), data...)
+		body := data
 		changes = append(changes, WorkspaceDelta{
 			FileID: fileID, Path: current.Path, Kind: kind,
 			Size: current.Size, SHA256: current.SHA256,
 			Sources:    append([]types.KnowledgeOriginalRef(nil), provenance.Sources...),
 			SourceRefs: append([]types.WorkspaceSourceRef(nil), provenance.SourceRefs...),
-			Open:       func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(string(body))), nil },
+			Open:       func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil },
 		})
 	}
 	if total != snapshot.TotalBytes {

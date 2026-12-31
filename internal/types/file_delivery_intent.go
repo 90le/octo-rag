@@ -284,18 +284,55 @@ func WantsAllFiles(text string) bool {
 	return false
 }
 
+// containsOpenEndedCountSuffix detects Chinese plural count enumerations such as
+// "等15种", "等 3 个", "等4份", or "等2类" without introducing a new regex.
+func containsOpenEndedCountSuffix(text string) bool {
+	rest := text
+	for {
+		idx := strings.Index(rest, "等")
+		if idx < 0 {
+			return false
+		}
+		rest = rest[idx+len("等"):]
+		tail := strings.TrimLeftFunc(rest, unicode.IsSpace)
+		digits := 0
+		for digits < len(tail) && tail[digits] >= '0' && tail[digits] <= '9' {
+			digits++
+		}
+		if digits == 0 {
+			continue
+		}
+		after := strings.TrimLeftFunc(tail[digits:], unicode.IsSpace)
+		r, _ := utf8.DecodeRuneInString(after)
+		switch r {
+		case '种', '个', '份', '类':
+			return true
+		}
+	}
+}
+
 // IsOpenEndedMultiFileRequest reports whether the user asked for an open-ended
-// set of multiple files (e.g. "包括不限于等15种文件类型"), where mentioning an
-// example filename or format must not exclude other deliverables created in the
-// same turn.
+// set of multiple files (e.g. "包括不限于等15种文件类型", "生成报告、表格等文件"),
+// where mentioning an example filename or format must not exclude other
+// deliverables created in the same turn. Incidental topic phrases like
+// "等内容", "等数据", "等级", "等一下", or substrings inside words ("fetch")
+// must not trigger this bypass.
 func IsOpenEndedMultiFileRequest(text string) bool {
 	if WantsAllFiles(text) {
 		return true
 	}
 	lower := strings.ToLower(text)
+	if containsWordOrToken(lower, "etc") {
+		return true
+	}
+	if containsOpenEndedCountSuffix(lower) {
+		return true
+	}
 	for _, phrase := range []string{
-		"不限于", "包括但不限于", "包括不限于", "等", "多种", "多个", "各类", "不同格式", "各种格式",
-		"and more", "etc", "various formats", "multiple formats",
+		"不限于", "包括但不限于", "包括不限于",
+		"等文件", "等附件", "等格式", "等文档", "等材料", "等产出", "等成品", "等报告", "等多种",
+		"多个文件", "多个附件", "多种格式", "各类文件", "各类格式", "不同格式", "各种格式",
+		"and more", "various formats", "multiple formats", "multiple files",
 	} {
 		if strings.Contains(lower, phrase) {
 			return true

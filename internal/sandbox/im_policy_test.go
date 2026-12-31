@@ -450,6 +450,34 @@ func TestIMProjectListingExcludesScratch(t *testing.T) {
 	require.Empty(t, imListingExclusions(SessionWorkspaceRoot+"/docs", true, false))
 }
 
+func TestIMQuiesceRotatesLegacyTmpfsContainer(t *testing.T) {
+	f, ctx, id := imCommandFixture(t)
+	// Simulate a pre-upgrade container bound with the legacy 256 MiB /workspace tmpfs.
+	f.engine.inspect[id].HostConfig.Tmpfs[SessionWorkspaceRoot] = imLegacyWorkspaceTmpfs
+	// Direct execution or same-policy quiesce must still reject the legacy tmpfs.
+	_, err := f.mgr.EnsureIMSession(ctx, f.key.SessionID, false)
+	require.ErrorContains(t, err, "bounded temporary filesystems")
+	_, err = f.mgr.QuiesceIMSession(f.ctx, f.key.SessionID, func(context.Context) error { return nil })
+	require.ErrorContains(t, err, "bounded temporary filesystems")
+	// Advancing the turn policy allows QuiesceIMSession to verify, stop, and rotate it.
+	nextPolicy := strings.Repeat("c", 64)
+	f.mgr.lifecycle.createRequest.Metadata[remoteMetadataIMPolicy] = nextPolicy
+	nextPolicyCtx := types.WithIMSandboxPolicy(f.ctx, nextPolicy)
+	prepared, err := f.mgr.PrepareIMBinding(nextPolicyCtx, f.key.SessionID, true)
+	require.NoError(t, err)
+	rotatedID, err := f.mgr.QuiesceIMSession(prepared, f.key.SessionID, func(context.Context) error { return nil })
+	require.NoError(t, err)
+	require.Empty(t, rotatedID)
+	require.Contains(t, f.engine.stopped, id)
+	require.Contains(t, f.engine.removed, id)
+	// Next work lazily creates a fresh container with the 512 MiB /workspace tmpfs.
+	f.engine.createdID = "container-2"
+	freshID, err := f.mgr.EnsureIMSession(prepared, f.key.SessionID, true)
+	require.NoError(t, err)
+	require.NotEqual(t, id, freshID)
+	require.Equal(t, imWorkspaceTmpfs, f.engine.inspect[freshID].HostConfig.Tmpfs[SessionWorkspaceRoot])
+}
+
 func TestIMOutputBudgetRejectsExcess(t *testing.T) {
 	data := bytes.Repeat([]byte("x"), 101)
 	r := &imBudgetReader{inner: bytes.NewReader(data), remaining: 100}

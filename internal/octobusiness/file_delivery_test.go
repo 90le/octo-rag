@@ -723,6 +723,23 @@ func TestMatchesRequestedArtifactTypeDeliverables(t *testing.T) {
 	for _, prompt := range []string{"PNG 流程图", "jpg 图表", "图片", "Excel 图表报告", "xlsx 表格报告", "电子表格汇报", "数据表分析报告", "CSV 表格报告", "PDF 图表报告"} {
 		require.False(t, MatchesRequestedArtifactType(prompt, "result.html"), prompt)
 	}
+	for _, prompt := range []string{
+		"把架构、安全、案例等内容生成 pptx 演示文稿发给我",
+		"根据 Q1、Q2 等数据生成 PDF 发给我",
+		"把风险等级表导出成 Excel 发我",
+		"等一下把 report.pdf 发我",
+		"fetch report.pdf and send it",
+		"把产品说明、参数等内容写成 report.md 发我",
+	} {
+		require.False(t, types.IsOpenEndedMultiFileRequest(prompt), prompt)
+	}
+	for _, prompt := range []string{
+		"包括不限于等15种文件类型",
+		"帮我生成报告、表格等文件发给我",
+		"generate report, charts, etc.",
+	} {
+		require.True(t, types.IsOpenEndedMultiFileRequest(prompt), prompt)
+	}
 }
 
 func TestMatchesRequestedArtifactTypePresentation(t *testing.T) {

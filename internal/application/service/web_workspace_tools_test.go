@@ -1432,6 +1432,24 @@ func TestWebWorkspaceCapacityScanOrder(t *testing.T) {
 	}
 }
 
+func TestWebWorkspaceIgnoresTmpScratchDir(t *testing.T) {
+	w := &webWorkspaceTools{layout: sandbox.RemoteWorkspaceLayout()}
+	require.False(t, w.isLegacyPopulated("tmp/qa.log"))
+	require.True(t, w.isLegacyPopulated("docs/tmp/note.md"))
+	rel, persistent, err := w.webPath("/workspace/tmp/qa.log")
+	require.NoError(t, err)
+	require.False(t, persistent)
+	require.Empty(t, rel)
+	rel, persistent, err = w.webPath("/workspace/tmp")
+	require.NoError(t, err)
+	require.False(t, persistent)
+	require.Empty(t, rel)
+	rel, persistent, err = w.webPath("/workspace/report.md")
+	require.NoError(t, err)
+	require.True(t, persistent)
+	require.Equal(t, "report.md", rel)
+}
+
 type pinnedWebShell struct {
 	*webTestManager
 	binding   string
