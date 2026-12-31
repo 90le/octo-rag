@@ -818,10 +818,11 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		req.teamFollowup == nil && lead == nil && (team == nil || !team.hasMembers()) &&
 		!hasFiles && !sandboxActive && req.session != nil && req.scope != nil &&
 		len(attachments) == 0 && len(imageURLs) == 0 {
-		steerTurn = s.registerActiveSteer(req, display.card)
-		if steerTurn != nil && team != nil {
-			steerTurn.hasChildTasks = team.hasMembers
+		var hasChildTasks func() bool
+		if team != nil {
+			hasChildTasks = team.hasMembers
 		}
+		steerTurn = s.registerActiveSteer(req, display.card, hasChildTasks)
 		defer s.unregisterActiveSteer(steerTurn)
 		ctx = withIMTurnState(ctx, func(st *imTurnState) {
 			st.activeSteer = steerTurn
@@ -2073,11 +2074,12 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	}
 
 	var (
-		answer       string
-		qaError      error
-		wasFallback  bool
-		authServices []imMCPAuthService
-		finalMsg     *types.Message
+		answer            string
+		qaError           error
+		wasFallback       bool
+		finalCompleteSeen bool
+		authServices      []imMCPAuthService
+		finalMsg          *types.Message
 	)
 	currentQuery := query
 
@@ -2195,7 +2197,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 				evidenceRefs = append([]*types.SearchResult(nil), refs...)
 				answerMu.Unlock()
 			}
-			if len(evidenceRefs) > 0 {
+			if len(evidenceRefs) > 0 && (steer == nil || steer.isSealed()) {
 				s.businessPort().RecordQualityTurn(eventCtx, evidenceRefs, false)
 				captureIMSourceProof(eventCtx, evidenceRefs)
 				guardIMEvidenceBoundary(eventCtx, imSourceProofFromContext(eventCtx), useAgent)
@@ -2214,7 +2216,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 			// doing so would poison the single-bind guard for the steered re-run.
 			// Conversely, for a normal non-steered completion, sealIfIdle seals
 			// the turn atomically before binding completion evidence.
-			if steer != nil && (((data.Cancelled || genCtx.Err() != nil) && ctx.Err() == nil) || !steer.sealIfIdle()) {
+			if steer != nil && ((genCtx.Err() != nil && ctx.Err() == nil) || !steer.sealIfIdle()) {
 				closeComplete()
 				return nil
 			}
@@ -2375,6 +2377,7 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 			qaError = ctx.Err()
 		}
 		wasFallback = answerFallback
+		finalCompleteSeen = completeSeen
 		authServices = append([]imMCPAuthService(nil), mcpAuthServices...)
 		snapshot := *assistantMsg
 		finalMsg = &snapshot
@@ -2383,6 +2386,16 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	}
 	if qaError != nil || wasFallback {
 		finalMsg.IsFallback = true
+	}
+
+	// For steered turns where EventAgentReferences arrived before the final
+	// seal (and EventAgentComplete did not already record them), commit
+	// quality/source proof and evidence boundary once on the final iteration.
+	if steer != nil && !finalCompleteSeen && qaError == nil && len(finalMsg.KnowledgeReferences) > 0 {
+		refs := append([]*types.SearchResult(nil), finalMsg.KnowledgeReferences...)
+		s.businessPort().RecordQualityTurn(ctx, refs, false)
+		captureIMSourceProof(ctx, refs)
+		guardIMEvidenceBoundary(ctx, imSourceProofFromContext(ctx), useAgent)
 	}
 
 	if err := authorizeIMSources(ctx); err != nil {

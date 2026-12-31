@@ -377,6 +377,19 @@ func TestVerifyAndReserveSteerEnforcesInboxPersistenceLiveAuthAndNoAmbiguousRece
 	require.NoError(t, json.Unmarshal([]byte(updated.Input), &decoded))
 	require.Equal(t, targetMsg.MessageID, decoded.Extra[steeredIntoKey])
 
+	// 3b. ReopenSteeredFollowup rejects wrong targetMessageID, then restores
+	// state="processing" and removes octo_steered_into for the matching target.
+	require.Error(t, a.ReopenSteeredFollowup(t.Context(), followMsg.MessageID, "octo:knowledge_bot:999"))
+	require.NoError(t, a.ReopenSteeredFollowup(t.Context(), followMsg.MessageID, targetMsg.MessageID))
+	var reopened Inbox
+	require.NoError(t, db.Where("message_id = ?", followMsg.MessageID).First(&reopened).Error)
+	require.Equal(t, "processing", reopened.State)
+	var reopenedDecoded im.IncomingMessage
+	require.NoError(t, json.Unmarshal([]byte(reopened.Input), &reopenedDecoded))
+	require.Empty(t, reopenedDecoded.Extra[steeredIntoKey])
+	// Reopening a non-"finished" row fails closed.
+	require.Error(t, a.ReopenSteeredFollowup(t.Context(), followMsg.MessageID, targetMsg.MessageID))
+
 	// 4. Target with reply_pending / ambiguous receipt fails closed.
 	follow3 := &im.IncomingMessage{Platform: Platform, UserID: "u1", MessageID: "octo:knowledge_bot:3", Content: "third", Extra: map[string]string{}}
 	follow3JSON, _ := json.Marshal(follow3)

@@ -71,6 +71,7 @@ func (ch *IMChannel) octoSendMode() string {
 type SteerInboxCoordinator interface {
 	VerifyAndReserveSteer(ctx context.Context, followup *IncomingMessage, targetMessageID string) (*ExecutionScope, error)
 	CompleteSteeredFollowup(ctx context.Context, followupMessageID, targetMessageID string) error
+	ReopenSteeredFollowup(ctx context.Context, followupMessageID, targetMessageID string) error
 }
 
 type steeredFollowup struct {
@@ -300,7 +301,8 @@ func (t *activeSteerTurn) acceptFollowup(
 	progress := t.progress
 	t.mu.Unlock()
 
-	if coord, ok := adapter.(SteerInboxCoordinator); ok {
+	coord, hasCoord := adapter.(SteerInboxCoordinator)
+	if hasCoord {
 		if err := coord.CompleteSteeredFollowup(context.WithoutCancel(ctx), followup.MessageID, targetID); err != nil {
 			t.mu.Lock()
 			if t.reserving == reserving {
@@ -316,12 +318,22 @@ func (t *activeSteerTurn) acceptFollowup(
 	}
 
 	t.mu.Lock()
+	aborted := t.sealed || (t.hasChildTasks != nil && t.hasChildTasks())
+	if aborted {
+		t.sealed = true
+		t.genCancel = nil
+	}
 	if t.reserving == reserving {
 		t.reserving = nil
 		close(reserving)
 	}
-	if t.sealed {
+	if aborted {
 		t.mu.Unlock()
+		if hasCoord {
+			if err := coord.ReopenSteeredFollowup(context.WithoutCancel(ctx), followup.MessageID, targetID); err != nil {
+				return false, err
+			}
+		}
 		return false, nil
 	}
 	t.steerCount++
@@ -346,7 +358,11 @@ func activeSteerFromContext(ctx context.Context) *activeSteerTurn {
 	return nil
 }
 
-func (s *Service) registerActiveSteer(req *qaRequest, progress ProcessingProgress) *activeSteerTurn {
+func (s *Service) registerActiveSteer(
+	req *qaRequest,
+	progress ProcessingProgress,
+	hasChildTasks func() bool,
+) *activeSteerTurn {
 	if s == nil || req == nil || req.session == nil || req.channel == nil || req.msg == nil {
 		return nil
 	}
@@ -366,6 +382,7 @@ func (s *Service) registerActiveSteer(req *qaRequest, progress ProcessingProgres
 		adapter:         req.adapter,
 		channel:         req.channel,
 		progress:        progress,
+		hasChildTasks:   hasChildTasks,
 	}
 	s.steerMu.Lock()
 	if s.activeSteers == nil {

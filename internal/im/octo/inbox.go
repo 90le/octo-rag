@@ -130,6 +130,66 @@ func (a *Adapter) CompleteSteeredFollowup(ctx context.Context, followupMessageID
 		})
 }
 
+// ReopenSteeredFollowup atomically restores a follow-up inbox row from
+// "finished" back to "processing" when a concurrent seal aborts the steer
+// right after CompleteSteeredFollowup committed. Only rows explicitly marked
+// with steeredIntoKey == targetMessageID may be reopened.
+func (a *Adapter) ReopenSteeredFollowup(ctx context.Context, followupMessageID, targetMessageID string) error {
+	if a == nil || a.db == nil || followupMessageID == "" || targetMessageID == "" {
+		return nil
+	}
+	return a.db.Session(&gorm.Session{Logger: gormlogger.Discard}).
+		WithContext(ctx).
+		Transaction(func(tx *gorm.DB) error {
+			var row Inbox
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("tenant_id = ? AND channel_id = ? AND message_id = ? AND state = ?",
+					a.tenantID, a.channelID, followupMessageID, "finished").
+				First(&row).Error; err != nil {
+				return err
+			}
+			var original map[string]json.RawMessage
+			if json.Unmarshal([]byte(row.Input), &original) != nil || original == nil {
+				return errors.New("invalid stored Octo input")
+			}
+			extra := map[string]string{}
+			if raw := original["Extra"]; len(raw) > 0 && string(raw) != "null" {
+				if err := json.Unmarshal(raw, &extra); err != nil || extra == nil {
+					return errors.New("invalid stored Octo metadata")
+				}
+			}
+			if extra[steeredIntoKey] != targetMessageID {
+				return errors.New("steer inbox target mismatch")
+			}
+			delete(extra, steeredIntoKey)
+			encodedExtra, err := json.Marshal(extra)
+			if err != nil {
+				return err
+			}
+			original["Extra"] = encodedExtra
+			encoded, err := json.Marshal(original)
+			if err != nil {
+				return err
+			}
+			result := tx.Model(&Inbox{}).
+				Where("tenant_id = ? AND channel_id = ? AND message_id = ? AND state = ? AND input = ?",
+					a.tenantID, a.channelID, followupMessageID, "finished", row.Input).
+				Updates(map[string]any{
+					"state":      "processing",
+					"error_code": "",
+					"input":      string(encoded),
+					"updated_at": time.Now(),
+				})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return errors.New("steer inbox reopen conflict")
+			}
+			return nil
+		})
+}
+
 // Inbox persists authenticated input before the transport acknowledges it. It
 // also stores the completed reply, so delivery retries never run the model or
 // knowledge mutations again. Payloads are tenant-private and never in logs.
