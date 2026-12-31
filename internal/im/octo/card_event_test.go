@@ -8,6 +8,7 @@ import (
 )
 
 func TestCardActionParsesTrustedEnvelopeWithoutTrustingFormIdentity(t *testing.T) {
+	t.Parallel()
 	raw := `{"event_id":42,"event_type":"card_action","event_data":{
 		"message_id":"2075125733327278080","channel_id":"group____123","channel_type":5,
 		"action_id":"confirm","operator_uid":"alice","inputs":{"comment":"ok","count":0,"approved":false},
@@ -40,6 +41,7 @@ func TestCardActionParsesTrustedEnvelopeWithoutTrustingFormIdentity(t *testing.T
 }
 
 func TestCardActionDoesNotConsumeUnknownOrMalformedEvents(t *testing.T) {
+	t.Parallel()
 	if _, err := parseCardAction([]byte(`{"event_id":42,"event_type":"bot_task"}`)); !errors.Is(
 		err,
 		errNotCardAction,

@@ -11,6 +11,7 @@ import (
 )
 
 func TestOriginalArtifactInput(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, target := range []struct {
 		channel string

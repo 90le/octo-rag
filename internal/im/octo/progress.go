@@ -579,14 +579,24 @@ const groupProgressDelay = 3 * time.Second
 func (p *progressCard) run(ctx context.Context) {
 	defer close(p.done)
 	if p.team == nil && p.message.ChatType == im.ChatTypeGroup {
-		timer := time.NewTimer(groupProgressDelay)
-		defer timer.Stop()
-		select {
-		case <-p.finish:
-			return
-		case <-ctx.Done():
-			return
-		case <-timer.C:
+		if wait := p.adapter.groupProgressWait(); wait > 0 {
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			select {
+			case <-p.finish:
+				return
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+		} else {
+			select {
+			case <-p.finish:
+				return
+			case <-ctx.Done():
+				return
+			default:
+			}
 		}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -785,7 +795,7 @@ func (p *progressCard) run(ctx context.Context) {
 
 	dirty := false
 	retries := 0
-	ticker := time.NewTicker(800 * time.Millisecond)
+	ticker := time.NewTicker(p.adapter.progressCoalesceInterval())
 	defer ticker.Stop()
 	for {
 		select {

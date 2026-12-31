@@ -55,6 +55,8 @@ func newTeamCardFixture(t *testing.T, profile string) *teamCardFixture {
 
 func bindTeamCardFixture(t *testing.T, a *Adapter, msg *im.IncomingMessage, profile string) *teamCardFixture {
 	t.Helper()
+	a.setGroupProgressDelayForTest(25 * time.Millisecond)
+	a.setProgressCoalesceIntervalForTest(25 * time.Millisecond)
 	fixture := &teamCardFixture{adapter: a, msg: msg, sends: make(chan teamCardFrame, 8), edits: make(chan teamCardFrame, 32)}
 	fixture.releasePending = make(chan struct{})
 	cfg := im.DefaultOctoTeamPolicy()
@@ -155,6 +157,7 @@ func awaitTeamCardDone(t *testing.T, card *progressCard) {
 }
 
 func TestTeamProgressWireBoundsForLargestTeam(t *testing.T) {
+	t.Parallel()
 	cfg := im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}
 	for range types.MaxCollaborationMembers {
 		cfg.PlannedNames = append(cfg.PlannedNames, "competitors")
@@ -191,6 +194,7 @@ func TestTeamProgressWireBoundsForLargestTeam(t *testing.T) {
 }
 
 func TestTeamProgressReceiptRecoveryKeepsTerminalMeaning(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []im.ProcessingResult{im.ProcessingStopped, im.ProcessingFailed} {
 		t.Run(string(outcome), func(t *testing.T) {
 			f := newTeamCardFixture(t, supportedProgressProfile)
@@ -214,6 +218,7 @@ func TestTeamProgressReceiptRecoveryKeepsTerminalMeaning(t *testing.T) {
 }
 
 func TestTeamProgressCardCoalescesDeliversAndRecovers(t *testing.T) {
+	t.Parallel()
 	fixture := newTeamCardFixture(t, supportedProgressProfile)
 	a, msg := fixture.adapter, fixture.msg
 	card := fixture.start(t)
@@ -318,6 +323,7 @@ func TestTeamProgressCardCoalescesDeliversAndRecovers(t *testing.T) {
 }
 
 func TestTeamProgressCardRechecksDisplayAndDelivery(t *testing.T) {
+	t.Parallel()
 	fixture := newTeamCardFixture(t, supportedProgressProfile)
 	card := fixture.start(t)
 	teamCardRead(t, fixture.sends)
@@ -354,6 +360,7 @@ func TestTeamProgressCardRechecksDisplayAndDelivery(t *testing.T) {
 }
 
 func TestTeamProgressDeliveryAckRacingFinalEdit(t *testing.T) {
+	t.Parallel()
 	f := newTeamCardFixture(t, supportedProgressProfile)
 	ctx, a, msg := t.Context(), f.adapter, f.msg
 	claimed, err := a.ClaimTeamTurn(ctx, msg, teamCardTaskID)
@@ -389,6 +396,7 @@ func TestTeamProgressDeliveryAckRacingFinalEdit(t *testing.T) {
 }
 
 func TestTeamProgressCardGateAndCapabilityFallback(t *testing.T) {
+	t.Parallel()
 	for _, profile := range []string{
 		`{"enabled":false}`,
 		strings.Replace(supportedProgressProfile, `"enabled":true`, `"enabled":true,"limits":{"max_payload_bytes":100}`, 1),
@@ -420,6 +428,7 @@ func TestTeamProgressCardGateAndCapabilityFallback(t *testing.T) {
 }
 
 func TestTeamProgressInboxAndDeliveredContext(t *testing.T) {
+	t.Parallel()
 	assertTeamProgressInbox(t, newTeamCardFixture(t, supportedProgressProfile))
 }
 
@@ -477,6 +486,7 @@ func assertTeamProgressInbox(t *testing.T, fixture *teamCardFixture) {
 }
 
 func TestTeamProgressNativeStopBoundToLiveCardAndOperator(t *testing.T) {
+	t.Parallel()
 	profile := strings.Replace(supportedProgressProfile, `"card_enabled":true`, `"card_enabled":true,"interaction_enabled":true`, 1)
 	profile = strings.Replace(profile, `"submit_actions":[]`, `"submit_actions":["reasoning_stop"]`, 1)
 	fixture := newTeamCardFixture(t, profile)
@@ -540,6 +550,7 @@ func TestTeamProgressNativeStopBoundToLiveCardAndOperator(t *testing.T) {
 }
 
 func TestTeamProgressNoDelegationUsesPublicParentHistory(t *testing.T) {
+	t.Parallel()
 	cfg := im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}
 	card := &progressCard{message: &im.IncomingMessage{ChatType: im.ChatTypeGroup}, team: newTeamProgress(cfg, time.Now())}
 	for _, allowed := range []bool{true, false} {
@@ -554,6 +565,7 @@ func TestTeamProgressNoDelegationUsesPublicParentHistory(t *testing.T) {
 }
 
 func TestTeamProgressRootStallWithoutDelegation(t *testing.T) {
+	t.Parallel()
 	card := &progressCard{message: &im.IncomingMessage{}, team: newTeamProgress(im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}, time.Now())}
 	require.True(t, card.ReportTeamProgress(teamCardTaskID, types.ChannelCollaborationStatus{GroupID: "root", Revision: 1, StopReason: "no_progress"}))
 	data := card.frame("stable", "error", nil, false)
@@ -563,6 +575,7 @@ func TestTeamProgressRootStallWithoutDelegation(t *testing.T) {
 }
 
 func TestTeamProgressParentStallWithCompletedChild(t *testing.T) {
+	t.Parallel()
 	card := &progressCard{message: &im.IncomingMessage{}, team: newTeamProgress(im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}, time.Now())}
 	require.True(t, card.ReportTeamProgress(teamCardTaskID, types.ChannelCollaborationStatus{
 		GroupID: "root", Revision: 1, FirstIssue: "no_progress", StopReason: "no_progress",
@@ -575,6 +588,7 @@ func TestTeamProgressParentStallWithCompletedChild(t *testing.T) {
 }
 
 func TestTeamProgressFirstIssueRoundTrip(t *testing.T) {
+	t.Parallel()
 	cfg := im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}
 	team := newTeamProgress(cfg, time.Now())
 	team.FirstIssue, team.StopReason = "model_token_budget", "deadline"
@@ -590,6 +604,7 @@ func TestTeamProgressFirstIssueRoundTrip(t *testing.T) {
 }
 
 func TestTeamProgressPartialOutcomesRetained(t *testing.T) {
+	t.Parallel()
 	cfg := im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}
 	team := newTeamProgress(cfg, time.Now())
 	for _, status := range []string{"timed_out", "taken_over", "succeeded", "cancelled"} {
@@ -605,6 +620,7 @@ func TestTeamProgressPartialOutcomesRetained(t *testing.T) {
 }
 
 func TestTeamProgressReconcilesFailedOriginalOnSameCard(t *testing.T) {
+	t.Parallel()
 	f := newTeamCardFixture(t, supportedProgressProfile)
 	ctx := t.Context()
 	claimed, err := f.adapter.ClaimTeamTurn(ctx, f.msg, teamCardTaskID)

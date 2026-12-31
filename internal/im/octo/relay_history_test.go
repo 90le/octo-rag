@@ -12,6 +12,7 @@ import (
 )
 
 func TestRelayHistoryRepeatProduct(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.plainReplies.Store(true)
 	f.activate(t, "Example", "expert_bot")
@@ -26,6 +27,7 @@ func TestRelayHistoryRepeatProduct(t *testing.T) {
 }
 
 func TestRelayHistoryInterveningChildMessage(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	handled, err := f.run(t, f.question(t, "42", "alice", "Example 如何配置"))
@@ -54,6 +56,7 @@ func TestRelayHistoryInterveningChildMessage(t *testing.T) {
 }
 
 func TestRelayHistoryImplicitSameSession(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	handled, err := f.run(t, f.question(t, "42", "alice", "Example 如何配置"))
@@ -68,6 +71,7 @@ func TestRelayHistoryImplicitSameSession(t *testing.T) {
 }
 
 func TestRelayHistoryLocalQuestionBreaksImplicitContext(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	handled, err := f.run(t, f.question(t, "42", "alice", "Example 如何配置"))
@@ -94,6 +98,7 @@ func TestRelayHistoryLocalQuestionBreaksImplicitContext(t *testing.T) {
 const relayQueryFailure = `{"status":400,"error":{"http_status":500,"code":"err.server.bot_api.query_failed"}}`
 
 func TestRelayHistoryDeletedThread(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	handled, err := f.run(t, f.question(t, "42", "alice", "Example 如何配置"))
@@ -135,6 +140,7 @@ func TestRelayHistoryDeletedThread(t *testing.T) {
 }
 
 func TestRelayHistoryNoGuessedDeletion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		code         int

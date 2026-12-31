@@ -19,6 +19,7 @@ import (
 )
 
 func TestKickAutoRecoverUsesConfiguredIntervalStableDeviceAndPersistsEvents(t *testing.T) {
+	t.Parallel()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +99,7 @@ func TestKickAutoRecoverUsesConfiguredIntervalStableDeviceAndPersistsEvents(t *t
 }
 
 func TestKickStopsWhenAutoRecoverDisabled(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"robot_id":"bot-1","im_token":"tok","ws_url":"wss://im.deepminer.com.cn/ws"}`))
 	}))
@@ -132,6 +134,7 @@ func TestKickStopsWhenAutoRecoverDisabled(t *testing.T) {
 }
 
 func TestOctoRunnerKickDisconnectSteppedBackoff(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"robot_id":"bot-synth","im_token":"tok","ws_url":"wss://im.example.invalid/ws"}`))
 	}))
@@ -223,6 +226,7 @@ func (*guardStubAdapter) SendReply(context.Context, *im.IncomingMessage, *im.Rep
 func (*guardStubAdapter) HandleURLVerification(*gin.Context) bool { return false }
 
 func TestOctoChannelSameAccountBotGuard(t *testing.T) {
+	t.Parallel()
 	mkChannel := func(id, accountID, botUID string) *im.IMChannel {
 		return &im.IMChannel{
 			ID:          id,

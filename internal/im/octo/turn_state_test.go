@@ -9,6 +9,7 @@ import (
 )
 
 func TestOctoTurnStateCopyOnWrite(t *testing.T) {
+	t.Parallel()
 	var nilCtx context.Context
 	require.Nil(t, octoTurnStateFromContext(nilCtx))
 	require.Nil(t, octoTurnStateFromContext(context.Background()))

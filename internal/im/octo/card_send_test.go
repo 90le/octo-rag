@@ -19,10 +19,12 @@ import (
 )
 
 func TestConfirmationCardUsesCompletePreviewAndIsNotRepeated(t *testing.T) {
+	t.Parallel()
 	checkConfirmationCard(t, "rename", types.JSON(`{"action":"rename","name":"New name","notice":"complete preview"}`))
 }
 
 func TestConfirmationCardSkipsWorkspaceDraftButSendsInlineDraft(t *testing.T) {
+	t.Parallel()
 	checkConfirmationCard(t, "save_draft", types.JSON(`{"action":"save_draft","name":"Report","content":"complete preview"}`))
 }
 
@@ -113,6 +115,7 @@ func checkConfirmationCard(t *testing.T, action string, result types.JSON) {
 }
 
 func TestConfirmationCardSendHonorsTaskSideEffectGuard(t *testing.T) {
+	t.Parallel()
 	a, _ := cardStoreFixture(t)
 	a.business = &octobusiness.Service{}
 	msg := typingMessage("2", "group")
@@ -157,6 +160,7 @@ func TestConfirmationCardSendHonorsTaskSideEffectGuard(t *testing.T) {
 }
 
 func TestConfirmationPreviewRejectsTruncationAndUnsafeControlCharacters(t *testing.T) {
+	t.Parallel()
 	p := &octobusiness.Proposal{
 		ID: "OP-1", Action: "rename",
 		Result: types.JSON(`{"action":"rename","name":"complete"}`),
@@ -175,6 +179,7 @@ func TestConfirmationPreviewRejectsTruncationAndUnsafeControlCharacters(t *testi
 }
 
 func TestConfirmationPreviewShowsDecisionFactsAndLocalDeadline(t *testing.T) {
+	t.Parallel()
 	p := &octobusiness.Proposal{
 		ID: "OP-1", Action: "create_kb", ExpiresAt: time.Date(2026, 11, 3, 2, 17, 0, 0, time.UTC),
 		Result: types.JSON(`{"action":"create_kb","name":"测试库","scope":"测试区域",` +
@@ -214,6 +219,7 @@ func TestConfirmationPreviewShowsDecisionFactsAndLocalDeadline(t *testing.T) {
 }
 
 func TestConfirmationCardRequiresDeclaredInteractionAndPayloadLimit(t *testing.T) {
+	t.Parallel()
 	p := interactiveCardProfile{Enabled: true, Profiles: []string{"octo/v2"}, Elements: []string{"TextBlock"}}
 	p.Config.CardEnabled, p.Config.InteractionEnabled = true, true
 	if p.supportsConfirmation() {
@@ -230,6 +236,7 @@ func TestConfirmationCardRequiresDeclaredInteractionAndPayloadLimit(t *testing.T
 }
 
 func TestConfirmationCardDoesNotResendUncertainDelivery(t *testing.T) {
+	t.Parallel()
 	a, _ := cardStoreFixture(t)
 	a.business = &octobusiness.Service{}
 	msg := typingMessage("2", "group")

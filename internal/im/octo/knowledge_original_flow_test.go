@@ -144,6 +144,7 @@ func seedOriginalRelease(t *testing.T, b *teamBot, docs *originalSourceFixture) 
 }
 
 func TestOriginalDeliveryFromNativeQuestion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		question string
 		want     int32
@@ -217,6 +218,7 @@ func (m *originalNoToolModel) ChatStream(context.Context, []chat.Message, *chat.
 // A model that disregards the private-only instruction must not leak the
 // source, its identity or its handle in a reply, progress frame or quote.
 func TestOriginalPrivateRequestWithoutTool(t *testing.T) {
+	t.Parallel()
 	for _, question := range []string{"请把汽车方案.pptx原件只私发给我", "请把汽车方案.pptx仅私聊发我", "这份 PPT 仅私聊发送", "请将 Q1.xls 私聊发给我"} {
 		t.Run(question, func(t *testing.T) { testPrivateNoTool(t, question) })
 	}
@@ -489,6 +491,7 @@ func (s *fastPathCatalogReaderStub) Read(_ context.Context, k *types.Knowledge, 
 }
 
 func TestKBOriginalDeliveryFastPathWithinFiveSteps(t *testing.T) {
+	t.Parallel()
 	seeds := []fastPathDocSeed{
 		{
 			id: "doc-pdf", title: "产品标准介绍", fileName: "产品标准介绍.pdf", fileType: "pdf",
@@ -505,6 +508,7 @@ func TestKBOriginalDeliveryFastPathWithinFiveSteps(t *testing.T) {
 	}
 
 	t.Run("authorized_fast_path_delivery_within_5_steps", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name     string
 			question string
@@ -525,6 +529,7 @@ func TestKBOriginalDeliveryFastPathWithinFiveSteps(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				files := filesvc.NewLocalFileService(t.TempDir(), "")
 				docs := &fastPathSourceFixture{docs: map[string]fastPathDocSeed{}}
 				model := &fastPathOriginalModel{teamModel: &teamModel{}, t: t, keyword: tc.keyword}
@@ -590,6 +595,7 @@ func TestKBOriginalDeliveryFastPathWithinFiveSteps(t *testing.T) {
 	})
 
 	t.Run("missing_file_fails_fast_within_3_steps_without_recreating", func(t *testing.T) {
+		t.Parallel()
 		files := filesvc.NewLocalFileService(t.TempDir(), "")
 		docs := &fastPathSourceFixture{docs: map[string]fastPathDocSeed{}}
 		model := &fastPathOriginalModel{
@@ -634,6 +640,7 @@ func TestKBOriginalDeliveryFastPathWithinFiveSteps(t *testing.T) {
 	})
 
 	t.Run("fail_closed_acl_and_prompt_gating", func(t *testing.T) {
+		t.Parallel()
 		db := newTeamDB(t)
 		require.NoError(t, db.Exec(
 			`INSERT INTO knowledges(id,tenant_id,knowledge_base_id,title,type,source,parse_status,enable_status,file_name,file_type,updated_at)

@@ -356,7 +356,8 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 			}()
 			wakeTurn, unsubTurn := collaboration.SubscribeRemoteWakeup(ref.TurnID)
 			defer unsubTurn()
-			delay := 250 * time.Millisecond
+			initDelay, maxDelay := f.source.relayMemberPollBounds()
+			delay := initDelay
 			for {
 				result, pollErr := store.PollReplies(egCtx, plan.TenantID, f.origin, ref.TurnID, &member)
 				if pollErr != nil {
@@ -386,9 +387,9 @@ func (f *relayChannel) collectAdditional(ctx context.Context, plan relayClaim) e
 					return egCtx.Err()
 				case <-wakeTurn:
 					timer.Stop()
-					delay = 250 * time.Millisecond
+					delay = initDelay
 				case <-timer.C:
-					delay = min(4*time.Second, delay*2)
+					delay = min(maxDelay, delay*2)
 				}
 			}
 		})
@@ -532,7 +533,8 @@ func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, inde
 	if after, e := n.startSeq(ctx, t, child, id); e != nil || after != cursor+1 {
 		return empty, oi.ErrRelayDenied
 	}
-	delay := 250 * time.Millisecond
+	initDelay, maxDelay := f.source.relayMemberPollBounds()
+	delay := initDelay
 	for {
 		page, e := n.SyncReplies(ctx, t, child, id, 0)
 		if e != nil {
@@ -571,9 +573,9 @@ func (f *relayChannel) askPriorMember(ctx context.Context, plan relayClaim, inde
 			return empty, ctx.Err()
 		case <-wakeThread:
 			timer.Stop()
-			delay = 250 * time.Millisecond
+			delay = initDelay
 		case <-timer.C:
-			delay = min(4*time.Second, delay*2)
+			delay = min(maxDelay, delay*2)
 		}
 	}
 }

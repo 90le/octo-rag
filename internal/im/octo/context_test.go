@@ -11,6 +11,7 @@ import (
 )
 
 func TestScopeDocumentsArePerBotAndRefreshAfterDeletion(t *testing.T) {
+	t.Parallel()
 	deleted := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {
@@ -46,6 +47,7 @@ func TestScopeDocumentsArePerBotAndRefreshAfterDeletion(t *testing.T) {
 }
 
 func TestScopeDocumentsRejectPartialAndForgedScope(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++

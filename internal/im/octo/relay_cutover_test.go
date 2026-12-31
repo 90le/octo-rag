@@ -20,12 +20,13 @@ import (
 // Exercise the real inbox, grant, turn and file ledgers. The only recipient
 // is relayFlow's in-process platform fixture. No runtime deployment is needed.
 func TestRelayCutoverDrainRestartAndReverse(t *testing.T) {
+	t.Parallel()
 	t.Run("legacy", func(t *testing.T) { checkDrainRestartAndReverse(t, false) })
 	t.Run("lead", func(t *testing.T) { checkDrainRestartAndReverse(t, true) })
 }
 
 func checkDrainRestartAndReverse(t *testing.T, lead bool) {
-	f := newRelayFlow(t)
+	f := newRelayFlowDisk(t)
 	ctx := t.Context()
 	db := f.a.db
 	path := f.activate(t, "Example", "expert_bot")
@@ -149,6 +150,7 @@ func checkDrainRestartAndReverse(t *testing.T, lead bool) {
 }
 
 func TestRelayCutoverUnknownSendRetainsOwnership(t *testing.T) {
+	t.Parallel()
 	t.Run("legacy", func(t *testing.T) { checkUnknownSendRetainsOwnership(t, false) })
 	t.Run("lead", func(t *testing.T) { checkUnknownSendRetainsOwnership(t, true) })
 }
@@ -178,6 +180,7 @@ func checkUnknownSendRetainsOwnership(t *testing.T, lead bool) {
 }
 
 func TestRelayCutoverIndependentExternalComparison(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	f.activate(t, "Sample", "second_bot")

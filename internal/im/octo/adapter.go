@@ -61,6 +61,7 @@ type Adapter struct {
 	activeDeliveriesMu     sync.Mutex
 	activeDeliveries       map[string]int
 	segmentDelayOverride   *time.Duration
+	testTimings            *adapterTestTimings
 }
 
 func (a *Adapter) beginActiveDelivery(messageID string) func() {

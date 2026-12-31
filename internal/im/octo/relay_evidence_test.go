@@ -9,6 +9,7 @@ import (
 )
 
 func TestRelayEvidenceJointReplay(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.firstAnswer = "依据不足"
 	f.wantReply = "依据不足"
@@ -26,6 +27,7 @@ func TestRelayEvidenceJointReplay(t *testing.T) {
 }
 
 func TestRelayEvidenceLeadDecision(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.firstAnswer = "依据不足，详见 <https://example.invalid/reference>，联系 desk@example.invalid。"
 	f.activate(t, "Example", "expert_bot")

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/im"
@@ -31,6 +32,7 @@ func newRelayTransportTest(t *testing.T, h http.HandlerFunc) *Adapter {
 }
 
 func TestRelayWritesRejectBlockedTaskGate(t *testing.T) {
+	t.Parallel()
 	var posts atomic.Int64
 	a := newRelayTransportTest(t, func(w http.ResponseWriter, _ *http.Request) {
 		posts.Add(1)
@@ -51,6 +53,7 @@ func TestRelayWritesRejectBlockedTaskGate(t *testing.T) {
 }
 
 func TestRelayTransportThread(t *testing.T) {
+	t.Parallel()
 	a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
 		p := "/v1/bot/groups/" + testRelayGroup + "/threads"
 		status := 1
@@ -79,6 +82,7 @@ func TestRelayTransportThread(t *testing.T) {
 }
 
 func TestRelayTransportThreadMismatch(t *testing.T) {
+	t.Parallel()
 	base := fmt.Sprintf(`{"group_no":"%s","short_id":"%s","channel_id":"%s","channel_type":5,"creator_uid":"source_bot","status":1}`, testRelayGroup, testRelayChild, testRelayChannel)
 	for _, item := range []string{
 		strings.Replace(base, testRelayGroup, strings.Repeat("a", 32), 1),
@@ -101,6 +105,7 @@ func TestRelayTransportThreadMismatch(t *testing.T) {
 }
 
 func TestRelayTransportSendAndSync(t *testing.T) {
+	t.Parallel()
 	a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&b) != nil || b["channel_id"] != testRelayChannel || b["channel_type"] != float64(5) {
@@ -139,6 +144,7 @@ func TestRelayTransportSendAndSync(t *testing.T) {
 }
 
 func TestRelayTransportNoWriteRetry(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{200, 403, 503} {
 		var writes atomic.Int32
 		a := newRelayTransportTest(t, func(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +154,7 @@ func TestRelayTransportNoWriteRetry(t *testing.T) {
 			w.WriteHeader(status)
 			writeRelayFixture(t, w, "%s", `{"message_id":1,"error":"private detail"}`)
 		})
+		a.setReadBackoffsForTest([]time.Duration{time.Millisecond, time.Millisecond, time.Millisecond})
 		ctx := context.Background()
 		_, createErr := a.CreateRelayThread(ctx, testRelayGroup, "reserve")
 		_, sendErr := a.SendRelayQuestion(ctx, testRelayGroup, testRelayChild, "expert_bot", "ask")
@@ -171,6 +178,7 @@ func TestRelayTransportNoWriteRetry(t *testing.T) {
 }
 
 func TestRelayTransportRejectsMixedOrMissingHistory(t *testing.T) {
+	t.Parallel()
 	entry := `{"channel_id":"` + testRelayChannel + `","channel_type":5,"message_id":1,"message_seq":1,"from_uid":"expert_bot","payload":{"type":1,"content":"a"}}`
 	for _, item := range []string{
 		strings.Replace(entry, testRelayChannel, "other", 1),
@@ -199,6 +207,7 @@ func writeRelayFixture(t *testing.T, w http.ResponseWriter, format string, args 
 }
 
 func TestRelayRecoverSequenceByNativeIdentity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, change, replace, seq string
 		ok                         bool
@@ -237,6 +246,7 @@ func TestRelayRecoverSequenceByNativeIdentity(t *testing.T) {
 					w.WriteHeader(400)
 				}
 			})
+			a.setRelaySeqBackoffsForTest([]time.Duration{time.Millisecond, time.Millisecond, time.Millisecond})
 			receipt, err := a.SendRelayQuestion(t.Context(), testRelayGroup, testRelayChild, "expert_bot", "ask")
 			if writes.Load() != 1 || reads.Load() > 4 {
 				t.Fatal("unexpected repeat")

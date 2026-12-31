@@ -9,6 +9,7 @@ import (
 )
 
 func TestRelayClaimConfirmedAtIsWrittenOnlyOnce(t *testing.T) {
+	t.Parallel()
 	flow := newRelayFlow(t)
 	path := flow.activate(t, "Example", "expert_bot")
 	ctx := t.Context()

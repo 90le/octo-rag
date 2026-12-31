@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,20 +28,15 @@ import (
 	"github.com/Tencent/WeKnora/internal/stream"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
-	"github.com/Tencent/WeKnora/migrations"
-	"github.com/golang-migrate/migrate/v4"
-	sqlitemigrate "github.com/golang-migrate/migrate/v4/database/sqlite3"
-	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // Feed decoded native packets through the same handler StartChannel installs.
 // Only the platform HTTP transport, model and directory/catalog data are local
 // doubles. No test publishes a status, spawns a worker or sends a reply itself.
 func TestOctoTeamE2E(t *testing.T) {
+	t.Parallel()
 	const explicit = "用三个智能体分别调查市场、定价和渠道"
 	for _, tc := range []teamScenario{
 		{
@@ -93,6 +87,7 @@ func TestOctoTeamE2E(t *testing.T) {
 		{name: "admin_disabled", mode: "off", question: explicit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			bot := newTeamBot(t, tc)
 			// Never retain unaddressed text, or an @ from a non-member.
 			bot.input("91", "user", tc.question, false)
@@ -121,7 +116,9 @@ func TestOctoTeamE2E(t *testing.T) {
 				require.ElementsMatch(t, append([]string{"running", "running"}, queued...), states)
 				bot.await("card capability check", bot.platform.profileSeen)
 				if tc.cards {
-					bot.await("native team card", func() bool { return bot.platform.taskID() != "" })
+					bot.await("native team card", func() bool {
+						return bot.platform.taskID() != "" && bot.adapter.ActiveProgressInput("555") == "octo:bot:101"
+					})
 				}
 			}
 
@@ -154,6 +151,7 @@ func TestOctoTeamE2E(t *testing.T) {
 // collaboration controls and persisted plan. The owner asks to redo the second
 // displayed task; only that member run and its dependents are invalidated.
 func TestOctoTeamE2EReviseAffectedStep(t *testing.T) {
+	t.Parallel()
 	b := newTeamBot(t, teamScenario{
 		mode: "required", cards: true, members: []string{"analyst_1", "analyst_2", "analyst_3"},
 		roster: &types.CollaborationConfig{
@@ -215,8 +213,10 @@ func TestOctoTeamE2EReviseAffectedStep(t *testing.T) {
 // a preview after synthesis, but neither it nor a child can confirm a change
 // on the user's behalf. Exercise the real binding store in a disposable DB.
 func TestOctoTeamE2EApproval(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"confirm", "expired", "asset_changed", "grant_revoked"} {
 		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
 			b := newTeamBot(t, teamScenario{
 				mode: "required", cards: true, approval: true, members: []string{"analyst_1", "analyst_2"},
 			})
@@ -1033,6 +1033,8 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 	}
 	b.adapter, err = NewAdapter("bf_test", "bot")
 	require.NoError(t, err)
+	b.adapter.setSegmentDelayForTest(0)
+	b.adapter.setProgressCoalesceIntervalForTest(25 * time.Millisecond)
 	b.adapter.channelID, b.adapter.db, b.adapter.tenantID = channel.ID, db, channel.TenantID
 	b.adapter.api.base = "https://octo.invalid"
 	b.adapter.api.http.Transport = b.platform
@@ -1140,23 +1142,8 @@ func newTeamBot(t *testing.T, tc teamScenario) *teamBot {
 // Use the shipped SQLite schema including the native session-owner triggers.
 func newTeamDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "team.db")
-	db, err := gorm.Open(sqlite.Open(file+"?_busy_timeout=5000&_journal_mode=WAL&_txlock=immediate"),
-		&gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, sqlDB.Close())
-		require.Eventually(t, func() bool { return sqlDB.Stats().OpenConnections == 0 }, 5*time.Second, 10*time.Millisecond)
-	})
-	driver, err := sqlitemigrate.WithInstance(sqlDB, &sqlitemigrate.Config{})
-	require.NoError(t, err)
-	source, err := iofs.New(migrations.SQLiteFS, "sqlite")
-	require.NoError(t, err)
-	m, err := migrate.NewWithInstance("iofs", source, "sqlite3", driver)
-	require.NoError(t, err)
-	require.NoError(t, m.Up())
+	db := openFastMemorySQLite(t, true)
+	applyCachedDDL(t, db, cachedTeamDBDDL(t))
 	for _, id := range []string{"kb", "other"} {
 		require.NoError(t, db.Exec(`INSERT INTO knowledge_bases(id,tenant_id,name,embedding_model_id,summary_model_id)
 			VALUES (?,1,?,'','local-model')`, id, id).Error)
@@ -1167,10 +1154,12 @@ func newTeamDB(t *testing.T) *gorm.DB {
 // Exercise the actual native decoder, inbox, collaboration controls and
 // persisted plan. The children are held at the model boundary until stop.
 func TestOctoTeamE2EGoalRevision(t *testing.T) {
+	t.Parallel()
 	for _, q := range []struct{ label, sender, source string }{
 		{"original", "user", "101"}, {"progress card", "bot", "555"},
 	} {
 		t.Run(q.label, func(t *testing.T) {
+			t.Parallel()
 			b := newTeamBot(t, teamScenario{mode: "required", cards: true, members: []string{"analyst_1", "analyst_2", "analyst_3"}})
 			b.input("101", "user", "用三个智能体分别调查市场、定价和渠道", true)
 			b.await("running children and card", func() bool { return b.model.running() == 2 && b.adapter.ActiveProgressInput("555") == "octo:bot:101" })

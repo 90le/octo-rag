@@ -7,6 +7,7 @@ import (
 )
 
 func TestProgressRetractsPreambleBeforeTool(t *testing.T) {
+	t.Parallel()
 	p := &progressCard{}
 	p.Report("knowledge")
 	p.Report("answer")
@@ -18,6 +19,7 @@ func TestProgressRetractsPreambleBeforeTool(t *testing.T) {
 }
 
 func TestVisibleSourcesRequireDeliveredAnswer(t *testing.T) {
+	t.Parallel()
 	p := &progressCard{}
 	p.ReportVisibleSources(2)
 	for _, state := range []string{"reasoning", "answering", "stopped", "error", "completed"} {

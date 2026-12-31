@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,18 +18,12 @@ import (
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func newRelaySourceFixture(t *testing.T, role int) (*relaySource, *atomic.Value) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "source.db")), &gorm.Config{})
-	require.NoError(t, err)
-	raw, err := db.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, raw.Close()) })
-	require.NoError(t, db.AutoMigrate(&Inbox{}, &oi.Scope{}, &oi.Binding{}, &oi.Connection{}, &oi.KnowledgeManagementGrant{}))
+	db := openFastMemorySQLite(t, true)
+	applyCachedDDL(t, db, cachedRelaySourceDDL(t))
 	for _, statement := range []string{
 		`CREATE TABLE im_channels (id TEXT,tenant_id INTEGER,agent_id TEXT,platform TEXT,enabled BOOLEAN,credentials TEXT,deleted_at DATETIME)`,
 		`INSERT INTO im_channels VALUES ('channel',1,'agent','octo',1,'{"account_id":"account","bot_uid":"help_bot","allowed_bot_uids":["human"]}',NULL)`,
@@ -80,6 +73,7 @@ func newRelaySourceFixture(t *testing.T, role int) (*relaySource, *atomic.Value)
 }
 
 func TestRelaySourceTrustedReceipt(t *testing.T) {
+	t.Parallel()
 	for value, role := range []string{"member", "owner", "admin"} {
 		s, _ := newRelaySourceFixture(t, value)
 		ctx := t.Context()
@@ -110,6 +104,7 @@ func TestRelaySourceTrustedReceipt(t *testing.T) {
 }
 
 func TestRelaySourceReauthorization(t *testing.T) {
+	t.Parallel()
 	s, roster := newRelaySourceFixture(t, 0)
 	ctx := t.Context()
 	for _, members := range []string{`[]`, `[{"uid":"human","role":0,"robot":1}]`, `[{"uid":"human","role":0}]`, `[{"uid":"human","robot":0,"role":9}]`, `[{"uid":"human","robot":0,"role":0},{"uid":"human","robot":0,"role":0}]`} {
@@ -148,6 +143,7 @@ func TestRelaySourceReauthorization(t *testing.T) {
 }
 
 func TestRelaySourceProtectsIdentityWithoutBlockingTaskTerms(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{"", "／clear", "密码：演示值", "Example\u200b查询", "[RELAY_DONE]", "sk-1234567890abcdef123456", "Bearer tok_abc123", "api_key=secret123"} {
 		require.False(t, relayDisclosureSafe(text, true), text)
 	}
@@ -157,6 +153,7 @@ func TestRelaySourceProtectsIdentityWithoutBlockingTaskTerms(t *testing.T) {
 }
 
 func TestRelaySourceRequiresLeadProofForNativeExcerpt(t *testing.T) {
+	t.Parallel()
 	original := "甲如何配置？乙如何使用？"
 	a := oi.RelayTarget{ID: "a", Revision: 1}
 	b := oi.RelayTarget{ID: "b", Revision: 1}
@@ -173,6 +170,7 @@ func TestRelaySourceRequiresLeadProofForNativeExcerpt(t *testing.T) {
 }
 
 func TestNativeRelayPreservesEvidenceVerbatim(t *testing.T) {
+	t.Parallel()
 	target := oi.RelayTarget{GroupID: "group", BotUID: "expert_bot"}
 	for _, body := range []string{
 		"\r\n  ## 说明\r\n\r\n1. [链接](https://example.invalid/doc?id=42)  \n   - 下一步\n",
@@ -235,6 +233,7 @@ func newDMRelayFlow(t *testing.T) (*relayFlow, *atomic.Bool) {
 }
 
 func TestRelayDMDiscoveryDispatchAndRevocation(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"allowed", "friend", "toggle", "claimed_friend", "claimed_toggle"} {
 		t.Run(reason, func(t *testing.T) {
 			f, friend := newDMRelayFlow(t)
@@ -327,6 +326,7 @@ func TestRelayDMDiscoveryDispatchAndRevocation(t *testing.T) {
 }
 
 func TestRelayDMWaitAndExternalOriginal(t *testing.T) {
+	t.Parallel()
 	f, friend := newDMRelayFlow(t)
 	_, ch, w := waitFixtureFor(t, f)
 	ctx := t.Context()
@@ -364,6 +364,7 @@ func TestRelayDMWaitAndExternalOriginal(t *testing.T) {
 }
 
 func TestRelayDMUnknownReceiptCannotBeRetried(t *testing.T) {
+	t.Parallel()
 	f, _ := newDMRelayFlow(t)
 	in := f.question(t, "42", "alice", "Example 如何配置")
 	transport := f.a.api.http.Transport
@@ -384,6 +385,7 @@ func TestRelayDMUnknownReceiptCannotBeRetried(t *testing.T) {
 }
 
 func TestRelayDMWaitTerminalControls(t *testing.T) {
+	t.Parallel()
 	for text, choice := range map[string]string{"先答": "answer", "停止": "stop"} {
 		t.Run(choice, func(t *testing.T) {
 			f, _ := newDMRelayFlow(t)
@@ -410,6 +412,7 @@ func TestRelayDMWaitTerminalControls(t *testing.T) {
 }
 
 func TestRelayDMUnmentionedAttachmentCaption(t *testing.T) {
+	t.Parallel()
 	f, _ := newDMRelayFlow(t)
 	for j, caption := range []string{
 		"Example 如何配置", "", "spec.pdf", "https://cdn.invalid/spec.pdf", "https://other.invalid/a https://other.invalid/b",

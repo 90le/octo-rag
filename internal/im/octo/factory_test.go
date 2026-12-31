@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -20,17 +19,12 @@ import (
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestRuntimePolicyEnforcesMembersBindingsAndRotation(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "policy.db")), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, _ := db.DB()
-	defer sqlDB.Close()
+	t.Parallel()
+	db := openFastMemorySQLite(t, false)
+	var err error
 	if err = db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.Connection{}, &octointegration.KnowledgeManagementGrant{}); err != nil {
 		t.Fatal(err)
 	}
@@ -407,11 +401,8 @@ func TestRuntimePolicyEnforcesMembersBindingsAndRotation(t *testing.T) {
 }
 
 func TestRuntimePolicyProjectCapabilityIsServerIssued(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "project-policy.db")), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	t.Parallel()
+	db := openFastMemorySQLite(t, false)
 	require.NoError(t, db.AutoMigrate(&octointegration.Connection{}))
 	for _, sql := range []string{
 		`CREATE TABLE im_channels (id TEXT, tenant_id INTEGER, enabled BOOLEAN, credentials TEXT, knowledge_base_id TEXT, agent_id TEXT, updated_at DATETIME, deleted_at DATETIME)`,
@@ -476,6 +467,7 @@ func TestRuntimePolicyProjectCapabilityIsServerIssued(t *testing.T) {
 }
 
 func TestMembershipFailureOnlyRetriesServerAndTransportErrors(t *testing.T) {
+	t.Parallel()
 	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest, http.StatusTooManyRequests} {
 		require.ErrorIs(t, membershipFailure(&apiStatusError{Status: code}, true), im.ErrScopeDenied)
 	}
@@ -486,6 +478,7 @@ func TestMembershipFailureOnlyRetriesServerAndTransportErrors(t *testing.T) {
 }
 
 func TestGroupProbeBodyFailureClassification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		method string
 		body   io.Reader
@@ -498,9 +491,13 @@ func TestGroupProbeBodyFailureClassification(t *testing.T) {
 		{http.MethodGet, strings.NewReader(strings.Repeat("x", wire.MaxPacket+1)), im.ErrScopeDenied},
 		{http.MethodPost, iotest.ErrReader(io.ErrUnexpectedEOF), im.ErrScopeDenied},
 	} {
-		client := &apiClient{base: "https://example.invalid", http: &http.Client{Transport: privateFriendRoundTrip(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(tc.body)}, nil
-		})}}
+		client := &apiClient{
+			base:         "https://example.invalid",
+			readBackoffs: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond},
+			http: &http.Client{Transport: privateFriendRoundTrip(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(tc.body)}, nil
+			})},
+		}
 		var members []string
 		err := client.request(context.Background(), tc.method, "/v1/bot/groups/group/members", nil, &members)
 		require.Error(t, err)

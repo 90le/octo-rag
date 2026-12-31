@@ -25,9 +25,10 @@ var errRelayConnection = errors.New("octo connection failed")
 const apiBase = "https://im.deepminer.com.cn/api"
 
 type apiClient struct {
-	token string
-	base  string
-	http  *http.Client
+	token        string
+	base         string
+	http         *http.Client
+	readBackoffs []time.Duration
 }
 
 func newAPI(token string) (*apiClient, error) {
@@ -176,15 +177,23 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any, 
 	return decodeAPIResponse(statusCode, headers, raw, out)
 }
 
+func (c *apiClient) readBackoffSchedule() []time.Duration {
+	if c != nil && c.readBackoffs != nil {
+		return c.readBackoffs
+	}
+	return pureReadBackoffs
+}
+
 func (c *apiClient) requestWithRetry(ctx context.Context, method, path string, payload []byte, pureRead bool) ([]byte, int, http.Header, error) {
 	var lastErr error
+	backoffs := c.readBackoffSchedule()
 	attempts := 1
 	if pureRead {
-		attempts += len(pureReadBackoffs)
+		attempts += len(backoffs)
 	}
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
-			delay := jitteredDelay(pureReadBackoffs[attempt-1])
+			delay := jitteredDelay(backoffs[attempt-1])
 			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():

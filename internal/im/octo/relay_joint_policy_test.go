@@ -15,6 +15,7 @@ import (
 )
 
 func TestRelayJointPolicyAndEvidence(t *testing.T) {
+	t.Parallel()
 	f := newRelayFlow(t)
 	f.activate(t, "Example", "expert_bot")
 	f.activate(t, "Sample", "second_bot")
@@ -121,9 +122,11 @@ func setupLocalExpertFlow(t *testing.T) (*relayFlow, *oi.Store, string) {
 }
 
 func TestRelayJointLocalExpertCancelAndLateArrival(t *testing.T) {
+	t.Parallel()
 	const question = "Example 如何配置；Sample 如何使用"
 
 	t.Run("joint_summary_and_replay", func(t *testing.T) {
+		t.Parallel()
 		f, store, expertID := setupLocalExpertFlow(t)
 		observe := observeExpert(t, f, false)
 		in := f.question(t, "42", "alice", question)
@@ -153,6 +156,7 @@ func TestRelayJointLocalExpertCancelAndLateArrival(t *testing.T) {
 	})
 
 	t.Run("midflight_local_expert_pause", func(t *testing.T) {
+		t.Parallel()
 		f, store, expertID := setupLocalExpertFlow(t)
 		in := f.question(t, "42", "alice", question)
 		in.AgentPolicy = &types.CollaborationConfig{Mode: types.CollaborationModeAuto, MaxConcurrency: 1, TimeoutSeconds: 15}
@@ -174,6 +178,7 @@ func TestRelayJointLocalExpertCancelAndLateArrival(t *testing.T) {
 	})
 
 	t.Run("midflight_cancel_and_late_arrival", func(t *testing.T) {
+		t.Parallel()
 		f, _, _ := setupLocalExpertFlow(t)
 		pollEntered := make(chan struct{})
 		releaseLate := make(chan struct{})

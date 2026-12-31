@@ -33,6 +33,7 @@ const supportedProgressProfile = `{
 }`
 
 func TestProgressProfileFailsClosedForUnsupportedActionsAndVersions(t *testing.T) {
+	t.Parallel()
 	var profile progressProfile
 	if err := json.Unmarshal([]byte(supportedProgressProfile), &profile); err != nil || !profile.supported() {
 		t.Fatal("compatible advertised template rejected")
@@ -54,7 +55,9 @@ func TestProgressProfileFailsClosedForUnsupportedActionsAndVersions(t *testing.T
 }
 
 func TestProgressCardUsesFixedStagesAndScopedTarget(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
+	a.setProgressCoalesceIntervalForTest(20 * time.Millisecond)
 	msg.ChatType = im.ChatTypeDirect
 	msg.Extra["octo_channel_type"] = "1"
 	scope := &im.ExecutionScope{
@@ -148,6 +151,7 @@ func TestProgressCardUsesFixedStagesAndScopedTarget(t *testing.T) {
 }
 
 func TestProgressCardCancellationHonorsTaskSideEffectGuard(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	msg.ChatType = im.ChatTypeDirect
 	msg.Extra["octo_channel_type"] = "1"
@@ -214,6 +218,7 @@ func TestProgressCardCancellationHonorsTaskSideEffectGuard(t *testing.T) {
 }
 
 func TestProgressCardIgnoresUnaddressedGroups(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	msg.Extra["octo_addressed"] = "false"
 	if a.StartProcessingProgress(context.Background(), msg) != nil {
@@ -226,7 +231,10 @@ func TestProgressCardIgnoresUnaddressedGroups(t *testing.T) {
 }
 
 func TestProgressCardGroupMentionUsesOriginalGroup(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
+	a.setGroupProgressDelayForTest(25 * time.Millisecond)
+	a.setProgressCoalesceIntervalForTest(20 * time.Millisecond)
 	msg.Extra["octo_addressed"] = "true"
 	scope := &im.ExecutionScope{AccountID: "a", ScopeID: "group", Revision: "r", KnowledgeBaseIDs: []string{"kb"}}
 	a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
@@ -278,6 +286,7 @@ func TestProgressCardGroupMentionUsesOriginalGroup(t *testing.T) {
 }
 
 func TestProgressCardStopsSendingAfterAuthorizationRevoked(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	msg.ChatType = im.ChatTypeDirect
 	msg.Extra["octo_channel_type"] = "1"
@@ -332,6 +341,7 @@ func TestProgressCardStopsSendingAfterAuthorizationRevoked(t *testing.T) {
 }
 
 func TestProgressRecoveryFinishesCardWithoutSendingAnotherMessage(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	msg.ChatType = im.ChatTypeDirect
 	msg.Extra["octo_channel_type"] = "1"
@@ -377,6 +387,7 @@ func TestProgressRecoveryFinishesCardWithoutSendingAnotherMessage(t *testing.T) 
 }
 
 func TestProgressWorkspaceEditAndDelivery(t *testing.T) {
+	t.Parallel()
 	for stage, want := range map[string]string{
 		"workspace_edit": "编辑工作区文件", "workspace_edit:done": "编辑工作区文件", "save": "文件交付",
 	} {
@@ -386,6 +397,7 @@ func TestProgressWorkspaceEditAndDelivery(t *testing.T) {
 }
 
 func TestProgressWorkspaceDraftTextConfirmation(t *testing.T) {
+	t.Parallel()
 	a, msg := durableAdapter(t)
 	a.business = octobusiness.NewService(a.db, nil, nil)
 	require.NoError(t, a.db.AutoMigrate(&shared.Proposal{}))
@@ -402,6 +414,7 @@ func TestProgressWorkspaceDraftTextConfirmation(t *testing.T) {
 }
 
 func TestProgressRecoveryMinimalStoppedReceipt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		teamCard bool
@@ -517,4 +530,14 @@ func TestProgressRecoveryMinimalStoppedReceipt(t *testing.T) {
 		require.Len(t, states, 1)
 		require.Equal(t, "error", <-states)
 	})
+}
+
+func TestProgressDefaultTimings(t *testing.T) {
+	t.Parallel()
+	var nilAdapter *Adapter
+	require.Equal(t, 3*time.Second, nilAdapter.groupProgressWait())
+	require.Equal(t, 800*time.Millisecond, nilAdapter.progressCoalesceInterval())
+	a := &Adapter{}
+	require.Equal(t, 3*time.Second, a.groupProgressWait())
+	require.Equal(t, 800*time.Millisecond, a.progressCoalesceInterval())
 }

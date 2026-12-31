@@ -41,6 +41,8 @@ type scenarioPlatform struct {
 func scenarioAdapter(t *testing.T, profile string) (*Adapter, *scenarioPlatform) {
 	t.Helper()
 	a, _ := durableAdapter(t)
+	a.setGroupProgressDelayForTest(300 * time.Millisecond)
+	a.setProgressCoalesceIntervalForTest(20 * time.Millisecond)
 	require.NoError(t, a.db.AutoMigrate(&octobusiness.Contact{}))
 	a.policy = func(context.Context, *im.IMChannel, *im.IncomingMessage) (*im.ExecutionScope, error) {
 		return &im.ExecutionScope{ScopeID: "scope", AccountID: "account", Revision: "r", KnowledgeBaseIDs: []string{"kb"}}, nil
@@ -103,6 +105,7 @@ func nextScenarioFrame(t *testing.T, frames <-chan scenarioFrame) scenarioFrame 
 }
 
 func TestProgressScenarioInterleavedGroup(t *testing.T) {
+	t.Parallel()
 	a, p := scenarioAdapter(t, supportedProgressProfile)
 	ctx := t.Context()
 	slow := scenarioInput(t, a, "alice", "21", "room", 2)
@@ -153,6 +156,7 @@ func TestProgressScenarioInterleavedGroup(t *testing.T) {
 }
 
 func TestProgressScenarioNoCardSubarea(t *testing.T) {
+	t.Parallel()
 	a, p := scenarioAdapter(t, `{"enabled":false}`)
 	msg := scenarioInput(t, a, "alice", "44", "room____33", 5)
 	card := a.StartProcessingProgress(t.Context(), msg).(*progressCard)
@@ -168,6 +172,7 @@ func TestProgressScenarioNoCardSubarea(t *testing.T) {
 }
 
 func TestProgressScenarioPrivatePendingReceipt(t *testing.T) {
+	t.Parallel()
 	a, p := scenarioAdapter(t, supportedProgressProfile)
 	ctx := t.Context()
 	msg := scenarioInput(t, a, "alice", "88", "alice", 1)

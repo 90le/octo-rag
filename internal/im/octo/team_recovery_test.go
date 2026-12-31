@@ -49,6 +49,7 @@ func expireTeamHeartbeat(t *testing.T, a *Adapter, id string) Inbox {
 }
 
 func TestTeamRecoveryPinsOnlyAdmittedInput(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	a, msg := claimedTeamInput(t)
 	assistant := uuid.NewString()
@@ -91,6 +92,7 @@ func (c teamRecoveryCall) finish(t *testing.T) {
 }
 
 func TestTeamRecoveryLeaseHandoff(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	a, msg := claimedTeamInput(t)
 	assistant := uuid.NewString()
@@ -192,6 +194,7 @@ func TestTeamRecoveryLeaseHandoff(t *testing.T) {
 }
 
 func TestTeamRecoveryRejectsUnsafeInbox(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"legacy", "revoked", "authority_changed", "attempted", "pending", "delivered", "missing_guard", "quoted", "file"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx := t.Context()

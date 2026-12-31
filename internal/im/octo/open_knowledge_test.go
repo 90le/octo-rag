@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -24,6 +23,7 @@ import (
 )
 
 func TestOriginalAudienceAndManageOnlyScope(t *testing.T) {
+	t.Parallel()
 	parent := completeMembers{
 		{UID: "alice", Robot: json.RawMessage("0")},
 		{UID: "bob", Robot: json.RawMessage("false")},
@@ -47,6 +47,7 @@ func TestOriginalAudienceAndManageOnlyScope(t *testing.T) {
 }
 
 func TestOriginalAudienceRejectsConflictsAndDeduplicates(t *testing.T) {
+	t.Parallel()
 	human := groupMember{UID: "a", Robot: json.RawMessage("0")}
 	bot := groupMember{UID: "a", Robot: json.RawMessage("1")}
 	missing := groupMember{UID: "a"}
@@ -64,6 +65,7 @@ func TestOriginalAudienceRejectsConflictsAndDeduplicates(t *testing.T) {
 }
 
 func TestOpenKnowledgeNativeMemberEnvelope(t *testing.T) {
+	t.Parallel()
 	db, a, group := nativeAdmissionFixture(t, &atomic.Bool{}, &atomic.Bool{})
 	child := group
 	child.ID, child.SubareaID = "thread", "123"
@@ -97,6 +99,7 @@ func TestOpenKnowledgeNativeMemberEnvelope(t *testing.T) {
 }
 
 func TestOpenKnowledgeRejectsPartialMemberProbe(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -133,11 +136,7 @@ func TestOpenKnowledgeRejectsPartialMemberProbe(t *testing.T) {
 
 func nativeAdmissionFixture(t *testing.T, outsider, childMember *atomic.Bool) (*gorm.DB, *Adapter, octointegration.Scope) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "dynamic.db")), &gorm.Config{})
-	require.NoError(t, err)
-	raw, err := db.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, raw.Close()) })
+	db := openFastMemorySQLite(t, false)
 	require.NoError(t, db.AutoMigrate(&octointegration.Scope{}, &octointegration.Binding{}, &octointegration.KnowledgeManagementGrant{}, &types.AuditLog{}))
 	for _, file := range []string{"000038_octo_connections.up.sql", "000099_octo_open_knowledge.up.sql"} {
 		ddl, e := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "sqlite", file))
@@ -190,6 +189,7 @@ func nativeAdmissionFixture(t *testing.T, outsider, childMember *atomic.Bool) (*
 }
 
 func TestOpenKnowledgeNativeAdmission(t *testing.T) {
+	t.Parallel()
 	var outsider, childMember atomic.Bool
 	db, adapter, group := nativeAdmissionFixture(t, &outsider, &childMember)
 	now := *group.VerifiedAt
@@ -319,6 +319,7 @@ func TestOpenKnowledgeNativeAdmission(t *testing.T) {
 // TestIMScopeParity exercises the actual preview, native policy and store against
 // one database as public grants, explicit bindings and open selections change.
 func TestIMScopeParity(t *testing.T) {
+	t.Parallel()
 	var outsider, member atomic.Bool
 	member.Store(true)
 	db, adapter, group := nativeAdmissionFixture(t, &outsider, &member)
