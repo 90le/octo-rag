@@ -21,6 +21,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
@@ -69,6 +70,9 @@ type Adapter struct {
 	activeDeliveriesMu     sync.Mutex
 	activeDeliveries       map[string]int
 	segmentDelayOverride   *time.Duration
+	groupProgressDelayCfg  *time.Duration
+	wafMu                  sync.Mutex
+	waf                    *WafFallbackState
 	recoveryGate           sync.RWMutex
 	asyncRecoveryActive    atomic.Bool
 	liveAccepted           sync.Map
@@ -76,6 +80,52 @@ type Adapter struct {
 	retrySchedule          map[string]time.Time
 	retryWake              chan struct{}
 	testTimings            *adapterTestTimings
+}
+
+func (a *Adapter) wafFallback() *WafFallbackState {
+	if a == nil {
+		return nil
+	}
+	a.wafMu.Lock()
+	defer a.wafMu.Unlock()
+	if a.waf == nil {
+		a.waf = NewWafFallbackState()
+	}
+	return a.waf
+}
+
+// SetGroupProgressDelay configures the group/subarea progress card delay.
+// Instant replies faster than this threshold skip card creation altogether.
+func (a *Adapter) SetGroupProgressDelay(d time.Duration) {
+	if a == nil {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	if d > 30*time.Second {
+		d = 30 * time.Second
+	}
+	a.wafMu.Lock()
+	a.groupProgressDelayCfg = &d
+	a.wafMu.Unlock()
+}
+
+// warnCardDiagnostic logs throttled, body-free card diagnostic codes.
+func (a *Adapter) warnCardDiagnostic(ctx context.Context, code string) {
+	if a == nil || code == "" {
+		return
+	}
+	a.cardDiagMu.Lock()
+	defer a.cardDiagMu.Unlock()
+	if a.cardDiagAt == nil {
+		a.cardDiagAt = make(map[string]time.Time)
+	}
+	if time.Since(a.cardDiagAt[code]) < time.Minute {
+		return
+	}
+	a.cardDiagAt[code] = time.Now()
+	logger.Warnf(ctx, "[IM] Octo card diagnostic: code=%s channel=%s", code, a.channelID)
 }
 
 func (a *Adapter) beginActiveDelivery(messageID string) func() {
@@ -353,6 +403,15 @@ func describeQuotedAttachment(q *im.QuotedMessage, p *wire.Payload) {
 		}
 		q.NonTextType = "image"
 		q.FileKey, q.FileName, q.FileSize = images[0].url, images[0].name, images[0].size
+		q.Attachments = make([]im.QuotedAttachment, 0, len(images))
+		for _, img := range images {
+			q.Attachments = append(q.Attachments, im.QuotedAttachment{
+				NonTextType: "image",
+				FileKey:     img.url,
+				FileName:    img.name,
+				FileSize:    img.size,
+			})
+		}
 		if strings.TrimSpace(strings.ReplaceAll(q.Content, "[图片]", "")) == "" {
 			q.Content = ""
 		}

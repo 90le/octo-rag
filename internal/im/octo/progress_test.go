@@ -535,9 +535,9 @@ func TestProgressRecoveryMinimalStoppedReceipt(t *testing.T) {
 func TestProgressDefaultTimings(t *testing.T) {
 	t.Parallel()
 	var nilAdapter *Adapter
-	require.Equal(t, 3*time.Second, nilAdapter.groupProgressWait())
+	require.Equal(t, 1200*time.Millisecond, nilAdapter.groupProgressWait())
 	require.Equal(t, 800*time.Millisecond, nilAdapter.progressCoalesceInterval())
 	a := &Adapter{}
-	require.Equal(t, 3*time.Second, a.groupProgressWait())
+	require.Equal(t, 1200*time.Millisecond, a.groupProgressWait())
 	require.Equal(t, 800*time.Millisecond, a.progressCoalesceInterval())
 }

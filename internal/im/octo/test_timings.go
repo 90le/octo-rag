@@ -146,6 +146,14 @@ func (a *Adapter) groupProgressWait() time.Duration {
 	if a != nil && a.testTimings != nil && a.testTimings.groupProgressDelay != nil {
 		return *a.testTimings.groupProgressDelay
 	}
+	if a != nil {
+		a.wafMu.Lock()
+		cfg := a.groupProgressDelayCfg
+		a.wafMu.Unlock()
+		if cfg != nil {
+			return *cfg
+		}
+	}
 	return groupProgressDelay
 }
 

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -452,14 +453,42 @@ var nonTextTypeLabel = map[string]string{
 	"voice": "语音",
 }
 
+func sanitizeQuotedLabel(name string) string {
+	return strings.NewReplacer("「", "", "」", "", "\r", " ", "\n", " ").Replace(strings.TrimSpace(name))
+}
+
 func formatQuotedAttachmentNote(quote *QuotedMessage) string {
 	label := nonTextTypeLabel[quote.NonTextType]
 	if label == "" {
 		label = "该类型的"
 	}
-	if name := strings.TrimSpace(quote.FileName); quote.FileKey != "" && name != "" {
-		name = strings.NewReplacer("「", "", "」", "", "\r", " ", "\n", " ").Replace(name)
+	if len(quote.Attachments) > 1 {
+		names := make([]string, 0, len(quote.Attachments))
+		for _, att := range quote.Attachments {
+			if n := sanitizeQuotedLabel(att.FileName); n != "" {
+				names = append(names, "「"+n+"」")
+			}
+		}
+		listDesc := fmt.Sprintf("（共 %d 个）", len(quote.Attachments))
+		if len(names) > 0 {
+			listDesc = fmt.Sprintf("（共 %d 个，含 %s）", len(quote.Attachments), strings.Join(names, "、"))
+		}
 		switch {
+		case quote.AttachmentReady && quote.AttachmentError != "":
+			return "用户引用了一条" + label + "消息" + listDesc + "，已读取部分内容作为本轮附件，但存在读取失败项（" +
+				quote.AttachmentError + "）。请仅结合已成功读取的附件回答，并如实告知用户未成功读取的部分，不要猜测未读取图片或文件的内容。"
+		case quote.AttachmentReady:
+			return "用户引用了一条" + label + "消息" + listDesc + "，其内容已作为本轮附件提供，请结合附件内容回答，不要说无法查看。"
+		case quote.AttachmentError != "":
+			return "用户引用了一条" + label + "消息" + listDesc + "，但读取失败（" + quote.AttachmentError +
+				"）。请如实告知用户未能读取该" + label + "，建议用户重新发送或改用文字描述。不要猜测该消息的内容。"
+		}
+	}
+	if name := sanitizeQuotedLabel(quote.FileName); quote.FileKey != "" && name != "" {
+		switch {
+		case quote.AttachmentReady && quote.AttachmentError != "":
+			return "用户引用了一条" + label + "消息「" + name + "」，部分内容已提供，但存在读取失败（" + quote.AttachmentError +
+				"）。请仅依据已成功读取的内容回答，并如实说明未读取部分，不要猜测。"
 		case quote.AttachmentReady:
 			return "用户引用了一条" + label + "消息「" + name + "」，其内容已作为本轮附件提供，请结合附件内容回答，不要说无法查看。"
 		case quote.AttachmentError != "":
@@ -501,7 +530,7 @@ func formatQuotedContext(quote *QuotedMessage) string {
 		label = "以下是用户引用的你（机器人）之前的回复，仅作为上下文参考："
 	}
 	out := label + "\n<quoted_message>\n" + content + "\n</quoted_message>"
-	if quote.FileKey != "" && (quote.AttachmentReady || quote.AttachmentError != "") {
+	if (quote.FileKey != "" || len(quote.Attachments) > 0) && (quote.AttachmentReady || quote.AttachmentError != "") {
 		out += "\n" + formatQuotedAttachmentNote(quote)
 	}
 	return out
@@ -778,70 +807,253 @@ func (s *Service) prepareIMAttachmentsRaw(
 	for _, item := range prepared {
 		used += item.attachment.FileSize
 	}
-	if quoted, urls, ok := s.prepareIMQuotedAttachment(ctx, msg, adapter, effectiveIMAttachmentMaxBytes()-used); ok {
-		prepared = append(prepared, quoted)
+	if quoted, urls := s.prepareIMQuotedAttachments(ctx, msg, adapter, effectiveIMAttachmentMaxBytes()-used); len(quoted) > 0 {
+		prepared = append(prepared, quoted...)
 		images = append(images, urls...)
 	}
 	return prepared, images, downloaded, nil
 }
 
-// quotedAttachmentMessage returns the quoted file as a downloadable message.
+const maxConcurrentIMInlineDownloads = 4
+
+// quotedAttachmentMessage returns the first downloadable attachment from a
+// quoted message (kept for single-item callers such as route classification).
 func quotedAttachmentMessage(msg *IncomingMessage) *IncomingMessage {
-	if msg == nil || msg.Quote == nil || strings.TrimSpace(msg.Quote.FileKey) == "" {
+	items := quotedAttachmentMessages(msg)
+	if len(items) == 0 {
+		return nil
+	}
+	return items[0]
+}
+
+// quotedAttachmentMessages returns all downloadable attachments referenced by a
+// quoted message (up to 4 inline images for Octo type 14, or the single
+// quoted file/image for backward compatibility).
+func quotedAttachmentMessages(msg *IncomingMessage) []*IncomingMessage {
+	if msg == nil || msg.Quote == nil {
+		return nil
+	}
+	if len(msg.Quote.Attachments) > 0 {
+		limit := min(len(msg.Quote.Attachments), maxConcurrentIMInlineDownloads)
+		out := make([]*IncomingMessage, 0, limit)
+		for _, att := range msg.Quote.Attachments[:limit] {
+			if strings.TrimSpace(att.FileKey) == "" {
+				continue
+			}
+			kind := MessageTypeFile
+			if att.NonTextType == "image" {
+				kind = MessageTypeImage
+			}
+			out = append(out, &IncomingMessage{
+				Platform: msg.Platform, MessageType: kind, FileKey: att.FileKey,
+				FileName: att.FileName, FileSize: att.FileSize,
+			})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if strings.TrimSpace(msg.Quote.FileKey) == "" {
 		return nil
 	}
 	kind := MessageTypeFile
 	if msg.Quote.NonTextType == "image" {
 		kind = MessageTypeImage
 	}
-	return &IncomingMessage{
+	return []*IncomingMessage{{
 		Platform: msg.Platform, MessageType: kind, FileKey: msg.Quote.FileKey,
 		FileName: msg.Quote.FileName, FileSize: msg.Quote.FileSize,
-	}
+	}}
 }
 
-func (s *Service) prepareIMQuotedAttachment(
+type inlineDownloadSlot struct {
+	prepared imPreparedAttachment
+	urls     []string
+	file     *imDownloadedAttachment
+	err      error
+}
+
+func isFatalIMAttachmentError(err error) bool {
+	return errors.Is(err, ErrScopeDenied) ||
+		errors.Is(err, event.ErrCompletionEvidence) ||
+		errors.Is(err, context.Canceled) ||
+		IsPlatformWriteBlocked(err)
+}
+
+func (s *Service) downloadIMAttachmentsConcurrent(
+	ctx context.Context,
+	eligible []*IncomingMessage,
+	preErrors []error,
+	downloader FileDownloader,
+	perItemLimit int64,
+) []inlineDownloadSlot {
+	slots := make([]inlineDownloadSlot, len(eligible))
+	if len(eligible) == 0 {
+		return slots
+	}
+	sem := make(chan struct{}, min(len(eligible), maxConcurrentIMInlineDownloads))
+	var wg sync.WaitGroup
+	for i, item := range eligible {
+		if item == nil {
+			if i < len(preErrors) && preErrors[i] != nil {
+				slots[i].err = preErrors[i]
+			} else {
+				slots[i].err = fmt.Errorf("invalid inline attachment")
+			}
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, target *IncomingMessage) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				slots[idx].err = ctx.Err()
+				return
+			}
+			prepared, urls, file, err := s.prepareIMAttachment(ctx, target, downloader, perItemLimit)
+			slots[idx] = inlineDownloadSlot{prepared: prepared, urls: urls, file: file, err: err}
+		}(i, item)
+	}
+	wg.Wait()
+	return slots
+}
+
+func (s *Service) prepareIMQuotedAttachments(
 	ctx context.Context, msg *IncomingMessage, adapter Adapter, remaining int64,
-) (imPreparedAttachment, []string, bool) {
-	item := quotedAttachmentMessage(msg)
-	if item == nil {
-		return imPreparedAttachment{}, nil, false
+) ([]imPreparedAttachment, []string) {
+	items := quotedAttachmentMessages(msg)
+	if len(items) == 0 {
+		return nil, nil
 	}
 	// Do not mutate the shared quote value: persisted input and retries keep the original.
 	quote := *msg.Quote
+	if len(msg.Quote.Attachments) > 0 {
+		quote.Attachments = append([]QuotedAttachment(nil), msg.Quote.Attachments...)
+	}
 	msg.Quote = &quote
 	downloader, ok := adapter.(FileDownloader)
 	if !ok {
 		quote.AttachmentError = "当前渠道不支持读取引用附件"
-		return imPreparedAttachment{}, nil, false
+		return nil, nil
 	}
-	if item.FileSize < 0 {
-		quote.AttachmentError = "文件大小无效"
-		return imPreparedAttachment{}, nil, false
-	}
-	if item.FileSize > remaining || remaining <= 0 {
+	if remaining <= 0 {
 		quote.AttachmentError = "文件超过大小限制"
-		return imPreparedAttachment{}, nil, false
+		return nil, nil
+	}
+	if len(items) == 1 {
+		item := items[0]
+		if item.FileSize < 0 {
+			quote.AttachmentError = "文件大小无效"
+			return nil, nil
+		}
+		if item.FileSize > remaining {
+			quote.AttachmentError = "文件超过大小限制"
+			return nil, nil
+		}
+		attachmentCtx, cancel := context.WithTimeout(ctx, imAttachmentReadTimeout)
+		defer cancel()
+		prepared, urls, _, err := s.prepareIMAttachment(attachmentCtx, item, downloader, remaining)
+		if err != nil {
+			logger.Warnf(ctx, "[IM] quoted attachment unavailable reason_code=%s", imLogReason(err))
+			quote.AttachmentError = "下载或解析失败"
+			return nil, nil
+		}
+		if strings.TrimSpace(prepared.attachment.Content) == "" && len(urls) == 0 {
+			quote.AttachmentError = "格式暂不支持或未能提取内容"
+			return nil, nil
+		}
+		quote.AttachmentReady = true
+		return []imPreparedAttachment{prepared}, urls
+	}
+
+	// Multi-image quoted message (e.g. Octo type 14 with 2..4 images):
+	// download concurrently with bounded workers and honest partial-failure reporting.
+	perItemLimit := min(remaining, int64(maxIMVisionAttachmentBytes))
+	eligible := make([]*IncomingMessage, len(items))
+	preErrors := make([]error, len(items))
+	for i, item := range items {
+		if item == nil || item.FileSize < 0 {
+			preErrors[i] = errors.New("invalid quoted attachment size")
+			continue
+		}
+		if item.FileSize > perItemLimit {
+			preErrors[i] = fmt.Errorf("attachment exceeds the %d MiB limit", maxIMAttachmentBytes>>20)
+			continue
+		}
+		eligible[i] = item
 	}
 	attachmentCtx, cancel := context.WithTimeout(ctx, imAttachmentReadTimeout)
 	defer cancel()
-	prepared, urls, _, err := s.prepareIMAttachment(attachmentCtx, item, downloader, remaining)
-	if err != nil {
-		logger.Warnf(ctx, "[IM] quoted attachment unavailable reason_code=%s", imLogReason(err))
-		quote.AttachmentError = "下载或解析失败"
-		return imPreparedAttachment{}, nil, false
+	slots := s.downloadIMAttachmentsConcurrent(attachmentCtx, eligible, preErrors, downloader, perItemLimit)
+	var (
+		preparedList []imPreparedAttachment
+		allURLs      []string
+		used         int64
+		failedCount  int
+	)
+	for i := range items {
+		slot := slots[i]
+		if slot.err != nil {
+			if isFatalIMAttachmentError(slot.err) {
+				quote.AttachmentError = "当前任务已取消或权限已变更，未能继续读取引用附件"
+				return nil, nil
+			}
+			logger.Warnf(ctx, "[IM] quoted attachment unavailable idx=%d reason_code=%s", i, imLogReason(slot.err))
+			failedCount++
+			continue
+		}
+		if strings.TrimSpace(slot.prepared.attachment.Content) == "" && len(slot.urls) == 0 {
+			failedCount++
+			continue
+		}
+		size := slot.prepared.attachment.FileSize
+		if used+size > remaining {
+			failedCount++
+			continue
+		}
+		used += size
+		preparedList = append(preparedList, slot.prepared)
+		allURLs = append(allURLs, slot.urls...)
 	}
-	if strings.TrimSpace(prepared.attachment.Content) == "" && len(urls) == 0 {
-		quote.AttachmentError = "格式暂不支持或未能提取内容"
-		return imPreparedAttachment{}, nil, false
+	if len(preparedList) == 0 {
+		quote.AttachmentError = fmt.Sprintf("全部 %d 个引用附件均下载或解析失败", len(items))
+		return nil, nil
 	}
 	quote.AttachmentReady = true
-	return prepared, urls, true
+	if failedCount > 0 {
+		quote.AttachmentError = fmt.Sprintf("成功 %d/%d，%d 个未能读取", len(preparedList), len(items), failedCount)
+	}
+	return preparedList, allURLs
+}
+
+func formatInlineImagePartialNotice(total, succeeded int, failedNames []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "本轮富文本消息共包含 %d 张图片，实际成功读取 %d 张，另有 %d 张未能读取", total, succeeded, len(failedNames))
+	if len(failedNames) > 0 {
+		clean := make([]string, 0, len(failedNames))
+		for _, n := range failedNames {
+			if s := sanitizeQuotedLabel(n); s != "" {
+				clean = append(clean, "「"+s+"」")
+			}
+		}
+		if len(clean) > 0 {
+			b.WriteString("（")
+			b.WriteString(strings.Join(clean, "、"))
+			b.WriteString("）")
+		}
+	}
+	b.WriteString("。请仅依据已成功读取的图片作答，并如实告知用户未成功读取的图片数量与边界，不要猜测未读取图片的内容。")
+	return b.String()
 }
 
 func (s *Service) prepareIMOwnAttachments(
 	ctx context.Context, msg *IncomingMessage, adapter Adapter,
 ) ([]imPreparedAttachment, []string, *imDownloadedAttachment, error) {
+	if msg != nil {
+		msg.InlineImageNotice = ""
+	}
 	var items []*IncomingMessage
 	standalone := msg.MessageType == MessageTypeFile || msg.MessageType == MessageTypeImage
 	if standalone {
@@ -856,43 +1068,117 @@ func (s *Service) prepareIMOwnAttachments(
 	if len(items) == 0 {
 		return nil, nil, nil, nil
 	}
-	if !standalone && len(items) > 4 {
+	if !standalone && len(items) > maxConcurrentIMInlineDownloads {
 		return nil, nil, nil, fmt.Errorf("too many inline images")
 	}
 	downloader, ok := adapter.(FileDownloader)
 	if !ok {
 		return nil, nil, nil, fmt.Errorf("platform %s does not support attachment download", msg.Platform)
 	}
+	totalBudget := effectiveIMAttachmentMaxBytes()
 	attachmentCtx, cancel := context.WithTimeout(ctx, imAttachmentReadTimeout)
 	defer cancel()
-	var preparedList []imPreparedAttachment
-	var images []string
-	var downloaded *imDownloadedAttachment
-	remaining := effectiveIMAttachmentMaxBytes()
-	for _, item := range items {
+
+	// Single standalone file/image or single inline image: preserve exact
+	// synchronous fail-closed semantics without extra goroutine overhead.
+	if standalone || len(items) == 1 {
+		item := items[0]
 		if item == nil {
 			return nil, nil, nil, fmt.Errorf("invalid inline attachment")
 		}
 		if !standalone && item.FileSize > maxIMVisionAttachmentBytes {
 			return nil, nil, nil, fmt.Errorf("inline image exceeds the vision size limit")
 		}
-		prepared, urls, file, err := s.prepareIMAttachment(attachmentCtx, item, downloader, remaining)
+		perLimit := totalBudget
+		if !standalone {
+			perLimit = min(totalBudget, int64(maxIMVisionAttachmentBytes))
+		}
+		prepared, urls, file, err := s.prepareIMAttachment(attachmentCtx, item, downloader, perLimit)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		// A rich-text question must not silently lose an image and then receive
-		// an answer that appears to have considered all images.
 		if !standalone && len(urls) != 1 {
 			return nil, nil, nil, fmt.Errorf("inline image unavailable for vision")
 		}
-		remaining -= int64(len(file.content))
-		preparedList = append(preparedList, prepared)
-		images = append(images, urls...)
+		var downloaded *imDownloadedAttachment
 		if standalone {
 			downloaded = file
 		}
+		return []imPreparedAttachment{prepared}, urls, downloaded, nil
 	}
-	return preparedList, images, downloaded, nil
+
+	// Multi-image type:14 rich-text message: bounded concurrent download (up to
+	// 4 goroutines), honoring 8 MiB per image, 32 MiB total budget, 60s timeout,
+	// deterministic ordering, and honest partial-failure reporting (Invariant #5).
+	for _, item := range items {
+		if item == nil {
+			return nil, nil, nil, fmt.Errorf("invalid inline attachment")
+		}
+	}
+	perImageLimit := min(totalBudget, int64(maxIMVisionAttachmentBytes))
+	preErrors := make([]error, len(items))
+	eligible := make([]*IncomingMessage, len(items))
+	for i, item := range items {
+		if item.FileSize > maxIMVisionAttachmentBytes {
+			preErrors[i] = fmt.Errorf("inline image exceeds the vision size limit")
+			continue
+		}
+		if item.FileSize > totalBudget {
+			preErrors[i] = fmt.Errorf("attachment exceeds the %d MiB limit", maxIMAttachmentBytes>>20)
+			continue
+		}
+		eligible[i] = item
+	}
+	slots := s.downloadIMAttachmentsConcurrent(attachmentCtx, eligible, preErrors, downloader, perImageLimit)
+
+	var (
+		preparedList []imPreparedAttachment
+		images       []string
+		used         int64
+		firstErr     error
+		failedNames  []string
+	)
+	for i, item := range items {
+		slot := slots[i]
+		if slot.err != nil {
+			if isFatalIMAttachmentError(slot.err) {
+				return nil, nil, nil, slot.err
+			}
+			if firstErr == nil {
+				firstErr = slot.err
+			}
+			failedNames = append(failedNames, item.FileName)
+			logger.Warnf(ctx, "[IM] inline image unavailable idx=%d reason_code=%s", i, imLogReason(slot.err))
+			continue
+		}
+		if len(slot.urls) != 1 || slot.file == nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("inline image unavailable for vision")
+			}
+			failedNames = append(failedNames, item.FileName)
+			continue
+		}
+		if used+int64(len(slot.file.content)) > totalBudget {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("attachment exceeds the %d MiB limit", maxIMAttachmentBytes>>20)
+			}
+			failedNames = append(failedNames, item.FileName)
+			continue
+		}
+		used += int64(len(slot.file.content))
+		preparedList = append(preparedList, slot.prepared)
+		images = append(images, slot.urls...)
+	}
+	if len(preparedList) == 0 {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("inline image unavailable for vision")
+		}
+		return nil, nil, nil, firstErr
+	}
+	if len(failedNames) > 0 {
+		msg.InlineImageNotice = formatInlineImagePartialNotice(len(items), len(preparedList), failedNames)
+	}
+	return preparedList, images, nil, nil
 }
 
 func (s *Service) prepareIMAttachment(

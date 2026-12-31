@@ -2,6 +2,8 @@ package octo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +40,7 @@ type progressCard struct {
 	sessionPending int
 	ticket         *admissionTicket
 	visible        atomic.Bool
+	displayMode    bool
 	seq            int64
 }
 
@@ -392,8 +395,9 @@ func (p *progressCard) saveProgress(ctx context.Context, id string, closed bool,
 }
 
 const (
-	progressStateKey    = "octo_progress_state"
-	progressTeamCardKey = "octo_progress_team_card"
+	progressStateKey      = "octo_progress_state"
+	progressTeamCardKey   = "octo_progress_team_card"
+	progressRenderModeKey = "octo_progress_render_mode"
 )
 
 func (p *progressCard) saveProgressFrame(ctx context.Context, id string, closed, stopped bool, history ...[]string) error {
@@ -414,6 +418,9 @@ func (p *progressCard) saveProgressFrame(ctx context.Context, id string, closed,
 			return errors.New("progress card changed or closed")
 		}
 		stored.Extra["octo_progress_message_id"] = id
+		if p.displayMode {
+			stored.Extra[progressRenderModeKey] = string(CardModeDisplay)
+		}
 		if stopped {
 			// Persist the same minimal control receipt before the edit, so
 			// recovery cannot reconstruct the interrupted run from old fields,
@@ -599,7 +606,7 @@ func progressData(id, state string, history []string, waiting bool, elapsed time
 			detail = failure
 		}
 	}
-	timer := fmt.Sprintf("用时 %d 秒", max(0, int(elapsed.Seconds())))
+	timer := formatProgressElapsed(elapsed)
 	summary := detail
 	if elapsed >= time.Second {
 		summary += " · " + timer
@@ -653,9 +660,29 @@ func (p *progressCard) completionFrame(ctx context.Context, id, state string, hi
 	return data
 }
 
-// A normal group answer needs no visible placeholder. Team cards also expose
-// the live stop action, so keep their existing immediate capability check.
-const groupProgressDelay = 3 * time.Second
+// A normal group answer needs no visible placeholder. Replies completing under
+// 1.2s stay zero-card-cost while longer turns show responsive progress. Team
+// cards also expose the live stop action, so keep their immediate check.
+const groupProgressDelay = 1200 * time.Millisecond
+
+func formatProgressElapsed(elapsed time.Duration) string {
+	secs := max(0, int(elapsed.Seconds()))
+	if secs < 60 {
+		return fmt.Sprintf("用时 %d 秒", secs)
+	}
+	if secs < 3600 {
+		mins, rem := secs/60, secs%60
+		if rem == 0 {
+			return fmt.Sprintf("用时 %d 分", mins)
+		}
+		return fmt.Sprintf("用时 %d 分 %d 秒", mins, rem)
+	}
+	hours, remMins := secs/3600, (secs%3600)/60
+	if remMins == 0 {
+		return fmt.Sprintf("用时 %d 小时", hours)
+	}
+	return fmt.Sprintf("用时 %d 小时 %d 分", hours, remMins)
+}
 
 func (p *progressCard) run(ctx context.Context) {
 	defer close(p.done)
@@ -718,12 +745,16 @@ func (p *progressCard) run(ctx context.Context) {
 		cancel()
 		return
 	}
+	waf := p.adapter.wafFallback()
+	if waf.Mode() == CardModeTyping {
+		p.adapter.warnCardDiagnostic(callCtx, "progress_waf_typing_fallback")
+		cancel()
+		return
+	}
 	var lastFrame string
 	if !wire.DecimalID(messageID) {
 		data := p.frame(id, "reasoning", p.progressHistory(), false)
-		payload := map[string]any{
-			"type": 17, "template_ref": ref, "state": data["state"], "data": data,
-		}
+		replyEnvelope := map[string]any(nil)
 		if kind != 1 {
 			// Use the native card reply envelope, but never duplicate the original
 			// text, attachment links or nested quotations into progress traffic.
@@ -732,33 +763,101 @@ func (p *progressCard) run(ctx context.Context) {
 				cancel()
 				return
 			}
-			payload["reply"] = map[string]any{"message_id": original, "from_uid": source.UserID, "from_name": source.UserName}
+			replyEnvelope = map[string]any{"message_id": original, "from_uid": source.UserID, "from_name": source.UserName}
 		}
-		if !profile.fitsPayload(payload) {
-			cancel()
-			return
+		buildDisplayPayload := func(d map[string]any) map[string]any {
+			dp := progressDisplayCardPayload(d)
+			if replyEnvelope != nil {
+				dp["reply"] = replyEnvelope
+			}
+			return dp
 		}
-		if !p.reserveProgressCard(callCtx) {
-			cancel()
-			return
+		sendCard := func(cardPayload map[string]any, clientID string) (string, error) {
+			if err := im.CheckPlatformWrite(callCtx); err != nil {
+				return "", err
+			}
+			var sent struct {
+				ID json.RawMessage `json:"message_id"`
+			}
+			err := p.adapter.api.post(callCtx, "/v1/bot/sendMessage", map[string]any{
+				"channel_id": target, "channel_type": kind, "client_msg_no": clientID,
+				"payload": cardPayload,
+			}, &sent)
+			p.adapter.invalidateCardProfileCacheOnStatus(err)
+			return wire.ReadID(sent.ID), err
 		}
-		lastFrame = progressFrameKey(data)
-		if err := im.CheckPlatformWrite(callCtx); err != nil {
-			cancel()
-			return
+
+		mode := waf.Mode()
+		if mode == CardModeCompact {
+			payload := map[string]any{
+				"type": 17, "template_ref": ref, "state": data["state"], "data": data,
+			}
+			if replyEnvelope != nil {
+				payload["reply"] = replyEnvelope
+			}
+			if !profile.fitsPayload(payload) {
+				cancel()
+				return
+			}
+			if !p.reserveProgressCard(callCtx) {
+				cancel()
+				return
+			}
+			lastFrame = progressFrameKey(data)
+			messageID, err = sendCard(payload, id)
+			if err != nil {
+				if isOfficialBusiness403(err) {
+					p.adapter.warnCardDiagnostic(callCtx, "progress_official_403")
+					cancel()
+					return
+				}
+				next, degraded := waf.RecordFailure(CardModeCompact, err)
+				if !degraded || next != CardModeDisplay {
+					cancel()
+					return
+				}
+				p.adapter.warnCardDiagnostic(callCtx, "progress_waf_fallback_display")
+				mode = CardModeDisplay
+			} else if !wire.DecimalID(messageID) {
+				cancel()
+				return
+			} else {
+				waf.RecordSuccess(CardModeCompact)
+			}
 		}
-		var sent struct {
-			ID json.RawMessage `json:"message_id"`
-		}
-		err = p.adapter.api.post(callCtx, "/v1/bot/sendMessage", map[string]any{
-			"channel_id": target, "channel_type": kind, "client_msg_no": id,
-			"payload": payload,
-		}, &sent)
-		p.adapter.invalidateCardProfileCacheOnStatus(err)
-		messageID = wire.ReadID(sent.ID)
-		if err != nil || !wire.DecimalID(messageID) {
-			cancel()
-			return
+		if mode == CardModeDisplay {
+			displayPayload := buildDisplayPayload(data)
+			if !profile.fitsPayload(displayPayload) {
+				cancel()
+				return
+			}
+			if lastFrame == "" {
+				if !p.reserveProgressCard(callCtx) {
+					cancel()
+					return
+				}
+				lastFrame = progressFrameKey(data)
+			}
+			displayID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(p.message.MessageID+":progress:display")).String()
+			messageID, err = sendCard(displayPayload, displayID)
+			if err != nil {
+				if isOfficialBusiness403(err) {
+					p.adapter.warnCardDiagnostic(callCtx, "progress_display_official_403")
+					cancel()
+					return
+				}
+				if next, degraded := waf.RecordFailure(CardModeDisplay, err); degraded && next == CardModeTyping {
+					p.adapter.warnCardDiagnostic(callCtx, "progress_waf_fallback_typing")
+				}
+				cancel()
+				return
+			}
+			if !wire.DecimalID(messageID) {
+				cancel()
+				return
+			}
+			p.displayMode = true
+			waf.RecordSuccess(CardModeDisplay)
 		}
 		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		saveErr := p.saveProgress(saveCtx, messageID, false)
@@ -767,16 +866,19 @@ func (p *progressCard) run(ctx context.Context) {
 			cancel()
 			return
 		}
-	} else if p.team != nil {
-		previous := readTeamProgress(source.Extra[teamProgressKey])
-		if previous == nil || previous.TaskID != p.team.TaskID {
-			cancel()
-			return
+	} else {
+		p.displayMode = source.Extra[progressRenderModeKey] == string(CardModeDisplay)
+		if p.team != nil {
+			previous := readTeamProgress(source.Extra[teamProgressKey])
+			if previous == nil || previous.TaskID != p.team.TaskID {
+				cancel()
+				return
+			}
 		}
 	}
 	cancel()
 	owner := &progressOwner{sourceID: source.MessageID}
-	if stop && p.team != nil {
+	if stop && p.team != nil && !p.displayMode {
 		owner.stopTaskID = p.team.TaskID
 	}
 	if _, loaded := p.adapter.progressOwners.LoadOrStore(messageID, owner); loaded {
@@ -832,13 +934,31 @@ func (p *progressCard) run(ctx context.Context) {
 				return true
 			}
 		}
-		if !profile.fits(data) || p.saveProgressFrame(outCtx, messageID, false, stopReceipt, history) != nil {
-			return false
-		}
-		body := map[string]any{
-			"message_id": messageID, "channel_id": target, "channel_type": kind,
-			"template_ref": ref, "state": data["state"], "data": data,
-			"card_seq": p.seq,
+		var body map[string]any
+		editMode := CardModeCompact
+		if p.displayMode {
+			editMode = CardModeDisplay
+			displayPayload := progressDisplayCardPayload(data)
+			if !profile.fitsPayload(displayPayload) || p.saveProgressFrame(outCtx, messageID, false, stopReceipt, history) != nil {
+				return false
+			}
+			encoded, err := json.Marshal(displayPayload)
+			if err != nil {
+				return false
+			}
+			body = map[string]any{
+				"message_id": messageID, "channel_id": target, "channel_type": kind,
+				"content_edit": string(encoded), "card_seq": p.seq,
+			}
+		} else {
+			if !profile.fits(data) || p.saveProgressFrame(outCtx, messageID, false, stopReceipt, history) != nil {
+				return false
+			}
+			body = map[string]any{
+				"message_id": messageID, "channel_id": target, "channel_type": kind,
+				"template_ref": ref, "state": data["state"], "data": data,
+				"card_seq": p.seq,
+			}
 		}
 		if transient {
 			body["transient"] = true
@@ -861,6 +981,11 @@ func (p *progressCard) run(ctx context.Context) {
 		}
 		if err := p.adapter.api.post(outCtx, "/v1/bot/message/edit", body, nil); err != nil {
 			p.adapter.invalidateCardProfileCacheOnStatus(err)
+			if isOfficialBusiness403(err) {
+				p.adapter.warnCardDiagnostic(outCtx, "progress_edit_official_403")
+			} else if _, degraded := waf.RecordFailure(editMode, err); degraded {
+				p.adapter.warnCardDiagnostic(outCtx, "progress_edit_waf_degraded")
+			}
 			return false
 		}
 		if frame != lastFrame {
@@ -940,10 +1065,16 @@ func markProgressQuiet(data map[string]any, quiet time.Duration) bool {
 	return true
 }
 
-// Elapsed time alone is not a reason to push another edit.
+// Elapsed time alone is not a reason to push another edit. A SHA-256 digest
+// over canonical semantic fields keeps hour-scale frame deduplication O(1) in
+// memory and immune to timer-only drift.
 func progressFrameKey(data map[string]any) string {
-	key, _ := json.Marshal([]any{data["state"], data["title"], data["statusLabel"], data["statusTone"], data["progressText"], data["phases"]})
-	return string(key)
+	key, _ := json.Marshal([]any{
+		data["state"], data["title"], data["statusLabel"], data["statusTone"],
+		data["progressText"], data["phases"], data["errorTitle"], data["errorMessage"],
+	})
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])
 }
 
 func progressResultState(result im.ProcessingResult) string {
@@ -1007,7 +1138,11 @@ func (a *Adapter) recoverProgressRow(ctx context.Context, row Inbox) {
 		return
 	}
 	defer a.progressOwners.CompareAndDelete(cardID, owner)
-	p := &progressCard{adapter: a, message: &msg}
+	p := &progressCard{
+		adapter:     a,
+		message:     &msg,
+		displayMode: msg.Extra[progressRenderModeKey] == string(CardModeDisplay),
+	}
 	if msg.Extra[progressStateKey] == "stopped" {
 		p.stoppedTeam = msg.Extra[progressTeamCardKey] == "1" || msg.Extra[teamClaimKey] != "" || msg.Extra[teamProgressKey] != ""
 		p.finishRecovered(ctx, "stopped")
@@ -1079,8 +1214,29 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 		history = history[len(history)-6:]
 	}
 	data := p.completionFrame(callCtx, id, state, history)
-	if !profile.fits(data) || p.saveProgressFrame(callCtx, cardID, false, stopped, history) != nil {
-		return
+	var editBody map[string]any
+	if p.displayMode {
+		displayPayload := progressDisplayCardPayload(data)
+		if !profile.fitsPayload(displayPayload) || p.saveProgressFrame(callCtx, cardID, false, stopped, history) != nil {
+			return
+		}
+		encoded, err := json.Marshal(displayPayload)
+		if err != nil {
+			return
+		}
+		editBody = map[string]any{
+			"message_id": cardID, "channel_id": target, "channel_type": kind,
+			"content_edit": string(encoded), "card_seq": p.seq,
+		}
+	} else {
+		if !profile.fits(data) || p.saveProgressFrame(callCtx, cardID, false, stopped, history) != nil {
+			return
+		}
+		editBody = map[string]any{
+			"message_id": cardID, "channel_id": target, "channel_type": kind,
+			"template_ref": *profile.Config.ReasoningRef, "state": state,
+			"data": data, "card_seq": p.seq,
+		}
 	}
 	if stopped {
 		if im.CheckIMStopReceipt(callCtx) != nil {
@@ -1089,11 +1245,7 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	} else if err := im.CheckPlatformWrite(callCtx); err != nil {
 		return
 	}
-	err := p.adapter.api.post(callCtx, "/v1/bot/message/edit", map[string]any{
-		"message_id": cardID, "channel_id": target, "channel_type": kind,
-		"template_ref": *profile.Config.ReasoningRef, "state": state,
-		"data": data, "card_seq": p.seq,
-	}, nil)
+	err := p.adapter.api.post(callCtx, "/v1/bot/message/edit", editBody, nil)
 	p.adapter.invalidateCardProfileCacheOnStatus(err)
 	if err == nil {
 		_ = p.saveProgressFrame(callCtx, cardID, true, stopped, history)
@@ -1136,7 +1288,8 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	output.Sent = sent
 	team.Attachments = sent
 	team.Partial = !complete || output.Sent != output.Saved || output.SaveFailed
-	p := &progressCard{adapter: a, message: &src, team: team, output: output}
+	displayMode := src.Extra[progressRenderModeKey] == string(CardModeDisplay)
+	p := &progressCard{adapter: a, message: &src, team: team, output: output, displayMode: displayMode}
 	var profile progressProfile
 	if a.fetchCardProfile(call, &profile) != nil {
 		return
@@ -1147,7 +1300,18 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	}
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(inputID+":progress")).String()
 	data := p.frame(id, "completed", nil, false)
-	if !profile.fits(data) {
+	var contentEdit string
+	if p.displayMode {
+		displayPayload := progressDisplayCardPayload(data)
+		if !profile.fitsPayload(displayPayload) {
+			return
+		}
+		encoded, err := json.Marshal(displayPayload)
+		if err != nil {
+			return
+		}
+		contentEdit = string(encoded)
+	} else if !profile.fits(data) {
 		return
 	}
 	// Reserve an edit sequence under the inbox CAS. The immutable original
@@ -1165,10 +1329,19 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	if err := im.CheckPlatformWrite(call); err != nil {
 		return
 	}
-	if err := a.api.post(call, "/v1/bot/message/edit", map[string]any{
-		"message_id": cardID, "channel_id": target, "channel_type": kind,
-		"template_ref": *profile.Config.ReasoningRef, "state": "completed", "data": data, "card_seq": seq,
-	}, nil); err != nil {
+	var editBody map[string]any
+	if p.displayMode {
+		editBody = map[string]any{
+			"message_id": cardID, "channel_id": target, "channel_type": kind,
+			"content_edit": contentEdit, "card_seq": seq,
+		}
+	} else {
+		editBody = map[string]any{
+			"message_id": cardID, "channel_id": target, "channel_type": kind,
+			"template_ref": *profile.Config.ReasoningRef, "state": "completed", "data": data, "card_seq": seq,
+		}
+	}
+	if err := a.api.post(call, "/v1/bot/message/edit", editBody, nil); err != nil {
 		a.invalidateCardProfileCacheOnStatus(err)
 		return
 	}

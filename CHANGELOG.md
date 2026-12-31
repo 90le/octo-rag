@@ -9,6 +9,7 @@
 ### 新增
 
 - **Octo IM 语音转写（默认关闭）、原生指令菜单发布与纯生成阶段安全纠偏（Steer）**　新增独立渠道开关 `allow_voice_transcription`（默认 `false`，User Bot `bf_` 专用并拒绝 App Bot），支持调用 `/v1/bot/voice/transcribe`（≤ 20 MiB 音频、CDN 白名单、有界响应与实时权限复核）转写直发及引用语音并送入普通问答，转写文本永不自动执行斜杠或管理指令且失败如实回报，同时提供仅限已核验创建者真人私聊的 `/v1/bot/voice/context`（≤ 10,000 字符）封装；User Bot 启动时异步发布 `/v1/bot/setCommands` 安全原生指令菜单，加固斜杠解析以放行多段 POSIX 绝对路径（如 `/usr/local/bin/foo`、`/etc/hosts`）；新增可选渠道模式 `send_mode`（默认 `queue` 保持按会话 FIFO 排队，显式开启 `steer` 后仅在纯模型生成阶段先验 `octo_message_inbox` 落盘与实时权限再融合同发送者纯文本补充，单轮最多 4 次，触发工具/子任务/沙箱/投递或回执不明时 fail-closed 并回退排队）；前端渠道设置同步暴露两项开关与三语（`zh-CN`/`zh-TW`/`en-US`）文案。
+- **Octo IM 原生富媒体、WAF 弹性进度卡与服务端消息检索**　新增 `internal/im/octo/rich_media.go` 支持 `type: 14` 富文本（9 KiB JSON 预算、PNG/JPEG/GIF/WebP 宽高解析）与统一产物链路原生 `type: 2` 内联图片（≤ 10 MiB，不支持或超限无缝回退 `type: 8` 文件，严格遵守投递账本）；修复引用 `type: 14` 多图消息丢失第 2～4 张图片及富文本同事原件转发偏移校验，入站多图升级为最多 4 协程有界并发下载并如实汇报部分失败边界。新增 `internal/im/octo/waf.go` 实现 `compact -> display -> typing` 弹性卡片降级（严格区分非官方/HTML WAF 403 与始终 fail-closed 的官方 JSON `err.shared.*` / `err.server.*` 403），进度卡支持小时级 SHA-256 帧指纹去重并将群卡片默认延迟优化为 1.2 秒（可配置）。新增 `internal/im/octo/search.go` 封装服务端只读消息/上下文/文件/媒体检索、目标与空间成员解析及范围绑定工具 `octo_message_search`，保留 64 位整型 ID 精度并按实时 `AuthorizeExecution` 严格隔离会话与租户范围。
 
 ### 改进
 
