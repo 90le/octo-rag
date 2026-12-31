@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	defaultRelaySettleWait      = 2 * time.Second
+	defaultRelaySettleWait      = 400 * time.Millisecond
 	defaultRelaySinglePollInit  = time.Second
 	defaultRelaySinglePollMax   = 5 * time.Second
 	defaultRelayMemberPollInit  = 250 * time.Millisecond

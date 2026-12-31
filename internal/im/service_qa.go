@@ -448,7 +448,7 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		ctx = withOctoTaskControlContext(ctx, s, req.octoBinding)
 	}
 	var team *octoTeamTurn
-	var display turnProgress
+	display := turnProgress{service: s, session: req.session}
 	pendingTeamReply := false
 	defer func() {
 		if team != nil {

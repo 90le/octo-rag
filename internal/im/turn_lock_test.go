@@ -141,16 +141,9 @@ func (a *busyTurnAdapter) ExecutionFinished(context.Context, *IncomingMessage) {
 func TestIMBusyTurnRespondsAndFinishesInboxWithoutEnteringWorker(t *testing.T) {
 	s := &Service{}
 	session := &types.Session{ID: "one", TenantID: 7}
-	entered, release := make(chan struct{}), make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- s.withIMSessionTurnLock(context.Background(), session, func(context.Context) error {
-			close(entered)
-			<-release
-			return nil
-		})
-	}()
-	<-entered
+	// Quarantined sessions fail closed immediately with ErrLockBusy rather than
+	// queuing follow-up turns behind an unconfirmed sandbox drain.
+	s.quarantinedTurns.Store(imTurnKey(session), true)
 	adapter := &busyTurnAdapter{}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.executeQARequest(&qaRequest{
@@ -162,8 +155,6 @@ func TestIMBusyTurnRespondsAndFinishesInboxWithoutEnteringWorker(t *testing.T) {
 	require.Contains(t, adapter.replies[0].Content, "已有任务")
 	require.True(t, adapter.replies[0].IsFinal)
 	require.Equal(t, 1, adapter.finished)
-	close(release)
-	require.NoError(t, <-done)
 }
 
 func TestIMBusyTurnWithTrackedOctoTaskDeliversNoticeBeforeReleasingLease(t *testing.T) {
@@ -175,20 +166,11 @@ func TestIMBusyTurnWithTrackedOctoTaskDeliversNoticeBeforeReleasingLease(t *test
 		require.NotNil(t, req.octoBinding)
 		req.scope = &ExecutionScope{AllowFileDelivery: true}
 
-		entered, release := make(chan struct{}), make(chan struct{})
-		done := make(chan error, 1)
-		go func() {
-			done <- f.service.withIMSessionTurnLock(context.Background(), req.session, func(context.Context) error {
-				close(entered)
-				<-release
-				return nil
-			})
-		}()
-		<-entered
+		// Quarantined session fails closed immediately with ErrLockBusy so the
+		// notice is delivered while the execution lease is still active.
+		f.service.quarantinedTurns.Store(imTurnKey(req.session), true)
 
 		f.service.executeQARequest(req)
-		close(release)
-		require.NoError(t, <-done)
 
 		reply := f.reply(t, msg)
 		require.Contains(t, reply, "当前会话已有任务正在处理")

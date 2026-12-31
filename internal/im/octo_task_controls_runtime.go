@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/common/redislock"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
@@ -19,7 +21,7 @@ const (
 	defaultOctoTaskLeaseTTL         = 60 * time.Second
 	defaultOctoTaskHeartbeat        = 15 * time.Second
 	defaultOctoTaskRecoveryInterval = 15 * time.Second
-	defaultOctoTaskStopPoll         = 200 * time.Millisecond
+	defaultOctoTaskStopPoll         = 5 * time.Second
 	defaultOctoTaskQueueTTL         = 2 * queueTimeout
 )
 
@@ -81,6 +83,105 @@ func (s *Service) octoTaskRecoveryInterval() time.Duration {
 		return s.octoRecoveryTTL
 	}
 	return defaultOctoTaskRecoveryInterval
+}
+
+func (s *Service) octoTaskStopPollInterval() time.Duration {
+	if s != nil && s.octoStopPollTTL > 0 {
+		return s.octoStopPollTTL
+	}
+	return defaultOctoTaskStopPoll
+}
+
+func (s *Service) subscribeOctoTaskStop(taskID string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	if s == nil || taskID == "" {
+		return ch, func() {}
+	}
+	s.octoTaskStopMu.Lock()
+	if s.octoTaskStopSubs == nil {
+		s.octoTaskStopSubs = make(map[string]map[chan struct{}]struct{})
+	}
+	if s.octoTaskStopSubs[taskID] == nil {
+		s.octoTaskStopSubs[taskID] = make(map[chan struct{}]struct{})
+	}
+	s.octoTaskStopSubs[taskID][ch] = struct{}{}
+	s.octoTaskStopMu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			s.octoTaskStopMu.Lock()
+			defer s.octoTaskStopMu.Unlock()
+			delete(s.octoTaskStopSubs[taskID], ch)
+			if len(s.octoTaskStopSubs[taskID]) == 0 {
+				delete(s.octoTaskStopSubs, taskID)
+			}
+		})
+	}
+}
+
+func (s *Service) notifyOctoTaskStopLocal(taskID string) {
+	if s == nil || taskID == "" {
+		return
+	}
+	s.octoTaskStopMu.Lock()
+	defer s.octoTaskStopMu.Unlock()
+	for ch := range s.octoTaskStopSubs[taskID] {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *Service) publishOctoTaskStopRemote(ctx context.Context, taskID string) {
+	if s == nil || s.redis == nil || taskID == "" || s.stopped.Load() {
+		return
+	}
+	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	if err := s.redis.Publish(pubCtx, RedisChannelOctoTaskStopPrefix+taskID, "1").Err(); err != nil {
+		logger.Warnf(ctx, "[IM] Publish Octo task stop event failed: %v", err)
+	}
+}
+
+// notifyOctoTaskStop wakes local watchers immediately and broadcasts a
+// best-effort Redis Pub/Sub signal to peer replicas. DB stop_requested_at and
+// lease_token remain the sole authoritative write-boundary gate.
+func (s *Service) notifyOctoTaskStop(ctx context.Context, taskID string) {
+	if s == nil || taskID == "" {
+		return
+	}
+	s.notifyOctoTaskStopLocal(taskID)
+	s.publishOctoTaskStopRemote(ctx, taskID)
+}
+
+func (s *Service) ensureOctoTaskStopSubscriber() {
+	if s == nil || s.redis == nil || s.stopped.Load() {
+		return
+	}
+	s.octoStopSubOnce.Do(func() {
+		pubsub := s.redis.PSubscribe(context.Background(), RedisChannelOctoTaskStopPrefix+"*")
+		subCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_, _ = pubsub.Receive(subCtx)
+		cancel()
+		go func() {
+			defer func() { _ = pubsub.Close() }()
+			msgCh := pubsub.Channel()
+			for {
+				select {
+				case <-s.stopCh:
+					return
+				case msg, ok := <-msgCh:
+					if !ok {
+						return
+					}
+					if taskID, ok := strings.CutPrefix(msg.Channel, RedisChannelOctoTaskStopPrefix); ok && taskID != "" {
+						s.notifyOctoTaskStopLocal(taskID)
+					}
+				}
+			}
+		}()
+	})
 }
 
 func (s *Service) newOctoTaskLeaseOwner() string {
@@ -553,6 +654,10 @@ func (s *Service) watchOctoTaskStop(
 	if s == nil || req == nil || req.octoBinding == nil || req.cancel == nil || req.octoBinding.octoLeaseToken == 0 {
 		return
 	}
+	s.ensureOctoTaskStopSubscriber()
+	stopWake, unsubStop := s.subscribeOctoTaskStop(req.octoBinding.teamID())
+	defer unsubStop()
+
 	check := func() bool {
 		probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
@@ -580,12 +685,16 @@ func (s *Service) watchOctoTaskStop(
 	if !check() {
 		return
 	}
-	ticker := time.NewTicker(defaultOctoTaskStopPoll)
+	ticker := time.NewTicker(s.octoTaskStopPollInterval())
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-stopWake:
+			if !check() {
+				return
+			}
 		case <-ticker.C:
 			if !check() {
 				return
@@ -1038,6 +1147,7 @@ func discardQueuedOctoRequest(req *qaRequest, reason string) bool {
 }
 
 func (s *Service) octoTaskRecoveryLoop() {
+	defer s.releaseOctoTaskRecoveryLeader()
 	s.recoverOctoTaskControlsOnce()
 	ticker := time.NewTicker(s.octoTaskRecoveryInterval())
 	defer ticker.Stop()
@@ -1051,9 +1161,54 @@ func (s *Service) octoTaskRecoveryLoop() {
 	}
 }
 
+func (s *Service) octoTaskRecoveryLeaseTTL() time.Duration {
+	ttl := 2 * s.octoTaskRecoveryInterval()
+	if ttl < 200*time.Millisecond {
+		ttl = 200 * time.Millisecond
+	}
+	return ttl
+}
+
+func (s *Service) tryAcquireOctoTaskRecoveryLeader(ctx context.Context) bool {
+	if s == nil || s.redis == nil {
+		return true
+	}
+	owner := s.instanceID
+	if owner == "" {
+		return true
+	}
+	ttl := s.octoTaskRecoveryLeaseTTL()
+	renewed, err := redislock.Renew(ctx, s.redis, RedisKeyOctoTaskRecoveryLeader, owner, ttl)
+	if err == nil && renewed {
+		return true
+	}
+	if err != nil {
+		logger.Warnf(ctx, "[IM] Octo task recovery leader renew failed: %v", err)
+		return false
+	}
+	ok, err := s.redis.SetNX(ctx, RedisKeyOctoTaskRecoveryLeader, owner, ttl).Result()
+	if err != nil {
+		logger.Warnf(ctx, "[IM] Octo task recovery leader election failed: %v", err)
+		return false
+	}
+	return ok
+}
+
+func (s *Service) releaseOctoTaskRecoveryLeader() {
+	if s == nil || s.redis == nil || s.instanceID == "" {
+		return
+	}
+	releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = redislock.Release(releaseCtx, s.redis, RedisKeyOctoTaskRecoveryLeader, s.instanceID)
+}
+
 func (s *Service) recoverOctoTaskControlsOnce() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if !s.tryAcquireOctoTaskRecoveryLeader(ctx) {
+		return
+	}
 	if err := s.RecoverOctoTaskControls(ctx); err != nil && !isOctoTaskStorageMissing(err) {
 		logger.Warnf(ctx, "[IM] Octo task control recovery unavailable: %v", err)
 	}
