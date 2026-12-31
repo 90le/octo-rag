@@ -47,7 +47,11 @@ func (a *Adapter) DeliverManualReply(
 			}
 			return nil
 		}
-		deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(ctx, in, body, "reply", authorize)
+		// Use a dedicated file-journal turn key for this manual reply so it
+		// never collides with an earlier automated turn's octo_file_deliveries.
+		manualFileIn := *in
+		manualFileIn.MessageID = "manual:" + id
+		deliveredName, outcome, fErr := a.deliverOverflowMarkdownFile(ctx, &manualFileIn, body, "reply", authorize)
 		switch outcome {
 		case "sent":
 			leadIn := buildOverflowLeadIn(body, deliveredName, opts)
@@ -67,12 +71,15 @@ func (a *Adapter) DeliverManualReply(
 	var firstReceipt string
 	for i, seg := range segments {
 		if i > 0 {
-			if err := sleepSegmentDelay(ctx); err != nil {
+			if err := a.sleepSegmentDelay(ctx); err != nil {
 				return firstReceipt, err
 			}
 			if _, _, _, _, err := a.checkManualReplyTarget(ctx, target); err != nil {
 				return firstReceipt, err
 			}
+		}
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return firstReceipt, err
 		}
 		payload, _ := nativeReplyPayloadWithOptions(in, kind, seg, i == 0)
 		clientNo := id

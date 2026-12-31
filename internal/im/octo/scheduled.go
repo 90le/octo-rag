@@ -296,7 +296,7 @@ func (a *Adapter) deliverMarkdownReportText(
 	var firstReceipt string
 	for i, seg := range segments {
 		if i > 0 {
-			if err := sleepSegmentDelay(ctx); err != nil {
+			if err := a.sleepSegmentDelay(ctx); err != nil {
 				return firstReceipt, err
 			}
 			if authorize != nil {
@@ -304,6 +304,9 @@ func (a *Adapter) deliverMarkdownReportText(
 					return firstReceipt, err
 				}
 			}
+		}
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return firstReceipt, err
 		}
 		key := clientKeyPrefix + runKey
 		if i > 0 {

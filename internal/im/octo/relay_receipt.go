@@ -151,7 +151,7 @@ func (a *Adapter) sendRelayReceipt(ctx context.Context, in *im.IncomingMessage, 
 			var firstID string
 			for i, seg := range segments {
 				if i > 0 {
-					if err := sleepSegmentDelay(sendCtx); err != nil {
+					if err := a.sleepSegmentDelay(sendCtx); err != nil {
 						return firstID, err
 					}
 					liveScope, aErr := a.AuthorizeExecution(sendCtx, nil, &source)

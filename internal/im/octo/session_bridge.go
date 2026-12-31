@@ -64,9 +64,13 @@ func (a *Adapter) SendSessionBridgeReply(
 		}
 	}
 
+	var quotePayload map[string]json.RawMessage
+	if quoteIn != nil && quoteIn.Extra["octo_card_event_key"] == "" {
+		quotePayload = compactOriginalQuotePayload(quoteIn.Extra["octo_original_payload"])
+	}
 	buildPayload := func(segIdx int, seg string) map[string]any {
 		if quoteIn != nil {
-			p, _ := nativeReplyPayloadWithOptions(quoteIn, channelType, seg, segIdx == 0)
+			p, _ := nativeReplyPayloadWithQuote(quoteIn, channelType, seg, segIdx == 0, quotePayload)
 			return p
 		}
 		if segIdx == 0 {
@@ -90,27 +94,33 @@ func (a *Adapter) SendSessionBridgeReply(
 
 	if len(segments) > octoMaxInlineSegments && a.channelAllowsFileDelivery(ctx) {
 		fileName := overflowMarkdownFilename("reply", body)
-		fileRcpt, sentName, fErr := a.SendSessionBridgeFile(
+		fileRcpt, sentName, outcome, fErr := a.sendSessionBridgeFileWithOutcome(
 			ctx, tenant, targetChannelID, channelType,
 			fileName, []byte(body), "text/markdown; charset=utf-8", quoteInboxInput,
 		)
-		if fErr == nil {
+		switch outcome {
+		case "sent":
 			if sentName == "" {
 				sentName = fileName
 			}
 			segments = []string{buildOverflowLeadIn(body, sentName, opts)}
-		} else if fileRcpt != "" || ctx.Err() != nil {
+		case "unknown":
 			return fileRcpt, fErr
+		default:
+			// Definite pre-send failure (e.g. presign unavailable): fall back to full segments.
 		}
-		// Pre-send failure (e.g. presign unavailable): fall back to full segments.
 	}
 
+	batchID := uuid.NewString()
 	var firstReceipt string
 	for i, seg := range segments {
 		if i > 0 {
-			if err := sleepSegmentDelay(ctx); err != nil {
+			if err := a.sleepSegmentDelay(ctx); err != nil {
 				return firstReceipt, err
 			}
+		}
+		if err := im.CheckPlatformWrite(ctx); err != nil {
+			return firstReceipt, err
 		}
 
 		payload := buildPayload(i, seg)
@@ -118,7 +128,10 @@ func (a *Adapter) SendSessionBridgeReply(
 		var response struct {
 			ID json.RawMessage `json:"message_id"`
 		}
-		clientNo := "web:" + uuid.NewString()
+		clientNo := "web:" + batchID
+		if len(segments) > 1 {
+			clientNo = "web:" + batchID + ":p" + strconv.Itoa(i+1)
+		}
 		if err := a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
 			"channel_id":    targetChannelID,
 			"channel_type":  channelType,
@@ -128,6 +141,9 @@ func (a *Adapter) SendSessionBridgeReply(
 			return firstReceipt, err
 		}
 		rcpt := wire.ReadID(response.ID)
+		if rcpt == "" {
+			return firstReceipt, errors.New("missing Octo delivery acknowledgement")
+		}
 		if firstReceipt == "" {
 			firstReceipt = rcpt
 		}
@@ -168,14 +184,36 @@ func (a *Adapter) SendSessionBridgeFile(
 	contentType string,
 	quoteInboxInput string,
 ) (string, string, error) {
+	rcpt, sentName, _, err := a.sendSessionBridgeFileWithOutcome(
+		ctx, tenant, targetChannelID, channelType, fileName, data, contentType, quoteInboxInput,
+	)
+	return rcpt, sentName, err
+}
+
+// sendSessionBridgeFileWithOutcome separates definite pre-send failures
+// ("failed") from post-upload / post-sendMessage ambiguity ("unknown") so
+// callers never duplicate an uncertain file delivery as full text segments.
+func (a *Adapter) sendSessionBridgeFileWithOutcome(
+	ctx context.Context,
+	tenant uint64,
+	targetChannelID string,
+	channelType int,
+	fileName string,
+	data []byte,
+	contentType string,
+	quoteInboxInput string,
+) (string, string, string, error) {
 	if a.db == nil || a.tenantID != tenant {
-		return "", "", errors.New("octo channel mismatch")
+		return "", "", "failed", errors.New("octo channel mismatch")
 	}
 	if targetChannelID == "" || (channelType != 1 && channelType != 2 && channelType != 5) {
-		return "", "", errors.New("invalid octo return target")
+		return "", "", "failed", errors.New("invalid octo return target")
 	}
 	if len(data) == 0 || len(data) > maxGeneratedFileBytes {
-		return "", "", errors.New("file empty or exceeds 20MB limit")
+		return "", "", "failed", errors.New("file empty or exceeds 20MB limit")
+	}
+	if err := im.CheckPlatformWrite(ctx); err != nil {
+		return "", "", "failed", err
 	}
 	cleanName := sanitizeBridgeFilename(fileName)
 	ext := strings.ToLower(path.Ext(cleanName))
@@ -206,7 +244,7 @@ func (a *Adapter) SendSessionBridgeFile(
 		if errors.Is(err, errUnsupportedFileType) && ext != ".zip" {
 			zipName, zipBytes, zErr := zipGeneratedFile(cleanName, data)
 			if zErr != nil {
-				return "", "", zErr
+				return "", "", "failed", zErr
 			}
 			sendName = zipName
 			sendBytes = zipBytes
@@ -214,17 +252,17 @@ func (a *Adapter) SendSessionBridgeFile(
 			signed, err = presign(sendName, len(sendBytes), sendCT)
 		}
 		if err != nil {
-			return "", "", err
+			return "", "", "failed", err
 		}
 	}
 
 	if signed.Method != http.MethodPut || !validFileURL(signed.UploadURL, true) ||
 		!validFileURL(signed.DownloadURL, false) {
-		return "", "", errors.New("invalid Octo presigned upload URL")
+		return "", "", "failed", errors.New("invalid Octo presigned upload URL")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, signed.UploadURL, bytes.NewReader(sendBytes))
 	if err != nil {
-		return "", "", err
+		return "", "", "failed", err
 	}
 	req.ContentLength = int64(len(sendBytes))
 	req.Header.Set("Content-Type", signed.ContentType)
@@ -237,12 +275,12 @@ func (a *Adapter) SendSessionBridgeFile(
 	storageClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := storageClient.Do(req)
 	if err != nil {
-		return "", "", err
+		return "", sendName, "unknown", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", errors.New("octo file upload failed with HTTP " + strconv.Itoa(resp.StatusCode))
+		return "", sendName, "unknown", errors.New("octo file upload failed with HTTP " + strconv.Itoa(resp.StatusCode))
 	}
 
 	payload := map[string]any{
@@ -275,9 +313,13 @@ func (a *Adapter) SendSessionBridgeFile(
 		"client_msg_no": "webfile:" + uuid.NewString(),
 		"payload":       payload,
 	}, &result); err != nil {
-		return "", sendName, err
+		return "", sendName, "unknown", err
 	}
-	return wire.ReadID(result.ID), sendName, nil
+	rcpt := wire.ReadID(result.ID)
+	if rcpt == "" {
+		return "", sendName, "unknown", errors.New("missing Octo file delivery acknowledgement")
+	}
+	return rcpt, sendName, "sent", nil
 }
 
 func sanitizeBridgeFilename(name string) string {

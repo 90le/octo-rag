@@ -692,5 +692,11 @@ func (a *Adapter) markExhaustedReplies(ctx context.Context) {
 	_ = a.db.WithContext(ctx).Model(&Inbox{}).
 		Where("tenant_id = ? AND channel_id = ? AND state = ? AND updated_at < ?", a.tenantID, a.channelID, "relay_unknown", time.Now().Add(-time.Minute)).
 		Updates(map[string]any{"state": "failed", "updated_at": time.Now()}).Error
-	_ = a.db.WithContext(ctx).Model(&Inbox{}).Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts >= ? AND input NOT LIKE ?", a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%").Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
+	q := a.db.WithContext(ctx).Model(&Inbox{}).
+		Where("tenant_id = ? AND channel_id = ? AND state = ? AND attempts >= ? AND input NOT LIKE ?",
+			a.tenantID, a.channelID, "reply_pending", 3, "%"+nativeAckKey+"%")
+	if active := a.activeDeliveryIDs(); len(active) > 0 {
+		q = q.Where("message_id NOT IN ?", active)
+	}
+	_ = q.Updates(map[string]any{"state": "failed", "error_code": "delivery_retry_exhausted", "updated_at": time.Now()}).Error
 }

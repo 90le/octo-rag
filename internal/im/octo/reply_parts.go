@@ -2,6 +2,8 @@ package octo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,8 @@ const (
 	replyPlanKey  = "octo_reply_plan_v1"
 )
 
+var errReplyDeliveryUncertain = errors.New("octo multi-segment reply delivery outcome uncertain")
+
 type replyParts struct {
 	source       im.IncomingMessage
 	attempt, cut int
@@ -31,15 +35,20 @@ type replyParts struct {
 }
 
 type persistedReplyPlan struct {
-	Segments []string `json:"segments"`
-	Ack      int      `json:"ack"`
-	FileSent string   `json:"file_sent,omitempty"`
-	Suffixes []string `json:"suffixes,omitempty"`
-	Mentions []bool   `json:"mentions,omitempty"`
+	Mode      string   `json:"mode,omitempty"` // "chunks", "file", or "parts"
+	Segments  []string `json:"segments"`
+	Ack       int      `json:"ack"`
+	UnknownAt int      `json:"unknown_at"` // -1 when none; >= 0 when segment outcome is uncertain
+	FileSent  string   `json:"file_sent,omitempty"`
+	Suffixes  []string `json:"suffixes,omitempty"`
+	Mentions  []bool   `json:"mentions,omitempty"`
 }
 
 func (p persistedReplyPlan) valid() bool {
 	if len(p.Segments) == 0 || p.Ack < 0 || p.Ack > len(p.Segments) {
+		return false
+	}
+	if p.UnknownAt < -1 || p.UnknownAt >= len(p.Segments) {
 		return false
 	}
 	if len(p.Suffixes) > 0 && len(p.Suffixes) != len(p.Segments) {
@@ -228,7 +237,8 @@ func (a *Adapter) protectedContactTokens(ctx context.Context, in *im.IncomingMes
 func (a *Adapter) replySplitOptions(in *im.IncomingMessage, kind int, protected []string) octoSplitOptions {
 	maxBytes := octoHardMaxPayloadBytes
 	if len(protected) > 0 {
-		// Reserve headroom for up to 5 contact mention entities appended after splitting.
+		// Reserve headroom for optional contact mention entities appended after
+		// splitting; contactEntities() also enforces the hard byte cap directly.
 		maxBytes -= 512
 	}
 	return octoSplitOptions{
@@ -236,10 +246,7 @@ func (a *Adapter) replySplitOptions(in *im.IncomingMessage, kind int, protected 
 		MaxRunes:        octoHardMaxContentRunes,
 		MaxPayloadBytes: maxBytes,
 		ProtectedTokens: protected,
-		BuildPayload: func(segIndex int, text string) map[string]any {
-			p, _ := nativeReplyPayloadWithOptions(in, kind, text, segIndex == 0)
-			return p
-		},
+		BuildPayload:    precomputedReplyBuilder(in, kind, true),
 	}
 }
 
@@ -278,7 +285,9 @@ func (a *Adapter) channelAllowsFileDelivery(ctx context.Context) bool {
 }
 
 // deliverOverflowMarkdownFile uploads and sends fullContent as a deterministic
-// .md attachment (auto-zipping if Octo rejects .md). It returns outcome:
+// .md attachment (auto-zipping if Octo rejects .md). It checks the durable
+// file journal first so a crash after the file reached "sent" recovers cleanly
+// without re-uploading. Return outcomes:
 //   - "sent": confirmed delivered (or already confirmed in journal)
 //   - "failed": definite pre-send failure; safe to fall back to text segments
 //   - "denied": authorization revoked; caller must fail closed
@@ -289,6 +298,20 @@ func (a *Adapter) deliverOverflowMarkdownFile(
 	fullContent, prefix string,
 	authorize func() error,
 ) (deliveredName, outcome string, err error) {
+	name := overflowMarkdownFilename(prefix, fullContent)
+	data := []byte(fullContent)
+	sum := sha256.Sum256(data)
+	contentHash := hex.EncodeToString(sum[:])
+
+	if journal := a.fileDeliveryStore(); journal != nil && in != nil {
+		turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
+		if foundName, _, ok, cErr := journal.confirmedFile(ctx, turn, name, contentHash); cErr != nil {
+			return "", "unknown", cErr
+		} else if ok {
+			return foundName, "sent", nil
+		}
+	}
+
 	fileCtx := ctx
 	if st := octoTurnStateFromContext(fileCtx); st == nil || st.fileDeliveryOwner == "" {
 		fileCtx, err = a.startFileDeliveryTurn(fileCtx, in.MessageID)
@@ -296,8 +319,6 @@ func (a *Adapter) deliverOverflowMarkdownFile(
 			return "", "failed", err
 		}
 	}
-	name := overflowMarkdownFilename(prefix, fullContent)
-	data := []byte(fullContent)
 	err = a.sendGeneratedFile(fileCtx, in, name, data, "text/markdown; charset=utf-8", authorize)
 	if err == nil {
 		return name, "sent", nil
@@ -349,6 +370,11 @@ func (a *Adapter) buildSegmentPlan(
 	if json.Unmarshal([]byte(row.Input), &src) != nil {
 		return none, false, im.ErrScopeDenied
 	}
+	// Never hijack a persisted legacy 2-part SendReplyParts retry into a new
+	// multi-segment plan; let replyPlan/deliverParts resume part 2 cleanly.
+	if src.Extra[replyCutKey] != "" {
+		return none, false, nil
+	}
 	kind, err := strconv.Atoi(src.Extra["octo_channel_type"])
 	if err != nil || (kind != 1 && kind != 2 && kind != 5) {
 		return none, false, nil
@@ -370,26 +396,32 @@ func (a *Adapter) buildSegmentPlan(
 		if json.Unmarshal([]byte(rawPlan), &persisted) != nil || !persisted.valid() {
 			return none, false, im.ErrScopeDenied
 		}
+		if persisted.UnknownAt >= 0 {
+			return none, false, errReplyDeliveryUncertain
+		}
+		// Preserve the frozen delivery mode across retries: a "parts" plan never
+		// switches to file mode, and "file" only retries if FileSent is not yet set.
+		tryOverflow := persisted.Mode == "file" && persisted.FileSent == "" && persisted.Ack == 0 &&
+			a.canOverflowToMarkdownFile(&src, scope, private)
 		return segmentPlan{
 			source:      src,
 			attempt:     row.Attempts + 1,
 			authority:   row.Authority,
 			persisted:   persisted,
 			planJSON:    rawPlan,
-			tryOverflow: cut == 0 && persisted.FileSent == "" && persisted.Ack == 0 && len(persisted.Segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&src, scope, private),
+			tryOverflow: tryOverflow,
 			opts:        opts,
 			contacts:    contacts,
 		}, true, nil
 	}
 
-	// Only create a new plan from processing state (or non-cut retry if oversized).
 	if row.State != "processing" && row.State != "reply_pending" {
 		return none, false, nil
 	}
 
-	if cut > 0 {
+	if cut > 0 && src.Extra["octo_card_event_key"] == "" {
 		// Check whether both parts of SendReplyParts fit in single segments.
-		if cut >= len(answer)-2 || answer[cut:cut+2] != "\n\n" || src.Extra["octo_card_event_key"] != "" {
+		if cut >= len(answer)-2 || answer[cut:cut+2] != "\n\n" {
 			return none, false, nil
 		}
 		p1, p2 := "[1/2] "+answer[:cut], "[2/2] "+answer[cut+2:]
@@ -400,14 +432,13 @@ func (a *Adapter) buildSegmentPlan(
 		segs1 := splitOctoSegments(p1, opts)
 		optsPart2 := opts
 		optsPart2.BuildPayload = func(_ int, text string) map[string]any {
-			p, _ := nativeReplyPayloadWithOptions(&src, kind, text, false)
-			return p
+			return opts.BuildPayload(1, text) // continuation mention=false, same cached quote
 		}
 		segs2 := splitOctoSegments(p2, optsPart2)
 		all := make([]string, 0, len(segs1)+len(segs2))
 		all = append(all, segs1...)
 		all = append(all, segs2...)
-		persisted := persistedReplyPlan{Segments: all, Ack: 0}
+		persisted := persistedReplyPlan{Mode: "parts", Segments: all, Ack: 0, UnknownAt: -1}
 		raw, mErr := json.Marshal(persisted)
 		if mErr != nil {
 			return none, false, mErr
@@ -428,7 +459,12 @@ func (a *Adapter) buildSegmentPlan(
 	if len(segments) <= 1 {
 		return none, false, nil
 	}
-	persisted := persistedReplyPlan{Segments: segments, Ack: 0}
+	wantOverflow := cut == 0 && len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&src, scope, private)
+	mode := "chunks"
+	if wantOverflow {
+		mode = "file"
+	}
+	persisted := persistedReplyPlan{Mode: mode, Segments: segments, Ack: 0, UnknownAt: -1}
 	raw, mErr := json.Marshal(persisted)
 	if mErr != nil {
 		return none, false, mErr
@@ -439,7 +475,7 @@ func (a *Adapter) buildSegmentPlan(
 		authority:   row.Authority,
 		persisted:   persisted,
 		planJSON:    string(raw),
-		tryOverflow: len(segments) > octoMaxInlineSegments && a.canOverflowToMarkdownFile(&src, scope, private),
+		tryOverflow: wantOverflow,
 		opts:        opts,
 		contacts:    contacts,
 	}, true, nil
@@ -479,6 +515,21 @@ func (a *Adapter) updatePersistedReplyPlan(ctx context.Context, p *segmentPlan, 
 	return errors.New("octo reply plan metadata changed repeatedly")
 }
 
+func (a *Adapter) markSegmentUnknown(ctx context.Context, p *segmentPlan, segIndex int) {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	next := p.persisted
+	next.UnknownAt = segIndex
+	_ = a.updatePersistedReplyPlan(writeCtx, p, next)
+	_ = a.inboxQuery(writeCtx, p.source.MessageID).
+		Where("state = ? AND attempts = ?", "reply_pending", p.attempt).
+		Updates(map[string]any{
+			"state":      "failed",
+			"error_code": "delivery_uncertain",
+			"updated_at": time.Now(),
+		}).Error
+}
+
 func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer string) (sendErr error) {
 	in := &p.source
 	defer func() {
@@ -490,6 +541,10 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 			}).Error
 		}
 	}()
+
+	if p.persisted.UnknownAt >= 0 {
+		return errReplyDeliveryUncertain
+	}
 
 	// Extreme overflow (> 5 segments): upload and send .md attachment first when
 	// allow_file_delivery is enabled; fall back to full text segments on pre-send failure.
@@ -509,11 +564,13 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 		case "sent":
 			leadIn := buildOverflowLeadIn(answer, deliveredName, p.opts)
 			nextPlan := persistedReplyPlan{
-				Segments: []string{leadIn},
-				Ack:      0,
-				FileSent: deliveredName,
-				Suffixes: []string{":reply:lead"},
-				Mentions: []bool{true},
+				Mode:      "file",
+				Segments:  []string{leadIn},
+				Ack:       0,
+				UnknownAt: -1,
+				FileSent:  deliveredName,
+				Suffixes:  []string{":reply:lead"},
+				Mentions:  []bool{true},
 			}
 			if uErr := a.updatePersistedReplyPlan(ctx, p, nextPlan); uErr != nil {
 				return uErr
@@ -522,17 +579,20 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 			withholdErr := a.failRevokedInbox(ctx, in.MessageID)
 			return errors.Join(im.ErrScopeDenied, withholdErr)
 		case "unknown":
-			a.recordReplyFailure(ctx, in.MessageID, "delivery_uncertain")
+			a.markSegmentUnknown(ctx, p, 0)
 			return err
 		default:
-			// Definite pre-send failure: seamlessly fall through to full multi-segment text.
+			// Definite pre-send failure: freeze mode to chunks and fall through.
+			nextPlan := p.persisted
+			nextPlan.Mode = "chunks"
+			_ = a.updatePersistedReplyPlan(ctx, p, nextPlan)
 		}
 	}
 
 	startAck := p.persisted.Ack
 	for i := startAck; i < len(p.persisted.Segments); i++ {
 		if i > startAck {
-			if err := sleepSegmentDelay(ctx); err != nil {
+			if err := a.sleepSegmentDelay(ctx); err != nil {
 				return err
 			}
 		}
@@ -560,7 +620,7 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 		if row.Authority != p.authority || row.Reply != answer ||
 			json.Unmarshal([]byte(row.Input), &current) != nil ||
 			json.Unmarshal([]byte(current.Extra[replyPlanKey]), &storedPlan) != nil ||
-			storedPlan.Ack != i || len(storedPlan.Segments) != len(p.persisted.Segments) {
+			storedPlan.Ack != i || storedPlan.UnknownAt >= 0 || len(storedPlan.Segments) != len(p.persisted.Segments) {
 			return im.ErrScopeDenied
 		}
 		seg := p.persisted.Segments[i]
@@ -570,6 +630,11 @@ func (a *Adapter) deliverSegmentPlan(ctx context.Context, p *segmentPlan, answer
 			if errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil {
 				withholdErr := a.failRevokedInbox(ctx, in.MessageID)
 				return errors.Join(err, withholdErr)
+			}
+			// Only a definite server rejection (e.g. 429/400) may later resume
+			// from Ack; unknown transport outcomes stop fail-closed without retry.
+			if ctx.Err() == nil && replyFailureCode(err) != replySendRejected {
+				a.markSegmentUnknown(ctx, p, i)
 			}
 			return err
 		}

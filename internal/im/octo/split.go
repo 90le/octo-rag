@@ -38,14 +38,23 @@ const (
 	// octoOverflowLeadPreviewRunes bounds the opening excerpt shown in the
 	// lead-in text message accompanying an overflow .md attachment.
 	octoOverflowLeadPreviewRunes = 500
+	// octoDefaultSegmentDelay throttles consecutive multi-segment sends to
+	// avoid octo-server Bot UID rate-limit (HTTP 429) bursts.
+	octoDefaultSegmentDelay = 150 * time.Millisecond
 )
 
-// octoSegmentDelay throttles consecutive multi-segment sends to reduce
-// octo-server Bot UID rate-limit (HTTP 429) bursts. Tests may override it.
-var octoSegmentDelay = 150 * time.Millisecond
+func (a *Adapter) setSegmentDelayForTest(d time.Duration) {
+	if a == nil {
+		return
+	}
+	a.segmentDelayOverride = &d
+}
 
-func sleepSegmentDelay(ctx context.Context) error {
-	d := octoSegmentDelay
+func (a *Adapter) sleepSegmentDelay(ctx context.Context) error {
+	d := octoDefaultSegmentDelay
+	if a != nil && a.segmentDelayOverride != nil {
+		d = *a.segmentDelayOverride
+	}
 	if d <= 0 {
 		return ctx.Err()
 	}
@@ -122,8 +131,31 @@ func truncateOctoRunes(s string, maxRunes int) string {
 	return s
 }
 
+func encodedPayloadBytes(payload map[string]any) int {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return octoHardMaxPayloadBytes + 1
+	}
+	return len(raw)
+}
+
 func nativeReplyPayload(in *im.IncomingMessage, kind int, text string) (map[string]any, string) {
 	return nativeReplyPayloadWithOptions(in, kind, text, true)
+}
+
+func buildReplyQuoteObject(in *im.IncomingMessage, original map[string]json.RawMessage) map[string]any {
+	if in == nil || in.Extra["octo_card_event_key"] != "" || !wire.DecimalID(in.Extra["octo_message_id"]) {
+		return nil
+	}
+	quote := map[string]any{
+		"message_id": in.Extra["octo_message_id"],
+		"from_uid":   in.UserID,
+		"from_name":  in.UserName,
+	}
+	if len(original) > 0 {
+		quote["payload"] = original
+	}
+	return quote
 }
 
 // nativeReplyPayloadWithOptions builds an Octo type=1 text payload. When
@@ -135,6 +167,20 @@ func nativeReplyPayloadWithOptions(
 	kind int,
 	text string,
 	includeMention bool,
+) (map[string]any, string) {
+	var original map[string]json.RawMessage
+	if in != nil && in.Extra["octo_card_event_key"] == "" {
+		original = compactOriginalQuotePayload(in.Extra["octo_original_payload"])
+	}
+	return nativeReplyPayloadWithQuote(in, kind, text, includeMention, original)
+}
+
+func nativeReplyPayloadWithQuote(
+	in *im.IncomingMessage,
+	kind int,
+	text string,
+	includeMention bool,
+	original map[string]json.RawMessage,
 ) (map[string]any, string) {
 	if in != nil && in.PrivateOriginalReply() {
 		return map[string]any{"type": 1, "content": im.PrivateOriginalNotice}, im.PrivateOriginalNotice
@@ -150,19 +196,24 @@ func nativeReplyPayloadWithOptions(
 		payload["mention"] = map[string]any{"uids": []string{in.UserID}, "entities": []wire.Entity{entity}}
 	}
 	payload["content"] = text
-	// Card responses have no user-authored message to quote.
-	if in != nil && in.Extra["octo_card_event_key"] == "" && wire.DecimalID(in.Extra["octo_message_id"]) {
-		quote := map[string]any{
-			"message_id": in.Extra["octo_message_id"],
-			"from_uid":   in.UserID,
-			"from_name":  in.UserName,
-		}
-		if original := compactOriginalQuotePayload(in.Extra["octo_original_payload"]); len(original) > 0 {
-			quote["payload"] = original
-		}
+	if quote := buildReplyQuoteObject(in, original); quote != nil {
 		payload["reply"] = quote
 	}
 	return payload, text
+}
+
+// precomputedReplyBuilder caches the parsed/compacted original quote payload so
+// repeated fits() probes during binary search do not re-parse JSON.
+func precomputedReplyBuilder(in *im.IncomingMessage, kind int, mentionFirstOnly bool) func(int, string) map[string]any {
+	var original map[string]json.RawMessage
+	if in != nil && in.Extra["octo_card_event_key"] == "" {
+		original = compactOriginalQuotePayload(in.Extra["octo_original_payload"])
+	}
+	return func(segIndex int, text string) map[string]any {
+		includeMention := !mentionFirstOnly || segIndex == 0
+		p, _ := nativeReplyPayloadWithQuote(in, kind, text, includeMention, original)
+		return p
+	}
 }
 
 type octoSplitOptions struct {
@@ -209,11 +260,7 @@ func (o octoSplitOptions) fits(segIndex int, text string) bool {
 			return false
 		}
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return false
-	}
-	return len(raw) <= o.MaxPayloadBytes
+	return encodedPayloadBytes(payload) <= o.MaxPayloadBytes
 }
 
 // SplitOctoMessage splits long Markdown/text content into tidy segments that
@@ -492,6 +539,21 @@ func splitOversizedCodeBlock(blk mdBlock, startIdx int, opts octoSplitOptions) [
 		}
 		return blk.opener + "\n" + body + "\n" + blk.fence
 	}
+	// If the fence wrapper itself cannot leave safe room for content (e.g. a
+	// pathological multi-thousand-character info string), degrade to plain
+	// paragraph/line splitting so original text is preserved under hard caps.
+	overheadRunes := utf8.RuneCountInString(blk.opener) + 1 + 1 + utf8.RuneCountInString(blk.fence)
+	if overheadRunes+16 > opts.TargetRunes || !opts.fits(startIdx, wrap("x")) {
+		return splitOversizedParagraphBlock(blk.raw, startIdx, opts)
+	}
+	if len(blk.codeLines) == 0 {
+		empty := wrap("")
+		if opts.fits(startIdx, empty) {
+			return []string{empty}
+		}
+		return splitOversizedParagraphBlock(blk.raw, startIdx, opts)
+	}
+
 	var parts []string
 	cur := ""
 	segIdx := startIdx
@@ -521,29 +583,39 @@ func splitOversizedCodeBlock(blk mdBlock, startIdx int, opts octoSplitOptions) [
 			}
 		}
 		// Single ultra-long line inside a fenced code block.
+		if !opts.fits(segIdx, wrap("x")) {
+			return splitOversizedParagraphBlock(blk.raw, startIdx, opts)
+		}
 		wrappedOpts := opts
 		wrappedOpts.BuildPayload = func(i int, s string) map[string]any {
 			return opts.BuildPayload(i, wrap(s))
 		}
-		overheadRunes := utf8.RuneCountInString(blk.opener) + 1 + 1 + utf8.RuneCountInString(blk.fence)
-		if wrappedOpts.TargetRunes > overheadRunes+16 {
-			wrappedOpts.TargetRunes -= overheadRunes
-		}
+		wrappedOpts.TargetRunes = opts.TargetRunes - overheadRunes
 		lineParts := splitOversizedLine(line, segIdx, wrappedOpts)
 		for _, lp := range lineParts {
-			parts = append(parts, wrap(lp))
+			wrapped := wrap(lp)
+			if !opts.fits(segIdx, wrapped) {
+				// Defensive fallback: never emit an oversized fenced piece.
+				plain := splitOversizedLine(wrapped, segIdx, opts)
+				parts = append(parts, plain...)
+				segIdx += len(plain)
+				continue
+			}
+			parts = append(parts, wrapped)
 			segIdx++
 		}
 	}
 	flush()
 	if len(parts) == 0 {
-		return []string{wrap("")}
+		return splitOversizedParagraphBlock(blk.raw, startIdx, opts)
 	}
 	return parts
 }
 
 func splitOversizedTableBlock(blk mdBlock, startIdx int, opts octoSplitOptions) []string {
-	if len(blk.tableRows) == 0 {
+	// If the table header + separator alone does not fit, degrade the entire
+	// table to plain paragraph/line splitting so header & all rows stay intact.
+	if len(blk.tableRows) == 0 || !opts.fits(startIdx, blk.tableHeader) {
 		return splitOversizedParagraphBlock(blk.raw, startIdx, opts)
 	}
 	var parts []string
@@ -576,8 +648,12 @@ func splitOversizedTableBlock(blk mdBlock, startIdx int, opts octoSplitOptions) 
 				continue
 			}
 		}
-		// Header + single row exceeds budget: emit row via plain line splitter.
-		if len(parts) == 0 && !hasRow && opts.fits(segIdx, blk.tableHeader) {
+		// Header + single row exceeds budget: emit header first if not yet emitted,
+		// then split the oversized row cleanly without ever dropping the header.
+		if len(parts) == 0 && !hasRow {
+			if !opts.fits(segIdx, blk.tableHeader) {
+				return splitOversizedParagraphBlock(blk.raw, startIdx, opts)
+			}
 			parts = append(parts, blk.tableHeader)
 			segIdx++
 		}
@@ -680,10 +756,10 @@ func adjustForProtected(cut int, ranges []byteRange) int {
 	return cut
 }
 
-// splitOversizedLine splits a single long line using binary search over UTF-8
-// rune offsets so every emitted piece strictly satisfies opts.fits(segIdx, s),
-// preferring sentence punctuation or whitespace boundaries while keeping
-// protected tokens (like @contact) intact.
+// splitOversizedLine splits a single long line using binary search over a
+// bounded prefix of UTF-8 rune offsets so work stays O(N) and every emitted
+// piece strictly satisfies opts.fits(segIdx, s), preferring sentence
+// punctuation or whitespace boundaries while keeping protected tokens intact.
 func splitOversizedLine(line string, startIdx int, opts octoSplitOptions) []string {
 	var parts []string
 	rest := line
@@ -694,16 +770,26 @@ func splitOversizedLine(line string, startIdx int, opts octoSplitOptions) []stri
 			parts = append(parts, rest)
 			break
 		}
-		// Collect valid UTF-8 rune start offsets (plus len(rest)).
-		offsets := make([]int, 0, utf8.RuneCountInString(rest)+1)
+		// Only scan at most TargetRunes+1 runes per iteration (O(N) total).
+		maxWindowRunes := opts.TargetRunes
+		if maxWindowRunes <= 0 {
+			maxWindowRunes = octoSegmentTargetRunes
+		}
+		offsets := make([]int, 0, maxWindowRunes+2)
+		windowEnd := len(rest)
 		for idx := range rest {
+			if len(offsets) > maxWindowRunes {
+				windowEnd = idx
+				break
+			}
 			offsets = append(offsets, idx)
 		}
-		offsets = append(offsets, len(rest))
+		offsets = append(offsets, windowEnd)
 
-		// Binary search largest rune index hi >= 1 where rest[:offsets[hi]] fits.
+		// Binary search largest rune index best >= 1 where rest[:offsets[best]] fits.
+		// Start at best = 0 so a 1-rune prefix that still violates fits() is detected.
 		lo, hi := 1, len(offsets)-1
-		best := 1
+		best := 0
 		for lo <= hi {
 			mid := (lo + hi) / 2
 			if opts.fits(segIdx, rest[:offsets[mid]]) {
@@ -714,16 +800,18 @@ func splitOversizedLine(line string, startIdx int, opts octoSplitOptions) []stri
 			}
 		}
 
-		maxCut := offsets[best]
-		protected := findProtectedRanges(rest, opts.ProtectedTokens)
-		cut := chooseNaturalCut(rest, maxCut, protected)
-		if cut <= 0 || cut > len(rest) {
-			cut = maxCut
-		}
-		// Always advance by at least 1 rune to guarantee termination.
-		if cut <= 0 {
-			_, size := utf8.DecodeRuneInString(rest)
-			cut = size
+		var cut int
+		if best > 0 {
+			maxCut := offsets[best]
+			protected := findProtectedRanges(rest[:windowEnd], opts.ProtectedTokens)
+			cut = chooseNaturalCut(rest, maxCut, protected)
+			if cut <= 0 || cut > maxCut {
+				cut = maxCut
+			}
+		} else {
+			// Degenerate overhead where even 1 rune exceeds budget: advance 1 rune
+			// to guarantee termination without infinite loops.
+			_, cut = utf8.DecodeRuneInString(rest)
 		}
 
 		piece := strings.TrimRight(rest[:cut], " \t")
@@ -787,7 +875,8 @@ func overflowMarkdownFilename(prefix, content string) string {
 
 // buildOverflowLeadIn creates a concise single-segment summary message that
 // accompanies an overflow .md attachment so the user immediately sees the
-// opening context plus the exact delivered attachment name.
+// opening context plus the exact delivered attachment name. Only the leading
+// window is inspected so multi-dozen-KiB replies stay O(1).
 func buildOverflowLeadIn(fullText, deliveredName string, opts octoSplitOptions) string {
 	opts = opts.normalized()
 	totalRunes := utf8.RuneCountInString(strings.TrimSpace(fullText))
@@ -802,12 +891,15 @@ func buildOverflowLeadIn(fullText, deliveredName string, opts octoSplitOptions) 
 		return strings.TrimPrefix(footer, "\n\n---\n")
 	}
 
+	// Bound the text fed into splitOctoSegments to avoid splitting the entire
+	// document when only segment 0 is needed.
+	headSample := truncateOctoRunes(trimmed, previewTarget+400)
 	previewOpts := opts
 	previewOpts.TargetRunes = previewTarget
 	previewOpts.BuildPayload = func(i int, s string) map[string]any {
 		return opts.BuildPayload(i, s+footer)
 	}
-	parts := splitOctoSegments(trimmed, previewOpts)
+	parts := splitOctoSegments(headSample, previewOpts)
 	if len(parts) == 0 {
 		return strings.TrimPrefix(footer, "\n\n---\n")
 	}
@@ -815,6 +907,5 @@ func buildOverflowLeadIn(fullText, deliveredName string, opts octoSplitOptions) 
 	if opts.fits(0, candidate) {
 		return candidate
 	}
-	fallback := strings.TrimPrefix(footer, "\n\n---\n")
-	return fallback
+	return strings.TrimPrefix(footer, "\n\n---\n")
 }

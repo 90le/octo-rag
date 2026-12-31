@@ -58,6 +58,46 @@ type Adapter struct {
 	fileJournal            fileDeliveryJournal // optional test seam; production uses the database
 	artifactCleanupMu      sync.RWMutex
 	deliveredArtifactClean func(context.Context, string, types.MessageArtifact) error
+	activeDeliveriesMu     sync.Mutex
+	activeDeliveries       map[string]int
+	segmentDelayOverride   *time.Duration
+}
+
+func (a *Adapter) beginActiveDelivery(messageID string) func() {
+	if a == nil || messageID == "" {
+		return func() {}
+	}
+	a.activeDeliveriesMu.Lock()
+	if a.activeDeliveries == nil {
+		a.activeDeliveries = map[string]int{}
+	}
+	a.activeDeliveries[messageID]++
+	a.activeDeliveriesMu.Unlock()
+	return func() {
+		a.activeDeliveriesMu.Lock()
+		if a.activeDeliveries[messageID] <= 1 {
+			delete(a.activeDeliveries, messageID)
+		} else {
+			a.activeDeliveries[messageID]--
+		}
+		a.activeDeliveriesMu.Unlock()
+	}
+}
+
+func (a *Adapter) activeDeliveryIDs() []string {
+	if a == nil {
+		return nil
+	}
+	a.activeDeliveriesMu.Lock()
+	defer a.activeDeliveriesMu.Unlock()
+	if len(a.activeDeliveries) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(a.activeDeliveries))
+	for id := range a.activeDeliveries {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func (a *Adapter) AuthorizeExecution(ctx context.Context, channel *im.IMChannel, msg *im.IncomingMessage) (*im.ExecutionScope, error) {
@@ -445,6 +485,10 @@ func (a *Adapter) sendReply(ctx context.Context, in *im.IncomingMessage, reply *
 			return err
 		}
 	}
+	if a.db != nil {
+		endActive := a.beginActiveDelivery(in.MessageID)
+		defer endActive()
+	}
 	if useSegPlan {
 		if err := a.deliverSegmentPlan(ctx, &segPlan, reply.Content); err != nil {
 			return err
@@ -514,7 +558,7 @@ func (a *Adapter) sendStatelessSegments(ctx context.Context, in *im.IncomingMess
 	}
 	for i, seg := range segments {
 		if i > 0 {
-			if err := sleepSegmentDelay(ctx); err != nil {
+			if err := a.sleepSegmentDelay(ctx); err != nil {
 				return err
 			}
 		}

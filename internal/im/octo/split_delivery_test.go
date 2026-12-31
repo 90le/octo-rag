@@ -2,6 +2,8 @@ package octo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/im"
@@ -23,13 +26,6 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
-
-func noSegmentDelay(t *testing.T) {
-	t.Helper()
-	prev := octoSegmentDelay
-	octoSegmentDelay = 0
-	t.Cleanup(func() { octoSegmentDelay = prev })
-}
 
 func TestSplitOctoSegmentsDualLimitsAndMarkdownStructures(t *testing.T) {
 	t.Run("short text returned verbatim", func(t *testing.T) {
@@ -48,10 +44,7 @@ func TestSplitOctoSegmentsDualLimitsAndMarkdownStructures(t *testing.T) {
 			},
 		}
 		opts := octoSplitOptions{
-			BuildPayload: func(segIndex int, s string) map[string]any {
-				p, _ := nativeReplyPayloadWithOptions(in, 2, s, segIndex == 0)
-				return p
-			},
+			BuildPayload: precomputedReplyBuilder(in, 2, true),
 		}
 		segs := splitOctoSegments(text, opts)
 		require.GreaterOrEqual(t, len(segs), 2)
@@ -96,6 +89,22 @@ func TestSplitOctoSegmentsDualLimitsAndMarkdownStructures(t *testing.T) {
 		}
 	})
 
+	t.Run("pathological oversized code fence opener degrades without exceeding limits", func(t *testing.T) {
+		// B01 regression: a 4000-rune fence info string must never emit a >4000-rune or >9KiB chunk.
+		code := "~~~" + strings.Repeat("a", 4000) + "\nbody-line\n~~~"
+		segs := SplitOctoMessage(code, 1800)
+		require.GreaterOrEqual(t, len(segs), 3)
+		for _, seg := range segs {
+			require.LessOrEqual(t, utf8.RuneCountInString(seg), octoSegmentTargetRunes)
+			b, err := json.Marshal(map[string]any{"type": 1, "content": seg})
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(b), octoHardMaxPayloadBytes)
+		}
+		joined := strings.Join(segs, "\n")
+		require.Contains(t, joined, "body-line")
+		require.Equal(t, 4000, strings.Count(joined, "a"))
+	})
+
 	t.Run("oversized markdown table repeats header on continuation segments", func(t *testing.T) {
 		var sb strings.Builder
 		sb.WriteString("| 编号 | 指标名称 | 口径说明 |\n| --- | --- | --- |\n")
@@ -108,6 +117,24 @@ func TestSplitOctoSegmentsDualLimitsAndMarkdownStructures(t *testing.T) {
 			require.True(t, strings.HasPrefix(seg, "| 编号 | 指标名称 | 口径说明 |\n| --- | --- | --- |\n"),
 				"table continuation must preserve header: %s", seg[:min(80, len(seg))])
 		}
+	})
+
+	t.Run("oversized markdown table header degrades without dropping header or rows", func(t *testing.T) {
+		// B02 regression: a >1800-rune table header must NOT be dropped silently.
+		wideHeader := "| " + strings.Repeat("表头列", 650) + " |\n| --- |\n| 数据行一 |\n| 数据行二 |"
+		segs := SplitOctoMessage(wideHeader, 1800)
+		require.GreaterOrEqual(t, len(segs), 2)
+		for _, seg := range segs {
+			require.LessOrEqual(t, utf8.RuneCountInString(seg), octoSegmentTargetRunes)
+			b, err := json.Marshal(map[string]any{"type": 1, "content": seg})
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(b), octoHardMaxPayloadBytes)
+		}
+		reconstructed := strings.Join(segs, "")
+		require.Equal(t, 650, strings.Count(reconstructed, "表头列"))
+		require.Contains(t, reconstructed, "| --- |")
+		require.Contains(t, reconstructed, "| 数据行一 |")
+		require.Contains(t, reconstructed, "| 数据行二 |")
 	})
 
 	t.Run("protected contact tokens are not cut mid-token", func(t *testing.T) {
@@ -165,6 +192,8 @@ type overflowHarness struct {
 	presignErrCode  string
 	failSendAt      int
 	failSendStatus  int
+	emptyIDAt       int
+	onSend          func(call int)
 	sendCount       atomic.Int32
 	uploadHost      string
 	server          *httptest.Server
@@ -196,7 +225,6 @@ type capturedSend struct {
 
 func newOverflowHarness(t *testing.T, allowFileDelivery bool) *overflowHarness {
 	t.Helper()
-	noSegmentDelay(t)
 
 	h := &overflowHarness{
 		uploads:       map[string][]byte{},
@@ -243,7 +271,12 @@ func newOverflowHarness(t *testing.T, allowFileDelivery bool) *overflowHarness {
 			h.mu.Lock()
 			failAt := h.failSendAt
 			failStatus := h.failSendStatus
+			emptyIDAt := h.emptyIDAt
+			hook := h.onSend
 			h.mu.Unlock()
+			if hook != nil {
+				hook(n)
+			}
 			if failAt > 0 && n == failAt {
 				if failStatus == 0 {
 					failStatus = http.StatusBadGateway
@@ -252,12 +285,24 @@ func newOverflowHarness(t *testing.T, allowFileDelivery bool) *overflowHarness {
 				return
 			}
 			var req capturedSend
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-			require.NoError(t, json.Unmarshal(req.Payload, &req.RawPayload))
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode sendMessage body: %v", err)
+				http.Error(w, "bad body", http.StatusBadRequest)
+				return
+			}
+			if err := json.Unmarshal(req.Payload, &req.RawPayload); err != nil {
+				t.Errorf("decode sendMessage payload: %v", err)
+				http.Error(w, "bad payload", http.StatusBadRequest)
+				return
+			}
 			h.mu.Lock()
 			h.sends = append(h.sends, req)
 			idx := len(h.sends)
 			h.mu.Unlock()
+			if emptyIDAt > 0 && n == emptyIDAt {
+				_ = json.NewEncoder(w).Encode(map[string]any{"message_id": ""})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"message_id": fmt.Sprintf("9000%d", idx)})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/bot/user/info":
 			uid := r.URL.Query().Get("uid")
@@ -270,6 +315,7 @@ func newOverflowHarness(t *testing.T, allowFileDelivery bool) *overflowHarness {
 
 	a, err := NewAdapter("bf_test_token", "bot")
 	require.NoError(t, err)
+	a.setSegmentDelayForTest(0)
 	a.api.base = h.server.URL
 	a.api.http = &http.Client{
 		Timeout:   5 * time.Second,
@@ -406,7 +452,7 @@ func TestSendReplyMultiSegmentQuotesAllAndMentionsOnlyFirst(t *testing.T) {
 		require.Equal(t, 1, s.RawPayload.Type)
 		require.Equal(t, "501", s.RawPayload.Reply.ID, "segment %d must quote original message", i)
 		require.Equal(t, "alice", s.RawPayload.Reply.Sender)
-		require.LessOrEqual(t, len(s.Payload), 10*1024)
+		require.LessOrEqual(t, len(s.Payload), octoHardMaxPayloadBytes)
 		require.LessOrEqual(t, utf8.RuneCountInString(s.RawPayload.Content), octoHardMaxContentRunes)
 		if i == 0 {
 			require.True(t, strings.HasPrefix(s.RawPayload.Content, "@Alice "))
@@ -415,9 +461,14 @@ func TestSendReplyMultiSegmentQuotesAllAndMentionsOnlyFirst(t *testing.T) {
 			require.False(t, strings.HasPrefix(s.RawPayload.Content, "@Alice "))
 			require.Empty(t, s.RawPayload.Mention.UIDs)
 		}
+		units := utf16.Encode([]rune(s.RawPayload.Content))
 		for _, ent := range s.RawPayload.Mention.Entities {
 			if ent.UID == "contact-uid-1" {
 				foundContactEntity = true
+				require.GreaterOrEqual(t, ent.Offset, 0)
+				require.LessOrEqual(t, ent.Offset+ent.Length, len(units))
+				slice := string(utf16.Decode(units[ent.Offset : ent.Offset+ent.Length]))
+				require.Equal(t, "@李工", slice, "contact UTF-16 offset/length must match exact label")
 			}
 		}
 	}
@@ -425,8 +476,29 @@ func TestSendReplyMultiSegmentQuotesAllAndMentionsOnlyFirst(t *testing.T) {
 	require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
 }
 
-func TestSendReplyMultiSegmentCheckpointResumeAndRevocation(t *testing.T) {
-	t.Run("resumes from unacknowledged segment without duplicating segment 1", func(t *testing.T) {
+func TestContactEntitiesNeverExceedSafePayloadCap(t *testing.T) {
+	// I01 regression: 5 contacts with 128-byte UIDs appended to a dense payload
+	// must still stay <= octoHardMaxPayloadBytes (9 KiB).
+	h := newOverflowHarness(t, false)
+	for i := 1; i <= 5; i++ {
+		uid := fmt.Sprintf("u%d_%s", i, strings.Repeat("x", 124))
+		require.NoError(t, h.adapter.db.Create(&octobusiness.Contact{
+			ID: fmt.Sprintf("long-c%d", i), TenantID: 1, KnowledgeBaseID: "kb-1",
+			UID: uid, Name: fmt.Sprintf("联系人%d", i),
+		}).Error)
+	}
+	msg := h.seedInbox(t, "509", "alice", "group1", 2, "查询")
+	reply := "@联系人1 @联系人2 @联系人3 @联系人4 @联系人5 " + strings.Repeat("<", 1430)
+	require.NoError(t, h.adapter.SendReply(t.Context(), msg, &im.ReplyMessage{Content: reply, IsFinal: true}))
+	sends := h.snapshotSends()
+	require.NotEmpty(t, sends)
+	for _, s := range sends {
+		require.LessOrEqual(t, len(s.Payload), octoHardMaxPayloadBytes)
+	}
+}
+
+func TestSendReplyMultiSegmentCheckpointResumeUnknownAndRevocation(t *testing.T) {
+	t.Run("resumes from unacknowledged segment on definite rejection without duplicating segment 1", func(t *testing.T) {
 		h := newOverflowHarness(t, false)
 		msg := h.seedInbox(t, "502", "alice", "group1", 2, "长问答恢复测试")
 		reply := makeMultiParagraphReply(3, 1650)
@@ -454,9 +526,60 @@ func TestSendReplyMultiSegmentCheckpointResumeAndRevocation(t *testing.T) {
 
 		sendsAfter := h.snapshotSends()
 		require.Len(t, sendsAfter, 3)
-		// Segment 1 was never resent; segments 2 and 3 completed with distinct client_msg_no.
 		require.NotEqual(t, sendsAfter[0].ClientMsgNo, sendsAfter[1].ClientMsgNo)
 		require.NotEqual(t, sendsAfter[1].ClientMsgNo, sendsAfter[2].ClientMsgNo)
+		require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
+	})
+
+	t.Run("unknown receipt on segment 2 stops fail-closed and never auto-resends", func(t *testing.T) {
+		// B03 regression: HTTP 502 / ambiguous transport failure must NOT enter auto-retry.
+		h := newOverflowHarness(t, false)
+		msg := h.seedInbox(t, "505", "alice", "group1", 2, "未知回执防重测试")
+		reply := makeMultiParagraphReply(3, 1650)
+
+		h.mu.Lock()
+		h.failSendAt = 2
+		h.failSendStatus = http.StatusBadGateway
+		h.mu.Unlock()
+
+		require.Error(t, h.adapter.SendReply(t.Context(), msg, &im.ReplyMessage{Content: reply, IsFinal: true}))
+		require.Len(t, h.snapshotSends(), 1)
+
+		row := inboxRow(t, h.adapter, msg.MessageID)
+		require.Equal(t, "failed", row.State)
+		require.Equal(t, "delivery_uncertain", row.ErrorCode)
+
+		h.mu.Lock()
+		h.failSendAt = 0
+		h.mu.Unlock()
+
+		// Even if recovery tries to call retryStoredReply, it must refuse without sending.
+		var stored im.IncomingMessage
+		require.NoError(t, json.Unmarshal([]byte(row.Input), &stored))
+		h.adapter.retryStoredReply(t.Context(), &stored, row.Reply)
+		require.Len(t, h.snapshotSends(), 1)
+	})
+
+	t.Run("active 3rd attempt multi-segment delivery is not killed by markExhaustedReplies", func(t *testing.T) {
+		// B07 regression: concurrent exhaustion sweep must spare active in-flight deliveries.
+		h := newOverflowHarness(t, false)
+		msg := h.seedInbox(t, "506", "alice", "group1", 2, "第三次投递防误杀")
+		reply := makeMultiParagraphReply(3, 1650)
+
+		// Pre-advance inbox attempts to 2 so the next SendReply runs as attempt 3.
+		require.NoError(t, h.adapter.inboxQuery(t.Context(), msg.MessageID).UpdateColumn("attempts", 2).Error)
+
+		swept := atomic.Bool{}
+		h.mu.Lock()
+		h.onSend = func(call int) {
+			if call == 1 && swept.CompareAndSwap(false, true) {
+				h.adapter.markExhaustedReplies(context.Background())
+			}
+		}
+		h.mu.Unlock()
+
+		require.NoError(t, h.adapter.SendReply(t.Context(), msg, &im.ReplyMessage{Content: reply, IsFinal: true}))
+		require.Len(t, h.snapshotSends(), 3)
 		require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
 	})
 
@@ -516,16 +639,42 @@ func TestSendReplyExtremeOverflowToMarkdownFileAndFallbacks(t *testing.T) {
 
 		sends := h.snapshotSends()
 		require.Len(t, sends, 2)
-		// Message 1: type=8 .md file attachment quoting original message.
 		require.Equal(t, 8, sends[0].RawPayload.Type)
 		require.True(t, strings.HasSuffix(sends[0].RawPayload.Name, ".md"))
 		require.Equal(t, "601", sends[0].RawPayload.Reply.ID)
 		require.Equal(t, []byte(hugeReply), h.uploads[sends[0].RawPayload.Name])
-		// Message 2: concise lead-in text with @mention and quote referencing delivered file.
 		require.Equal(t, 1, sends[1].RawPayload.Type)
 		require.Equal(t, "601", sends[1].RawPayload.Reply.ID)
 		require.True(t, strings.HasPrefix(sends[1].RawPayload.Content, "@Alice "))
 		require.Contains(t, sends[1].RawPayload.Content, sends[0].RawPayload.Name)
+		require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
+	})
+
+	t.Run("crash after file journal sent recovers lead-in without re-uploading file", func(t *testing.T) {
+		// B04 regression: file reached "sent" under a prior owner before FileSent was written to inbox.
+		h := newOverflowHarness(t, true)
+		msg := h.seedInbox(t, "607", "alice", "group1", 2, "崩溃恢复导读测试")
+
+		name := overflowMarkdownFilename("reply", hugeReply)
+		sum := sha256.Sum256([]byte(hugeReply))
+		require.NoError(t, h.adapter.db.Create(&fileDeliveryEntry{
+			TenantID: 1, ChannelID: "channel", SourceMessageID: msg.MessageID,
+			FileKey: fileDeliveryTurnKey, OwnerID: "crashed-owner", State: "turn",
+		}).Error)
+		require.NoError(t, h.adapter.db.Create(&fileDeliveryEntry{
+			TenantID: 1, ChannelID: "channel", SourceMessageID: msg.MessageID,
+			FileKey: "fk-1", OwnerID: "crashed-owner", State: "sent",
+			FileName: name, ContentHash: hex.EncodeToString(sum[:]),
+			ClientMsgNo: "cmn-1", PlatformMessageID: "77771",
+		}).Error)
+
+		require.NoError(t, h.adapter.SendReply(t.Context(), msg, &im.ReplyMessage{Content: hugeReply, IsFinal: true}))
+		// Zero new uploads; only the 1 lead-in message is sent.
+		require.Empty(t, h.uploads)
+		sends := h.snapshotSends()
+		require.Len(t, sends, 1)
+		require.Equal(t, 1, sends[0].RawPayload.Type)
+		require.Contains(t, sends[0].RawPayload.Content, name)
 		require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
 	})
 
@@ -555,7 +704,7 @@ func TestSendReplyExtremeOverflowToMarkdownFileAndFallbacks(t *testing.T) {
 		for i, s := range sends {
 			require.Equal(t, 1, s.RawPayload.Type)
 			require.Equal(t, "603", s.RawPayload.Reply.ID)
-			require.LessOrEqual(t, len(s.Payload), 10*1024)
+			require.LessOrEqual(t, len(s.Payload), octoHardMaxPayloadBytes)
 			if i == 0 {
 				require.Equal(t, []string{"alice"}, s.RawPayload.Mention.UIDs)
 			} else {
@@ -604,36 +753,73 @@ func TestSendReplyExtremeOverflowToMarkdownFileAndFallbacks(t *testing.T) {
 		require.Empty(t, h.snapshotSends())
 		require.NotEmpty(t, h.uploads)
 		row := inboxRow(t, h.adapter, msg.MessageID)
+		require.Equal(t, "failed", row.State)
 		require.Equal(t, "delivery_uncertain", row.ErrorCode)
 	})
 }
 
-func TestSendReplyPartsOversizedSubSplits(t *testing.T) {
-	h := newOverflowHarness(t, false)
-	msg := h.seedInbox(t, "701", "alice", "group1", 2, "请对比两个产品")
-	part1 := makeMultiParagraphReply(2, 1600)
-	part2 := makeMultiParagraphReply(2, 1600)
+func TestSendReplyPartsLegacyRecoveryAndOversizedSubSplits(t *testing.T) {
+	t.Run("legacy 2-part replyCutKey retry resumes only part 2 even when combined > 1800 runes", func(t *testing.T) {
+		// B06 regression: two 1200-rune parts fit individually on the legacy 2-part
+		// path, so combined (>2400 runes) must NOT hijack replyCutKey on retry.
+		h := newOverflowHarness(t, false)
+		msg := h.seedInbox(t, "702", "alice", "group1", 2, "请对比两个产品")
+		first := strings.Repeat("甲", 1200)
+		second := strings.Repeat("乙", 1200)
 
-	require.NoError(t, h.adapter.SendReplyParts(t.Context(), msg, part1, part2))
+		h.mu.Lock()
+		h.failSendAt = 2
+		h.failSendStatus = http.StatusTooManyRequests
+		h.mu.Unlock()
 
-	sends := h.snapshotSends()
-	require.GreaterOrEqual(t, len(sends), 4)
-	require.Contains(t, sends[0].RawPayload.Content, "[1/2] ")
-	require.Equal(t, []string{"alice"}, sends[0].RawPayload.Mention.UIDs)
-	foundPart2 := false
-	for i, s := range sends {
-		require.Equal(t, 1, s.RawPayload.Type)
-		require.Equal(t, "701", s.RawPayload.Reply.ID)
-		require.LessOrEqual(t, len(s.Payload), 10*1024)
-		if i > 0 {
-			require.Empty(t, s.RawPayload.Mention.UIDs)
+		require.Error(t, h.adapter.SendReplyParts(t.Context(), msg, first, second))
+		require.Len(t, h.snapshotSends(), 1)
+		require.Contains(t, h.snapshotSends()[0].RawPayload.Content, "[1/2] ")
+
+		h.mu.Lock()
+		h.failSendAt = 0
+		h.mu.Unlock()
+
+		row := inboxRow(t, h.adapter, msg.MessageID)
+		var stored im.IncomingMessage
+		require.NoError(t, json.Unmarshal([]byte(row.Input), &stored))
+		require.NotEmpty(t, stored.Extra[replyCutKey])
+		require.Equal(t, "1", stored.Extra[replyFirstKey])
+
+		h.adapter.retryStoredReply(t.Context(), &stored, row.Reply)
+		sends := h.snapshotSends()
+		require.Len(t, sends, 2, "part 1 must NOT be resent on legacy replyCutKey recovery")
+		require.Contains(t, sends[1].RawPayload.Content, "[2/2] ")
+		require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
+	})
+
+	t.Run("oversized parts sub-split cleanly and card event parts still split", func(t *testing.T) {
+		h := newOverflowHarness(t, false)
+		msg := h.seedInbox(t, "701", "alice", "group1", 2, "请对比两个产品")
+		part1 := makeMultiParagraphReply(2, 1600)
+		part2 := makeMultiParagraphReply(2, 1600)
+
+		require.NoError(t, h.adapter.SendReplyParts(t.Context(), msg, part1, part2))
+
+		sends := h.snapshotSends()
+		require.GreaterOrEqual(t, len(sends), 4)
+		require.Contains(t, sends[0].RawPayload.Content, "[1/2] ")
+		require.Equal(t, []string{"alice"}, sends[0].RawPayload.Mention.UIDs)
+		foundPart2 := false
+		for i, s := range sends {
+			require.Equal(t, 1, s.RawPayload.Type)
+			require.Equal(t, "701", s.RawPayload.Reply.ID)
+			require.LessOrEqual(t, len(s.Payload), octoHardMaxPayloadBytes)
+			if i > 0 {
+				require.Empty(t, s.RawPayload.Mention.UIDs)
+			}
+			if strings.Contains(s.RawPayload.Content, "[2/2] ") {
+				foundPart2 = true
+			}
 		}
-		if strings.Contains(s.RawPayload.Content, "[2/2] ") {
-			foundPart2 = true
-		}
-	}
-	require.True(t, foundPart2)
-	require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
+		require.True(t, foundPart2)
+		require.Equal(t, "delivered", inboxRow(t, h.adapter, msg.MessageID).State)
+	})
 }
 
 func TestRelayReceiptMultiSegmentAndOverflow(t *testing.T) {
@@ -713,9 +899,20 @@ func TestManualReplyMultiSegmentAndOverflow(t *testing.T) {
 		}
 	})
 
-	t.Run("extreme manual reply converts to .md when allowed", func(t *testing.T) {
+	t.Run("extreme manual reply converts to .md without colliding with original turn journal", func(t *testing.T) {
 		h := newOverflowHarness(t, true)
 		msg := h.seedInbox(t, "802", "alice", "group1", 2, "人工超长回复测试")
+		// Seed a prior automated file delivery on the same msg.MessageID to prove isolation.
+		require.NoError(t, h.adapter.db.Create(&fileDeliveryEntry{
+			TenantID: 1, ChannelID: "channel", SourceMessageID: msg.MessageID,
+			FileKey: fileDeliveryTurnKey, OwnerID: "auto-turn-owner", State: "turn",
+		}).Error)
+		require.NoError(t, h.adapter.db.Create(&fileDeliveryEntry{
+			TenantID: 1, ChannelID: "channel", SourceMessageID: msg.MessageID,
+			FileKey: "auto-file", OwnerID: "auto-turn-owner", State: "sent",
+			FileName: "auto.pdf", ContentHash: "abc", ClientMsgNo: "auto-1", PlatformMessageID: "55555",
+		}).Error)
+
 		row := inboxRow(t, h.adapter, msg.MessageID)
 		target := im.OctoManualReplyTarget{
 			TenantID:     1,
@@ -756,7 +953,7 @@ func TestScheduledReportMarkdownSplitAndOverflow(t *testing.T) {
 		require.GreaterOrEqual(t, len(sends), 3)
 		for _, s := range sends {
 			require.Equal(t, 1, s.RawPayload.Type)
-			require.LessOrEqual(t, len(s.Payload), 10*1024)
+			require.LessOrEqual(t, len(s.Payload), octoHardMaxPayloadBytes)
 		}
 	})
 
@@ -799,7 +996,7 @@ func TestSessionBridgeReplyQuotesAllAndOverflowsToMarkdown(t *testing.T) {
 		for i, s := range sends {
 			require.Equal(t, 1, s.RawPayload.Type)
 			require.Equal(t, "901", s.RawPayload.Reply.ID)
-			require.LessOrEqual(t, len(s.Payload), 10*1024)
+			require.LessOrEqual(t, len(s.Payload), octoHardMaxPayloadBytes)
 			if i == 0 {
 				require.Equal(t, []string{"alice"}, s.RawPayload.Mention.UIDs)
 			} else {
@@ -828,5 +1025,38 @@ func TestSessionBridgeReplyQuotesAllAndOverflowsToMarkdown(t *testing.T) {
 		require.Equal(t, 1, sends[1].RawPayload.Type)
 		require.Equal(t, "902", sends[1].RawPayload.Reply.ID)
 		require.Contains(t, sends[1].RawPayload.Content, sends[0].RawPayload.Name)
+	})
+
+	t.Run("bridge uncertain file send stops fail-closed without duplicating as text", func(t *testing.T) {
+		// B05 regression: HTTP 502 or empty message_id on file sendMessage must NOT fall back to full text.
+		for _, tc := range []struct {
+			name    string
+			failAt  int
+			emptyAt int
+		}{
+			{"http_502", 1, 0},
+			{"empty_message_id", 0, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newOverflowHarness(t, true)
+				h.failSendAt = tc.failAt
+				h.failSendStatus = http.StatusBadGateway
+				h.emptyIDAt = tc.emptyAt
+				msg := h.seedInbox(t, "903", "alice", "group1", 2, "桥接未知回执防重")
+				quoteInput, err := json.Marshal(msg)
+				require.NoError(t, err)
+				hugeBody := makeMultiParagraphReply(7, 1700)
+
+				_, err = h.adapter.SendSessionBridgeReply(
+					t.Context(), 1, "group1", 2, hugeBody, string(quoteInput), "alice", "Alice",
+				)
+				require.Error(t, err)
+				require.NotEmpty(t, h.uploads)
+				// Must NOT have sent any type=1 text segments after uncertain file send.
+				for _, s := range h.snapshotSends() {
+					require.NotEqual(t, 1, s.RawPayload.Type, "must not duplicate uncertain file send as text")
+				}
+			})
+		}
 	})
 }

@@ -49,7 +49,23 @@ func (a *Adapter) contactEntities(ctx context.Context, in *im.IncomingMessage, t
 			continue
 		}
 		seen[c.UID] = true
-		entities = append(entities, wire.Entity{UID: c.UID, Offset: len(utf16.Encode([]rune(text[:at]))), Length: len(utf16.Encode([]rune(label)))})
+		candidate := wire.Entity{UID: c.UID, Offset: len(utf16.Encode([]rune(text[:at]))), Length: len(utf16.Encode([]rune(label)))}
+		nextEntities := append(append([]wire.Entity(nil), entities...), candidate)
+		mention["entities"] = nextEntities
+		payload["mention"] = mention
+		// Never allow optional contact entities to push a segment over Octo's safe payload cap.
+		if encodedPayloadBytes(payload) > octoHardMaxPayloadBytes {
+			if len(entities) > 0 {
+				mention["entities"] = entities
+				payload["mention"] = mention
+			} else if !ok {
+				delete(payload, "mention")
+			} else {
+				mention["entities"] = entities
+			}
+			break
+		}
+		entities = nextEntities
 		if len(seen) >= 5 {
 			break
 		}

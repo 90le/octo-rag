@@ -306,6 +306,15 @@ func (a *Adapter) preparePlannedReply(ctx context.Context, in *im.IncomingMessag
 			if source.Extra[relayReplyClaim] != "" {
 				return false, im.ErrScopeDenied
 			}
+			if rawPlan := source.Extra[replyPlanKey]; rawPlan != "" {
+				var persisted persistedReplyPlan
+				if json.Unmarshal([]byte(rawPlan), &persisted) != nil || !persisted.valid() || persisted.UnknownAt >= 0 {
+					return false, errTeamAlreadyClaimed
+				}
+				if saved.ErrorCode != "" && saved.ErrorCode != replySendRejected {
+					return false, errTeamAlreadyClaimed
+				}
+			}
 			if (source.Extra[teamClaimKey] != "" || source.Extra[replyCutKey] != "" || source.Extra[replyPlanKey] != "") &&
 				(saved.State != "reply_pending" || saved.Attempts >= 3 || text != saved.Reply ||
 					(saved.ErrorCode == "" && time.Since(saved.UpdatedAt) < 25*time.Second)) {
