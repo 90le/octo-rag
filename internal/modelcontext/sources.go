@@ -466,7 +466,11 @@ func (r *sourceRegistry) decodeJSONWithPolicy(
 	if bareText == nil {
 		bareText = func(string) bool { return false }
 	}
-	value = r.walkJSON("", value, encode, allowed, bareText)
+	changed := false
+	value = r.walkJSON("", value, encode, allowed, bareText, &changed)
+	if !changed {
+		return raw
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return raw
@@ -480,45 +484,56 @@ func (r *sourceRegistry) walkJSON(
 	encode bool,
 	allowed func(string) bool,
 	bareText func(string) bool,
+	changed *bool,
 ) interface{} {
 	switch typed := value.(type) {
 	case string:
 		lower := strings.ToLower(key)
 		_, idKey := sourceKeySpaces[lower]
 		idField := idKey && allowed(lower)
+		var out string
 		if encode {
 			// Encode matches on exact real identifiers (UUIDs/URLs), which do
 			// not collide with prose, so it stays key-agnostic.
 			if allowed(lower) {
 				if handle := r.handleForDurable(typed); handle != "" {
-					return handle
+					out = handle
 				}
 			}
-			return r.EncodeDurableURIs(typed)
-		}
-		if idField {
+			if out == "" {
+				out = r.EncodeDurableURIs(typed)
+			}
+		} else if idField {
 			trimmed := strings.TrimSpace(typed)
 			if isSourceHandleShaped(trimmed) {
 				if durable := r.durableForHandle(trimmed); durable != "" {
-					return durable
+					out = durable
+				} else {
+					out = typed
 				}
-				return typed
+			} else if _, id, ok := parseDurableURI(trimmed); ok {
+				out = id
+			} else if bareText(lower) {
+				out = r.DecodeBareText(typed)
+			} else {
+				out = r.DecodeDurableText(typed)
 			}
-			if _, id, ok := parseDurableURI(trimmed); ok {
-				return id
-			}
+		} else if bareText(lower) {
+			out = r.DecodeBareText(typed)
+		} else {
+			out = r.DecodeDurableText(typed)
 		}
-		if bareText(lower) {
-			return r.DecodeBareText(typed)
+		if out != typed {
+			*changed = true
 		}
-		return r.DecodeDurableText(typed)
+		return out
 	case []interface{}:
 		for i := range typed {
-			typed[i] = r.walkJSON(key, typed[i], encode, allowed, bareText)
+			typed[i] = r.walkJSON(key, typed[i], encode, allowed, bareText, changed)
 		}
 	case map[string]interface{}:
 		for childKey, item := range typed {
-			typed[childKey] = r.walkJSON(childKey, item, encode, allowed, bareText)
+			typed[childKey] = r.walkJSON(childKey, item, encode, allowed, bareText, changed)
 		}
 	}
 	return value
