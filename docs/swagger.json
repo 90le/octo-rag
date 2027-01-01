@@ -32538,6 +32538,10 @@
                     "description": "FAQ score boost multiplier - FAQ results score multiplied by this factor",
                     "type": "number"
                 },
+                "fast_model_id": {
+                    "description": "FastModelID optionally selects a faster, lower-cost chat model for\nindependent auxiliary calls such as context compaction and lightweight\ndelegated workers. Empty falls back to workspace UtilityModelID or ModelID.",
+                    "type": "string"
+                },
                 "history_turns": {
                     "description": "Number of history turns to keep in context. Quick-answer only; smart-reasoning sizes history by context window",
                     "type": "integer"

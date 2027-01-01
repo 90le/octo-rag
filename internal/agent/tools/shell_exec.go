@@ -715,7 +715,7 @@ func (t *ShellExecTool) Execute(ctx context.Context, args json.RawMessage) (*typ
 		}
 	}
 	finishOutput()
-	noteSandboxMutation()
+	noteSandboxMutation(sessionID)
 	if err != nil {
 		if lost := imWorkspaceUnhealthyResult(err); lost != nil {
 			return lost, nil

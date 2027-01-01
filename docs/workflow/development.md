@@ -87,3 +87,23 @@ python3 scripts/octo_finish.py --branch "$branch" --expect "$head_sha" --apply
 - 上游新增迁移按当前 PG（`000119+`）与 SQLite（`000037+`）成对重编并在 SQL 头注释注明原号。
 - Octo 专属能力优先接入现有扩展点：工具通过 `AgentToolExtensions` 注册，工作区 API 通过 [渠道与工作区扩展](../product/architecture/im-and-sandbox.md#渠道和工作区扩展) 接入 `workspaceRoutes`，身份与 fork 配置由 `scripts/check_octo_identity.py` 守卫。
 - **三语言维护**：官方界面语言收敛为 `zh-CN`、`zh-TW`、`en-US`；翻译按域写入 `frontend/src/i18n/locales/<locale>/<domain>.ts`（Octo 域归入 `octo`），执行 `node --import tsx scripts/split-locales.ts`、`npm run check-i18n` 与 `python3 scripts/check_octo_identity.py`。
+
+## 10. 工程避坑铁律与 Agent 性能架构原则
+
+以下原则沉淀自线上排障、多智能体与沙箱治理以及 Agent 引擎调优实践，作为长期开发与重构的默认约束；与 [核心不变量](../product/architecture/overview.md#1-核心产品与安全不变量) 共同生效。
+
+### 避坑铁律（禁止复发）
+
+1. **权限边界与审计完备性解耦**：在途任务、多智能体协作与项目提交统一守住「授权知识库 + 已发布未删文档 + 单调子集语义」，禁止再叠加逐分块/逐页字节哈希、全量枚举 `Complete` 或审计 JSON 不截断等硬闸门误杀正常成果；瞬时网络超时、缓存淘汰或非撤权存储故障必须保留独立诊断子因，禁止伪装为 `scope_revoked`。
+2. **控制面、热列与取消链路解耦**：收件入口与长任务执行必须异步分离，单条入站受有界超时保护；高频进度或瞬态状态走内存事件流或独立热列 CAS，严禁高频整包改写大 JSON 载荷；全链路透传 `ctx`（禁止随意使用 `context.WithoutCancel` 吞掉 `/stop` 或连接关闭信号），回合内读鉴权复用 `TurnAuthCache`。
+3. **沙箱 Zero-Docker 与资源契约**：纯文本问答与纯检索绝不唤醒容器；草稿与中间产物一律落 `/workspace/tmp/`（不计入快照），成品路径统一遵循会话工作区规范；单条命令超时或输出截断保留容器现场供恢复而非停容器；并发写守住 `expected_sha256` 与 `tmpfs` 75% 安全余量；容器目录准备按容器生命周期缓存，禁止每次 `shell_exec` / 文件写入重复执行多次冗余 `docker exec`。
+4. **Prefix Cache 保真与成批上下文治理**：回放历史 `assistant` 工具调用须保留原始参数序列，禁止对 `map` 重序列化打乱键序；回合内冻结 `tools` 与系统前缀定义，避免中途增删导致整段前缀缓存失效；禁止每轮原地微改历史消息，上下文治理优先按水线做低频成批零成本裁剪（Micro-Prune），再由快速无思考模型执行 Compaction。
+5. **结构化信号替代语义正则**：任务路由、快慢脑降级、进展守卫与证据核验一律依赖结构化 `ToolOutcome`、显式工具参数与确定性状态机，禁止在模型外编写自然语言正则或展示文案解析接管控制流。
+6. **实测 Trace 基准放行**：涉及并发、缓存、快路径或 Agent 提速的改动，严禁仅凭单测通过或代码推演宣布生效；须在真实端到端样本上对比改前/改后总耗时、总轮次、Thinking 占比、`cache_hit_rate`、工具并行率与一次交付成功率（对照 [发布记录](../ops/releases.md) 快路径三轮修正教训）。
+
+### Agent 长期效率与能力演进原则
+
+- **Spec-First 与批处理优先**：避免让模型充当人肉循环器逐条调用单对象工具，或单次输出数十 KB 样板代码（既慢且易撞截断）；表格、PPT、批量知识整理优先采用「零轮数据画像 + 紧凑结构化 Spec/短脚本 + 确定性编译/批处理 + 程序化自检闭环」，大产物统一走 `deliver_artifact` 与幂等投递。
+- **资源键级细粒度并发**：区分纯只读、按资源键加锁写（如不同路径并发写复用 `fileMutationQueue`）与真实跨路径屏障，消除只读查询（如 `data_analysis`）或无冲突规划工具（如 `todo_write`）造成的假串行。
+- **快慢脑分层与轻量 Map-Reduce**：强推理模型/高思考档位集中用于规划、复杂归因与终审；摘要压缩、批量文档抽取与机械修补优先降档到低/无思考或快速小模型；重型多文档/多章节任务优先通过隔离上下文的轻量并行子代理扇出，避免检索噪声污染主上下文。
+- **低认知负荷提示词与工具面**：按会话能力与任务模式收敛工具 Schema 与提示词长度，只保留最小无歧义参数说明，将长篇领域流程下沉至按需读取的 `SKILL.md` 与确定性脚本。

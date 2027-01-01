@@ -21,3 +21,4 @@ description: "业问 Octo 代码审查、PR 审核与安全审计清单。在审
 6. **数据库迁移一致性**：PG 与 SQLite 是否成对递增？`expectedSQLiteMigrationVersion` 与 `docs/ops/runbook.md` 是否同步？`AUTO_MIGRATE=false` 与 `AUTO_RECOVER_DIRTY=false` 基线是否未被破坏？
 7. **Lint 与测试真实性**：Go 改动是否跑过 `golangci-lint run --new-from-merge-base=<base> ./...` 且注意了 CI `3/50` 条截断？是否有“为变绿而删测试或放宽阈值”的作弊行为？
 8. **文档、身份与四层汇报**：新增文案（`octo_brand.py`）、产品身份与 fork 守卫（`check_octo_identity.py`）、断链/版本/密钥防泄漏与文档事实（`check_docs.py`）、`CHANGELOG.md` 是否按用户影响并入「未发布」？有无重复分类、批次标题和遗漏的升级前提？是否独立核对上游入口和实际行为，保留兼容、替代与回退证据？是否把源码检查、单测、隔离验收与真实验收分开汇报？
+9. **长任务稳定性、并发与性能防回归**：对照[工程避坑铁律与 Agent 性能架构原则](../../../docs/workflow/development.md#10-工程避坑铁律与-agent-性能架构原则)核查是否引入以下阻断项：把审计完备性/字节哈希误做成 `scope_revoked` 闸门；高频回写大 JSON 列或用 `context.WithoutCancel` 吞掉取消信号；纯文本路径误唤醒沙箱或在单次工具调用中重复执行冗余 `docker exec`；重序列化历史工具参数或中途变动 `tools` 列表破坏 Prefix Cache；用自然语言正则接管路由/进展判断；把无冲突只读/按路径加锁写工具误置为全局串行屏障；或缺少真实端到端前后对照数据即宣称提速生效。

@@ -162,6 +162,7 @@ type AgentConfig struct {
 	// Runtime-only fields (not persisted)
 	ChatModelSupportsVision bool   `json:"-"` // Resolved model capability, never supplied by tool input.
 	VLMModelID              string `json:"-"` // VLM model ID for tool images, resolved from CustomAgent config.
+	FastModelID             string `json:"-"` // Optional fast chat model ID for independent auxiliary calls (compaction, lightweight workers).
 	SandboxConfigID         string `json:"-"` // Workspace sandbox config ID for skill execution.
 	// TenantSkills are the skills installed into the selected sandbox config's
 	// snapshot image, already narrowed to the ones this run can actually
@@ -573,14 +574,17 @@ const (
 // ToolCall represents a single tool invocation within an agent step
 type ToolCall struct {
 	// Target identifies the actual proxy target; Name/Args retain the model call for replay.
-	Target           *ToolCallTarget        `json:"target,omitempty"`
-	ID               string                 `json:"id"`                          // Function call ID from LLM
-	Name             string                 `json:"name"`                        // Tool name
-	Args             map[string]interface{} `json:"args"`                        // Tool arguments
-	Result           *ToolResult            `json:"result"`                      // Execution result (contains Output)
-	Reflection       string                 `json:"reflection,omitempty"`        // Agent's reflection on this tool call result (if enabled)
-	Duration         int64                  `json:"duration"`                    // Execution time in milliseconds
-	ProviderMetadata ToolCallMetadata       `json:"provider_metadata,omitempty"` // Provider-specific tool-call state for replay
+	Target *ToolCallTarget        `json:"target,omitempty"`
+	ID     string                 `json:"id"`   // Function call ID from LLM
+	Name   string                 `json:"name"` // Tool name
+	Args   map[string]interface{} `json:"args"` // Tool arguments
+	// RawModelArguments preserves the exact JSON argument text the model emitted
+	// when unchanged by repair/truncation/sanitization, keeping KV prefix caches intact.
+	RawModelArguments string           `json:"-"`
+	Result            *ToolResult      `json:"result"`                      // Execution result (contains Output)
+	Reflection        string           `json:"reflection,omitempty"`        // Agent's reflection on this tool call result (if enabled)
+	Duration          int64            `json:"duration"`                    // Execution time in milliseconds
+	ProviderMetadata  ToolCallMetadata `json:"provider_metadata,omitempty"` // Provider-specific tool-call state for replay
 }
 
 // ToolCallTarget identifies a resolved invocation without rewriting the model's

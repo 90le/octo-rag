@@ -448,6 +448,15 @@ func (s *sessionService) AgentQA(
 	if req.CustomAgent != nil && req.CustomAgent.Config.VLMModelID != "" {
 		agentConfig.VLMModelID = req.CustomAgent.Config.VLMModelID
 	}
+	// Resolve optional fast model ID for independent auxiliary calls (compaction,
+	// lightweight workers): explicit agent override first, then workspace utility default.
+	if req.CustomAgent != nil && strings.TrimSpace(req.CustomAgent.Config.FastModelID) != "" {
+		agentConfig.FastModelID = strings.TrimSpace(req.CustomAgent.Config.FastModelID)
+	} else if tenant, ok := ctx.Value(types.TenantInfoContextKey).(*types.Tenant); ok &&
+		tenant != nil && tenant.DefaultSettings != nil &&
+		strings.TrimSpace(tenant.DefaultSettings.UtilityModelID) != "" {
+		agentConfig.FastModelID = strings.TrimSpace(tenant.DefaultSettings.UtilityModelID)
+	}
 
 	// Resolve model ID using shared helper (AgentQA requires a model, so error if not found)
 	effectiveModelID, modelTenantID, err := s.resolveChatModelID(

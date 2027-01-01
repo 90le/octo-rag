@@ -44,6 +44,10 @@ type ToolExecContext struct {
 	// Mode says whether the client can show and answer prompts; IM and
 	// MCP-server runs have no such surface.
 	Mode types.RunMode
+	// DeferWikiPostWrite, when non-nil, batches wiki cross-link injection and
+	// index rebuilding once per KB at the end of a multi-write round instead of
+	// rescanning the full KB on every single wiki_write_page call.
+	DeferWikiPostWrite func(kbID, slug string, flush func(ctx context.Context, kbID string, slugs []string))
 }
 
 // CurrentSourceProof returns a private copy of the live engine's current
