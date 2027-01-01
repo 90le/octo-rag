@@ -923,6 +923,9 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		if !TeamProgressVisible(progress) || !team.policy.ProgressCard {
 			reply.Content += "\n\n如需追问，请发送「继续追问 " + team.id + " 问题」。"
 		}
+		if req.sessionIdleNotice != "" {
+			reply.Content = prependOctoSessionIdleNotice(reply.Content, req.sessionIdleNotice)
+		}
 		if plan != nil {
 			finishText, planErr = plan.claim(ctx, bodyReceipt(reply.Content))
 			if planErr != nil {
@@ -931,8 +934,13 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 		}
 		pendingTeamReply = true
 		team.stageFollowup(ctx, req.octoBinding)
-	} else if req.teamNotice != "" && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
-		reply.Content += "\n\n" + req.teamNotice
+	} else {
+		if req.teamNotice != "" && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
+			reply.Content += "\n\n" + req.teamNotice
+		}
+		if req.sessionIdleNotice != "" && err == nil && !externalFailure && strings.TrimSpace(answer) != "NO_REPLY" {
+			reply.Content = prependOctoSessionIdleNotice(reply.Content, req.sessionIdleNotice)
+		}
 	}
 	var sendErr error
 	if lead != nil && lead.pending.Load() {
