@@ -156,6 +156,15 @@ func (s *Service) businessContext(ctx context.Context, req *qaRequest, scope *Ex
 	if scopeErr != nil {
 		return ctx
 	}
+	if !req.msg.PrivateOriginalReply() {
+		if provider, ok := req.adapter.(interface {
+			ScopedMessageSearchTool(*IncomingMessage) types.Tool
+		}); ok {
+			if searchTool := provider.ScopedMessageSearchTool(req.msg); searchTool != nil {
+				ctx = types.WithIMTurnTools(ctx, searchTool)
+			}
+		}
+	}
 	ctx = port.WithRetrievalTrace(ctx)
 	question := imQuestionText(req.msg)
 	prohibitSend := types.ExplicitlyProhibitsFileDelivery(question) ||

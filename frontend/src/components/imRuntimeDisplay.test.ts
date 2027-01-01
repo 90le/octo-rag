@@ -22,6 +22,12 @@ test('runtime diagnostics follow the selected locale and keep the server reason 
   assert.equal(imRuntimeDisplay(true, runtime, translate).label, 'Reconnecting')
   assert.equal(imRuntimeReason(runtime, translate, 'zh-CN'), runtime.message)
   assert.match(imRuntimeReason(runtime, translate, 'en-US'), /code 12.*15 s/)
+  const expBackoffRuntime = {
+    state: 'reconnecting', error_code: 'server_disconnect_12',
+    message: '服务端断开连接（原因码 12）；正在按退避策略自动恢复连接（下次重试 8 秒后）',
+  }
+  assert.equal(imRuntimeReason(expBackoffRuntime, translate, 'zh-CN'), expBackoffRuntime.message)
+  assert.match(imRuntimeReason(expBackoffRuntime, translate, 'en-US'), /code 12.*Next retry in 8 s/)
   const event = {
     id: '1', tenant_id: 1, channel_id: 'test', platform: 'octo', event_type: 'recovered',
     reason_code: 'server_disconnect_12', downtime_seconds: 18, created_at: '2026-01-01',

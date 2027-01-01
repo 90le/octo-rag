@@ -14,12 +14,14 @@ import (
 )
 
 const (
-	cardProfileCacheTTL             = 5 * time.Minute
-	scopeDocCacheTTL                = 10 * time.Second
-	scopeDocCacheMaxEntries         = 256
-	admissionTicketTTL              = 5 * time.Second
-	admissionTicketProgressTickOnly = "progress_tick_only"
-	cardProfileCacheKey             = "card_profile"
+	cardProfileCacheTTL               = 5 * time.Minute
+	scopeDocCacheTTL                  = 60 * time.Second
+	scopeDocCacheMaxEntries           = 256
+	relayDiscoveryPreflightTTL        = 60 * time.Second
+	relayDiscoveryPreflightMaxEntries = 256
+	admissionTicketTTL                = 5 * time.Second
+	admissionTicketProgressTickOnly   = "progress_tick_only"
+	cardProfileCacheKey               = "card_profile"
 )
 
 type cachedCardProfile struct {
@@ -145,6 +147,50 @@ func (c *scopeDocCache) delete(path string) {
 
 func (c *scopeDocCache) clear() {
 	c.store().Clear()
+}
+
+type relayDiscoveryPreflightCache struct {
+	mu    sync.Mutex
+	cache *client.TTLCache[string, RelayPreflight]
+	sf    client.Singleflight[RelayPreflight]
+	now   func() time.Time
+}
+
+func (c *relayDiscoveryPreflightCache) store() *client.TTLCache[string, RelayPreflight] {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cache == nil {
+		c.cache = client.NewTTLCache[string, RelayPreflight](relayDiscoveryPreflightTTL, relayDiscoveryPreflightMaxEntries)
+	}
+	if c.now != nil {
+		c.cache.SetClock(c.now)
+	}
+	return c.cache
+}
+
+func (c *relayDiscoveryPreflightCache) get(key string) (RelayPreflight, bool) {
+	return c.store().Get(key)
+}
+
+func (c *relayDiscoveryPreflightCache) set(key string, roster RelayPreflight) {
+	c.store().Set(key, roster)
+}
+
+func (c *relayDiscoveryPreflightCache) delete(key string) {
+	c.store().Delete(key)
+}
+
+func (c *relayDiscoveryPreflightCache) clear() {
+	c.store().Clear()
+}
+
+// InvalidateRelayDiscoveryCache clears the 60s bounded TTL cache for read-only
+// external relay capability discovery preflight checks.
+func (a *Adapter) InvalidateRelayDiscoveryCache() {
+	if a == nil {
+		return
+	}
+	a.relayDiscovery.clear()
 }
 
 // InvalidateScopeDocumentCache evicts cached GROUP.md / THREAD.md entries for

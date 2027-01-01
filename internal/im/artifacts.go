@@ -371,6 +371,9 @@ func (s *Service) beginIMArtifactTurn(ctx context.Context, req *qaRequest) conte
 		st.hasProhibitPersistence = true
 		st.prohibitPersistence = st.prohibitPersistence || types.ExplicitlyProhibitsPersistence(requestText)
 		st.prohibitFileDelivery = st.prohibitFileDelivery || prohibited
+		if req.channel != nil && req.channel.isOcto() && st.richMedia == nil {
+			st.richMedia = &imRichMediaPending{}
+		}
 	})
 	saveOnly := types.WantsFileSaveOnly(requestText)
 	explicitRequest := saveOnly || types.WantsFileDelivery(requestText)
@@ -799,6 +802,34 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		return display, err
 	}
 	bundled := false
+	// When a single-agent Octo full-output turn produces 1..4 small supported
+	// images and no separate text files, stage them for combined type:14
+	// rich-media delivery at SendReply time (which seamlessly falls back to
+	// type:2/type:8 + type:1 if budget/format/platform constraints require it).
+	if st != nil && st.richMedia != nil && plan == nil &&
+		len(artifacts) >= 1 && len(artifacts) <= maxRichMediaInlineImages &&
+		len(textFiles) == 0 && !t.saveOnly && collectErr == nil && !port.HasDeliveredFile(ctx) &&
+		!st.prohibitFileDelivery && !st.privateOriginalTurn && !st.projectTurnActive &&
+		(st.octoTeamTurn == nil || !st.octoTeamTurn.hasMembers()) &&
+		t.req != nil && t.req.channel != nil && t.req.channel.isOcto() &&
+		t.req.channel.OutputMode == "full" && t.req.teamFollowup == nil &&
+		t.req.scope != nil && t.req.scope.AllowFileDelivery {
+		if _, supportsRichMedia := t.req.adapter.(richMediaReplySender); supportsRichMedia {
+			if staged, names, ok := s.stageRichMediaImages(callCtx, t, artifacts, single); ok {
+				st.richMedia.images = staged
+				st.richMedia.sentNames = names
+				st.richMedia.authorize = func(checkCtx context.Context) error {
+					if err := t.authorize(checkCtx); err != nil {
+						return err
+					}
+					return t.collector.ValidateIM(checkCtx, t.snapshot, false)
+				}
+				answer = sanitizeArtifactClaims(answer, imDeliveryOnly)
+				answer = renderDeliveredArtifactNames(answer, names)
+				return renderIMArtifactAnswer(answer, nil, false)
+			}
+		}
+	}
 	if len(artifacts) > maxDirectIMArtifactFiles {
 		if zipData, memberNames, bundleErr := s.buildIMArtifactBundleZip(callCtx, t, artifacts); bundleErr == nil {
 			bundled = true
@@ -905,6 +936,50 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		answer += "\n\n部分文件未能收集，请检查文件大小或沙箱状态后重试。"
 	}
 	return renderIMArtifactAnswer(answer, nil, false)
+}
+
+func (s *Service) stageRichMediaImages(
+	callCtx context.Context,
+	t *imArtifactTurn,
+	artifacts types.MessageArtifacts,
+	single []byte,
+) ([]RichMediaAttachment, []string, bool) {
+	if len(artifacts) == 0 || len(artifacts) > maxRichMediaInlineImages {
+		return nil, nil, false
+	}
+	maxBytes := min(int64(maxRichMediaInlineImageBytes), effectiveIMAttachmentBytes(callCtx))
+	images := make([]RichMediaAttachment, 0, len(artifacts))
+	names := make([]string, 0, len(artifacts))
+	for i, artifact := range artifacts {
+		if !isSupportedRichMediaImageExt(artifact.FileName) {
+			return nil, nil, false
+		}
+		var data []byte
+		if len(artifacts) == 1 && single != nil {
+			data = single
+		} else {
+			var err error
+			data, err = s.readIMArtifact(callCtx, artifact)
+			if err != nil {
+				return nil, nil, false
+			}
+		}
+		if len(data) == 0 || int64(len(data)) > maxBytes {
+			return nil, nil, false
+		}
+		contentType := mime.TypeByExtension(strings.ToLower(path.Ext(artifact.FileName)))
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		images = append(images, RichMediaAttachment{
+			Name:        artifact.FileName,
+			Data:        data,
+			ContentType: contentType,
+		})
+		names = append(names, artifact.FileName)
+		_ = i
+	}
+	return images, names, true
 }
 
 func (s *Service) buildIMArtifactBundleZip(

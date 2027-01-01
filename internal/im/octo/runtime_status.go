@@ -92,6 +92,38 @@ func (a *Adapter) RuntimeStatus() im.ChannelRuntimeStatus {
 	return a.status
 }
 
+func optionalTimePtr(ts time.Time) *time.Time {
+	if ts.IsZero() {
+		return nil
+	}
+	t := ts.UTC()
+	return &t
+}
+
+// ChannelRuntimeDiagnostics implements im.RuntimeDiagnosticsProvider with a
+// body-free, credential-free health snapshot for administrator visibility.
+func (a *Adapter) ChannelRuntimeDiagnostics() *im.ChannelRuntimeDiagnostics {
+	if a == nil {
+		return nil
+	}
+	d := a.RuntimeDiagnostics()
+	return &im.ChannelRuntimeDiagnostics{
+		LastFrameAt:           optionalTimePtr(d.LastFrameAt),
+		LastPongAt:            optionalTimePtr(d.LastPongAt),
+		LastAckAt:             optionalTimePtr(d.LastAckAt),
+		LastAcceptedAt:        optionalTimePtr(d.LastAcceptedAt),
+		LastDropAt:            optionalTimePtr(d.LastDropAt),
+		LastDropReason:        d.LastDropReason,
+		HeartbeatFailures:     d.HeartbeatFailures,
+		RESTHeartbeatFailures: d.RESTHeartbeatFailures,
+		IntakeTimeouts:        d.IntakeTimeouts,
+		IntakeQueueDepth:      d.IntakeQueueDepth,
+		IntakeOldestWaitMs:    d.IntakeOldestWaitMs,
+		ExecQueueDepth:        d.ExecQueueDepth,
+		ReconnectCount:        d.ReconnectCount,
+	}
+}
+
 func (a *Adapter) setRuntimeStatus(state string, err error) {
 	status := im.ChannelRuntimeStatus{State: state, UpdatedAt: time.Now()}
 	if err != nil {

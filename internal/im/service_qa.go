@@ -982,7 +982,29 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 			}
 			sendErr = ErrScopeDenied
 		} else {
-			sendErr = sendIMFinalReply(writeCtx, req.adapter, req.msg, reply)
+			richSent := false
+			if st := imTurnStateFromContext(ctx); st != nil && st.richMedia != nil && len(st.richMedia.images) > 0 && !st.richMedia.delivered &&
+				err == nil && !externalFailure && strings.TrimSpace(reply.Content) != "NO_REPLY" && (team == nil || !team.hasMembers()) {
+				if rmSender, ok := req.adapter.(richMediaReplySender); ok {
+					richCtx := writeCtx
+					if st.richMedia.authorize != nil {
+						richCtx = s.businessPort().WithFileDeliveryExtraCheck(richCtx, st.richMedia.authorize)
+					}
+					if authCtx, authErr := s.businessPort().WithCurrentFileDeliveryAuthority(richCtx, true); authErr == nil {
+						sendErr = rmSender.SendRichMediaReply(authCtx, req.msg, reply.Content, st.richMedia.images)
+						richSent = true
+						if sendErr == nil {
+							st.richMedia.delivered = true
+							for range st.richMedia.images {
+								recordTeamFile(ctx)
+							}
+						}
+					}
+				}
+			}
+			if !richSent {
+				sendErr = sendIMFinalReply(writeCtx, req.adapter, req.msg, reply)
+			}
 			if sendErr != nil && (errors.Is(sendErr, ErrScopeDenied) || event.CheckCompletionEvidence(outCtx) != nil || ctx.Err() != nil) {
 				s.withholdIMCompletion(outCtx)
 			}

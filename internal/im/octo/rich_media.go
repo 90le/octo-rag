@@ -1,13 +1,26 @@
 package octo
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
 	"path"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/im/octo/format"
 	"github.com/Tencent/WeKnora/internal/im/octo/wire"
+	"github.com/Tencent/WeKnora/internal/octobusiness"
+	"github.com/google/uuid"
 )
 
 const (
@@ -151,4 +164,523 @@ func composeRichMediaPlan(
 		}
 	}
 	return format.ComposeRichMediaPlan(richMediaEnvelopeFor(in, kind), text, images, includeMention)
+}
+
+type uploadedRichImage struct {
+	fileKey     string
+	clientMsgNo string
+	name        string
+	data        []byte
+	downloadURL string
+	width       int
+	height      int
+	sending     bool
+}
+
+// SendRichMediaReply delivers a single text + 1..4 small supported image turn
+// as one native Octo type:14 rich-text message when it strictly satisfies the
+// 9 KiB serialized JSON payload budget, supported inline image formats, and
+// allow_file_delivery authorization. It shares the exact same fileDeliveryJournal
+// and live authorization checks as SendGeneratedFile. Any unsupported format,
+// budget overflow, or definite platform rejection (e.g. HTTP 400/415/422)
+// seamlessly falls back to the existing type:2/type:8 + type:1 pipeline without
+// losing text or images.
+func (a *Adapter) SendRichMediaReply(
+	ctx context.Context,
+	in *im.IncomingMessage,
+	text string,
+	images []im.RichMediaAttachment,
+) error {
+	if in == nil || strings.TrimSpace(text) == "" {
+		return a.SendReply(ctx, in, &im.ReplyMessage{Content: text, IsFinal: true})
+	}
+	if in.PrivateOriginalReply() || a.ignoresGroupMessage(in) || a.deletionReceipt(ctx, in) != nil || len(images) == 0 {
+		return a.SendReply(ctx, in, &im.ReplyMessage{Content: text, IsFinal: true})
+	}
+
+	preCtx := withNewWriteBoundary(ctx)
+	if err := im.CheckPlatformWrite(preCtx); err != nil {
+		return err
+	}
+	if err := event.CheckCompletionEvidence(preCtx); err != nil {
+		return im.ErrScopeDenied
+	}
+	if err := octobusiness.ValidateReportAuthority(preCtx); err != nil {
+		return err
+	}
+	if err := octobusiness.ValidateFileDeliveryAuthority(preCtx); err != nil {
+		return err
+	}
+	scope, err := a.AuthorizeExecution(preCtx, nil, in)
+	if err != nil {
+		return err
+	}
+	if scope == nil || !scope.AllowFileDelivery {
+		return a.SendReply(ctx, in, &im.ReplyMessage{Content: text, IsFinal: true})
+	}
+
+	kind, err := strconv.Atoi(in.Extra["octo_channel_type"])
+	if err != nil || (kind != 1 && kind != 2 && kind != 5) {
+		return a.fallbackRichMediaSeparate(ctx, in, text, images)
+	}
+	target := in.Extra["octo_channel_id"]
+	if kind == 1 {
+		target = in.UserID
+	}
+	if _, err = wire.ParseScope(target, byte(kind)); err != nil {
+		return a.fallbackRichMediaSeparate(ctx, in, text, images)
+	}
+	if !wire.DecimalID(in.Extra["octo_message_id"]) {
+		return a.fallbackRichMediaSeparate(ctx, in, text, images)
+	}
+
+	if len(images) > format.MaxRichTextImages {
+		return a.fallbackRichMediaSeparate(ctx, in, text, images)
+	}
+	maxBytes := min(int64(maxInlineImageBytes), effectiveMaxGeneratedFileBytes(ctx))
+	dims := make([][2]int, len(images))
+	previewImages := make([]richMediaImage, 0, len(images))
+	for i, img := range images {
+		if len(img.Data) == 0 || int64(len(img.Data)) > maxBytes || !validGeneratedFilename(img.Name) {
+			return a.fallbackRichMediaSeparate(ctx, in, text, images)
+		}
+		w, h, imgFmt, ok := imageDimensions(img.Data)
+		if !ok || !isSupportedInlineImageFormat(img.Name, imgFmt) {
+			return a.fallbackRichMediaSeparate(ctx, in, text, images)
+		}
+		dims[i] = [2]int{w, h}
+		previewImages = append(previewImages, richMediaImage{
+			URL:    "https://" + attachmentCDN + "/f/" + strings.Repeat("a", 96) + "/" + img.Name,
+			Name:   img.Name,
+			Size:   int64(len(img.Data)),
+			Width:  w,
+			Height: h,
+		})
+	}
+
+	// Pre-check 9 KiB JSON payload budget before uploading anything.
+	trimmedText := strings.TrimSpace(text)
+	previewPlan := composeRichMediaPlan(in, kind, trimmedText, previewImages, true)
+	if len(previewPlan.SkippedImages) > 0 || len(previewPlan.Messages) != 1 || previewPlan.Messages[0].Type != 14 {
+		return a.fallbackRichMediaSeparate(ctx, in, text, images)
+	}
+
+	journal := a.fileDeliveryStore()
+	if journal == nil {
+		return a.fallbackRichMediaSeparate(ctx, in, text, images)
+	}
+	var saved Inbox
+	if a.db != nil {
+		if savedErr := a.inboxQuery(ctx, in.MessageID).First(&saved).Error; savedErr != nil {
+			if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+				return errors.Join(im.ErrScopeDenied, withholdErr)
+			}
+			return im.ErrScopeDenied
+		}
+		if !permitsReply(saved.Authority, scope) {
+			if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+				return errors.Join(im.ErrScopeDenied, withholdErr)
+			}
+			return im.ErrScopeDenied
+		}
+		if saved.State != "processing" {
+			return a.fallbackRichMediaSeparate(ctx, in, text, images)
+		}
+	}
+
+	octoState := octoTurnStateFromContext(ctx)
+	owner := ""
+	if octoState != nil {
+		owner = octoState.fileDeliveryOwner
+	}
+	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
+	if err := journal.start(ctx, turn, owner); err != nil {
+		if errors.Is(err, errFileDeliveryUncertain) || errors.Is(err, errFileDeliveryFenced) {
+			return a.fileFailure(ctx, in, "delivery_uncertain", nil)
+		}
+		return a.fallbackRichMediaSeparate(ctx, in, text, images)
+	}
+
+	authorizeLive := func(checkCtx context.Context) error {
+		if err := im.CheckPlatformWrite(checkCtx); err != nil {
+			return err
+		}
+		if event.CheckCompletionEvidence(checkCtx) != nil {
+			return im.ErrScopeDenied
+		}
+		if err := octobusiness.ValidateReportAuthority(checkCtx); err != nil {
+			return err
+		}
+		if err := octobusiness.ValidateFileDeliveryAuthority(checkCtx); err != nil {
+			return err
+		}
+		cur, authErr := a.AuthorizeExecution(checkCtx, nil, in)
+		if authErr != nil {
+			return authErr
+		}
+		if cur == nil || !cur.AllowFileDelivery {
+			return im.ErrScopeDenied
+		}
+		if a.db != nil && !permitsReply(saved.Authority, cur) {
+			return im.ErrScopeDenied
+		}
+		return nil
+	}
+
+	finishEntry := func(fileKey, state, platformID, code string) error {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return journal.finish(writeCtx, turn, owner, fileKey, state, platformID, code)
+	}
+
+	uploaded := make([]uploadedRichImage, 0, len(images))
+	hadAlreadySent := false
+	for i, img := range images {
+		contentHash := sha256.Sum256(img.Data)
+		identity, _ := json.Marshal([]string{
+			strconv.FormatUint(a.tenantID, 10),
+			a.channelID,
+			strconv.Itoa(kind),
+			target,
+			in.MessageID,
+			img.Name,
+			hex.EncodeToString(contentHash[:]),
+		})
+		fileKeyHash := sha256.Sum256(identity)
+		clientMsgID := uuid.NewSHA1(uuid.NameSpaceOID, identity).String()
+		fileKey := hex.EncodeToString(fileKeyHash[:])
+
+		alreadySent, resErr := journal.reserve(ctx, turn, owner, fileDeliveryEntry{
+			FileKey:     fileKey,
+			FileName:    img.Name,
+			ContentHash: hex.EncodeToString(contentHash[:]),
+			ClientMsgNo: clientMsgID,
+		})
+		if resErr != nil {
+			if errors.Is(resErr, errFileDeliveryUncertain) || errors.Is(resErr, errFileDeliveryFenced) {
+				return a.fileFailure(ctx, in, "delivery_uncertain", nil)
+			}
+			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, images[i:], finishEntry, authorizeLive)
+		}
+		if alreadySent {
+			hadAlreadySent = true
+			continue
+		}
+
+		query := url.Values{
+			"filename":    []string{img.Name},
+			"fileSize":    []string{strconv.Itoa(len(img.Data))},
+			"contentType": []string{generatedFileContentType(img.Name, img.ContentType)},
+		}
+		var signed filePresign
+		presignCtx := withNewWriteBoundary(ctx)
+		if err := authorizeLive(presignCtx); err != nil {
+			_ = finishEntry(fileKey, "failed", "", "scope_denied")
+			return a.fileFailure(ctx, in, "scope_denied", err)
+		}
+		presignErr := a.api.request(withForceFresh(presignCtx), http.MethodGet, "/v1/bot/upload/presigned?"+query.Encode(), nil, &signed)
+		if presignErr != nil {
+			code := "presign_failed"
+			if errors.Is(presignErr, errUnsupportedFileType) {
+				code = "file_type_unsupported"
+			}
+			_ = finishEntry(fileKey, "failed", "", code)
+			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, images[i:], finishEntry, authorizeLive)
+		}
+		if signed.Method != http.MethodPut || signed.MaxFileSize != int64(len(img.Data)) ||
+			!validFileURL(signed.UploadURL, true) || !validFileURL(signed.DownloadURL, false) ||
+			signed.ContentType == "" || len(signed.ContentType) > 512 ||
+			len(signed.ContentDisposition) > 4096 ||
+			!validSignedFileHeader(signed.ContentType) || !validSignedFileHeader(signed.ContentDisposition) {
+			_ = finishEntry(fileKey, "failed", "", "presign_invalid")
+			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, images[i:], finishEntry, authorizeLive)
+		}
+
+		prePutCtx := withNewWriteBoundary(ctx)
+		if err := authorizeLive(prePutCtx); err != nil {
+			_ = finishEntry(fileKey, "failed", "", "scope_denied")
+			return a.fileFailure(ctx, in, "scope_denied", err)
+		}
+		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, signed.UploadURL, bytes.NewReader(img.Data))
+		if err != nil {
+			_ = finishEntry(fileKey, "failed", "", "upload_request_invalid")
+			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, images[i:], finishEntry, authorizeLive)
+		}
+		putReq.ContentLength = int64(len(img.Data))
+		putReq.Header.Set("Content-Type", signed.ContentType)
+		if signed.ContentDisposition != "" {
+			putReq.Header.Set("Content-Disposition", signed.ContentDisposition)
+		}
+		storageClient := *a.api.http
+		storageClient.Jar = nil
+		storageClient.Timeout = 5 * time.Minute
+		storageClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+		if err = journal.markUploading(ctx, turn, owner, fileKey); err != nil {
+			if errors.Is(err, errFileDeliveryFenced) {
+				return a.fileFailure(ctx, in, "delivery_uncertain", nil)
+			}
+			return a.fileFailure(ctx, in, "journal_unavailable", nil)
+		}
+		resp, putErr := storageClient.Do(putReq)
+		if putErr != nil {
+			_ = finishEntry(fileKey, "unknown", "", "upload_unavailable")
+			return a.fileFailure(ctx, in, "upload_unavailable", nil)
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			code := "upload_http_" + strconv.Itoa(resp.StatusCode)
+			_ = finishEntry(fileKey, "unknown", "", code)
+			return a.fileFailure(ctx, in, code, nil)
+		}
+
+		uploaded = append(uploaded, uploadedRichImage{
+			fileKey:     fileKey,
+			clientMsgNo: clientMsgID,
+			name:        img.Name,
+			data:        img.Data,
+			downloadURL: signed.DownloadURL,
+			width:       dims[i][0],
+			height:      dims[i][1],
+		})
+	}
+
+	if hadAlreadySent || len(uploaded) == 0 {
+		return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, nil, finishEntry, authorizeLive)
+	}
+
+	realRichImages := make([]richMediaImage, 0, len(uploaded))
+	fileKeys := make([]string, 0, len(uploaded))
+	for _, u := range uploaded {
+		realRichImages = append(realRichImages, richMediaImage{
+			URL:    u.downloadURL,
+			Name:   u.name,
+			Size:   int64(len(u.data)),
+			Width:  u.width,
+			Height: u.height,
+		})
+		fileKeys = append(fileKeys, u.fileKey)
+	}
+
+	realPlan := composeRichMediaPlan(in, kind, trimmedText, realRichImages, true)
+	richPayload, _, buildErr := buildRichTextPayload(in, kind, trimmedText, realRichImages, true)
+	if buildErr != nil || len(realPlan.SkippedImages) > 0 || len(realPlan.Messages) != 1 || realPlan.Messages[0].Type != 14 {
+		// Real CDN URLs pushed the serialized payload over 9 KiB: fall back
+		// seamlessly using the already-uploaded images (no re-upload).
+		return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, nil, finishEntry, authorizeLive)
+	}
+
+	for i := range uploaded {
+		if err := journal.markSending(ctx, turn, owner, uploaded[i].fileKey); err != nil {
+			if errors.Is(err, errFileDeliveryFenced) {
+				return a.fileFailure(ctx, in, "delivery_uncertain", nil)
+			}
+			return a.fileFailure(ctx, in, "journal_unavailable", nil)
+		}
+		uploaded[i].sending = true
+	}
+
+	preSendCtx := withNewWriteBoundary(ctx)
+	if err := authorizeLive(preSendCtx); err != nil {
+		for _, u := range uploaded {
+			_ = finishEntry(u.fileKey, "not_sent", "", "scope_denied")
+		}
+		if a.db != nil {
+			_ = a.failRevokedInbox(ctx, in.MessageID)
+		}
+		return a.fileFailure(ctx, in, "scope_denied", err)
+	}
+
+	richClientMsgNo := uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.MessageID+":richmedia:"+strings.Join(fileKeys, ","))).String()
+	endActive := a.beginActiveDelivery(in.MessageID)
+	defer endActive()
+
+	var result struct {
+		ID json.RawMessage `json:"message_id"`
+	}
+	sendErr := a.api.post(
+		ctx,
+		"/v1/bot/sendMessage",
+		map[string]any{
+			"channel_id":    target,
+			"channel_type":  kind,
+			"client_msg_no": richClientMsgNo,
+			"payload":       richPayload,
+		},
+		&result,
+	)
+	if sendErr != nil {
+		// Definite platform rejection of type:14 (e.g. HTTP 400/415/422):
+		// nothing was delivered, so fall back seamlessly to type:2 + type:1.
+		if replyFailureCode(sendErr) == replySendRejected {
+			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, nil, finishEntry, authorizeLive)
+		}
+		for _, u := range uploaded {
+			_ = finishEntry(u.fileKey, "unknown", "", "send_failed")
+		}
+		if a.db != nil {
+			a.recordReplyFailure(ctx, in.MessageID, "send_failed")
+		}
+		return a.fileFailure(ctx, in, "send_failed", sendErr)
+	}
+	platformID := wire.ReadID(result.ID)
+	if platformID == "" {
+		for _, u := range uploaded {
+			_ = finishEntry(u.fileKey, "unknown", "", "send_not_acknowledged")
+		}
+		if a.db != nil {
+			a.recordReplyFailure(ctx, in.MessageID, "delivery_not_acknowledged")
+		}
+		return a.fileFailure(ctx, in, "send_not_acknowledged", nil)
+	}
+
+	for _, u := range uploaded {
+		if err := finishEntry(u.fileKey, "sent", platformID, "rich_media"); err != nil {
+			return a.fileFailure(ctx, in, "journal_result_unavailable", nil)
+		}
+	}
+
+	if a.db != nil {
+		quality := octobusiness.EncodedQualityTurn(ctx)
+		if _, prepErr := a.preparePlannedReply(ctx, in, saved, text, quality, 0, ""); prepErr != nil {
+			return prepErr
+		}
+		if ackErr := a.markPlatformAcknowledged(ctx, in.MessageID, text); ackErr != nil {
+			a.wakeDeliveryRetry(in.MessageID, 1)
+			return ackErr
+		}
+	}
+	if err := im.CommitPlatformDelivery(ctx); err != nil {
+		if a.db != nil {
+			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = a.inboxQuery(stop, in.MessageID).Where("state = ?", "reply_pending").Updates(map[string]any{
+				"state": "failed", "error_code": "local_commit_failed", "reply": "", "updated_at": time.Now(),
+			}).Error
+		}
+		return err
+	}
+	if a.db != nil {
+		if err := a.inboxQuery(ctx, in.MessageID).Updates(
+			map[string]any{"state": "delivered", "error_code": "", "updated_at": time.Now()},
+		).Error; err != nil {
+			return err
+		}
+		a.clearDeliveryRetry(in.MessageID)
+		if a.business != nil {
+			copyMsg := *in
+			copyMsg.Extra = make(map[string]string, len(in.Extra))
+			for k, v := range in.Extra {
+				copyMsg.Extra[k] = v
+			}
+			if in.Quote != nil {
+				copyQuote := *in.Quote
+				copyMsg.Quote = &copyQuote
+			}
+			go a.sendConfirmationCards(ctx, &copyMsg)
+		}
+	}
+	return nil
+}
+
+func (a *Adapter) fallbackRichMediaSeparate(
+	ctx context.Context,
+	in *im.IncomingMessage,
+	text string,
+	images []im.RichMediaAttachment,
+) error {
+	var firstErr error
+	for _, img := range images {
+		if _, err := a.SendGeneratedFileWithResult(ctx, in, img.Name, img.Data, img.ContentType); err != nil {
+			if errors.Is(err, im.ErrScopeDenied) {
+				return err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if err := a.SendReply(ctx, in, &im.ReplyMessage{Content: text, IsFinal: true}); err != nil {
+		return err
+	}
+	return firstErr
+}
+
+func (a *Adapter) fallbackUploadedAndRemaining(
+	ctx context.Context,
+	in *im.IncomingMessage,
+	kind int,
+	target string,
+	text string,
+	uploaded []uploadedRichImage,
+	remaining []im.RichMediaAttachment,
+	finishEntry func(fileKey, state, platformID, code string) error,
+	authorizeLive func(context.Context) error,
+) error {
+	journal := a.fileDeliveryStore()
+	octoState := octoTurnStateFromContext(ctx)
+	owner := ""
+	if octoState != nil {
+		owner = octoState.fileDeliveryOwner
+	}
+	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
+
+	var firstErr error
+	for _, u := range uploaded {
+		if !u.sending && journal != nil {
+			if err := journal.markSending(ctx, turn, owner, u.fileKey); err != nil {
+				if firstErr == nil {
+					firstErr = a.fileFailure(ctx, in, "delivery_uncertain", err)
+				}
+				continue
+			}
+		}
+		fbCtx := withNewWriteBoundary(ctx)
+		if err := authorizeLive(fbCtx); err != nil {
+			_ = finishEntry(u.fileKey, "not_sent", "", "scope_denied")
+			return a.fileFailure(ctx, in, "scope_denied", err)
+		}
+		payload := buildOutboundArtifactPayload(in, u.downloadURL, u.name, u.data)
+		var result struct {
+			ID json.RawMessage `json:"message_id"`
+		}
+		if err := a.api.post(ctx, "/v1/bot/sendMessage", map[string]any{
+			"channel_id":    target,
+			"channel_type":  kind,
+			"client_msg_no": u.clientMsgNo,
+			"payload":       payload,
+		}, &result); err != nil {
+			_ = finishEntry(u.fileKey, "unknown", "", "send_failed")
+			if firstErr == nil {
+				firstErr = a.fileFailure(ctx, in, "send_failed", err)
+			}
+			continue
+		}
+		platformID := wire.ReadID(result.ID)
+		if platformID == "" {
+			_ = finishEntry(u.fileKey, "unknown", "", "send_not_acknowledged")
+			if firstErr == nil {
+				firstErr = a.fileFailure(ctx, in, "send_not_acknowledged", nil)
+			}
+			continue
+		}
+		if err := finishEntry(u.fileKey, "sent", platformID, ""); err != nil && firstErr == nil {
+			firstErr = a.fileFailure(ctx, in, "journal_result_unavailable", err)
+		}
+	}
+	for _, img := range remaining {
+		if _, err := a.SendGeneratedFileWithResult(ctx, in, img.Name, img.Data, img.ContentType); err != nil {
+			if errors.Is(err, im.ErrScopeDenied) {
+				return err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if err := a.SendReply(ctx, in, &im.ReplyMessage{Content: text, IsFinal: true}); err != nil {
+		return err
+	}
+	return firstErr
 }

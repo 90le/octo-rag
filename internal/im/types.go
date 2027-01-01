@@ -66,9 +66,11 @@ type IMChannelSummary struct {
 }
 
 // SummarizeIMChannel converts a stored channel into its list response shape.
+// Transport diagnostics are stripped unless the caller explicitly summarizes for
+// an administrator role via SummarizeIMChannelsForRole.
 func SummarizeIMChannel(ch IMChannel) IMChannelSummary {
 	return IMChannelSummary{
-		RuntimeStatus:         ch.RuntimeStatus,
+		RuntimeStatus:         cloneRuntimeStatusWithoutDiagnostics(ch.RuntimeStatus),
 		ID:                    ch.ID,
 		TenantID:              ch.TenantID,
 		AgentID:               ch.AgentID,
@@ -96,14 +98,20 @@ func SummarizeIMChannels(channels []IMChannel) []IMChannelSummary {
 	return out
 }
 
-// SummarizeIMChannelsForRole exposes only explicitly non-secret Octo settings to
-// administrators editing a channel. The credentials map itself is never returned.
+// SummarizeIMChannelsForRole exposes only explicitly non-secret Octo settings
+// and live connection diagnostics to administrators. Credentials are never returned.
 func SummarizeIMChannelsForRole(channels []IMChannel, role types.TenantRole) []IMChannelSummary {
 	out := SummarizeIMChannels(channels)
 	if !role.HasPermission(types.TenantRoleAdmin) {
 		return out
 	}
 	for i, ch := range channels {
+		if ch.RuntimeStatus != nil && ch.RuntimeStatus.Diagnostics != nil {
+			copied := *ch.RuntimeStatus
+			diagCopy := *ch.RuntimeStatus.Diagnostics
+			copied.Diagnostics = &diagCopy
+			out[i].RuntimeStatus = &copied
+		}
 		if ch.Platform != "octo" {
 			continue
 		}

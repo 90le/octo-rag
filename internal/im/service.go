@@ -255,6 +255,9 @@ type Service struct {
 	// qaQueue manages bounded queuing and worker-pool execution of QA requests,
 	// providing backpressure to protect downstream LLM resources.
 	qaQueue *qaQueue
+	// drainTimeout bounds how long Service.Stop waits for in-flight QA tasks
+	// to finish before cancelling runCtx and releasing WS leader locks.
+	drainTimeout time.Duration
 
 	// redis is the optional Redis client for distributed state (dedup, rate
 	// limiting, leader election, cross-instance /stop). When nil the service
@@ -416,24 +419,68 @@ func (s *Service) RegisterAdapterFactory(platform string, factory AdapterFactory
 	s.adapterFactories[platform] = factory
 }
 
-// Stop gracefully shuts down the service, stopping all channels and background goroutines.
+type inboundStopper interface {
+	StopInbound()
+}
+
+func (s *Service) effectiveDrainTimeout() time.Duration {
+	if s != nil && s.drainTimeout > 0 {
+		return s.drainTimeout
+	}
+	return defaultDrainTimeout
+}
+
+// SetDrainTimeout overrides the graceful shutdown drain timeout (primarily for tests).
+func (s *Service) SetDrainTimeout(d time.Duration) {
+	if s != nil {
+		s.drainTimeout = d
+	}
+}
+
+// Stop gracefully shuts down the service:
+// 1. Stop new inbound message intake and leader retries without cancelling runCtx.
+// 2. Close the QA queue and wait for in-flight QA turns to drain gracefully.
+// 3. Only after drain completes (or times out), cancel runCtx and release WS leader locks.
 func (s *Service) Stop() {
 	s.stopOnce.Do(func() {
 		s.stopped.Store(true)
+		s.mu.Lock()
+		for id, retry := range s.leaderRetries {
+			retry.cancel()
+			delete(s.leaderRetries, id)
+		}
+		activeChannels := make([]*channelState, 0, len(s.channels))
+		for _, cs := range s.channels {
+			activeChannels = append(activeChannels, cs)
+		}
+		s.mu.Unlock()
+		for _, cs := range activeChannels {
+			if cs != nil && cs.Adapter != nil {
+				if stopper, ok := cs.Adapter.(inboundStopper); ok {
+					stopper.StopInbound()
+				}
+			}
+		}
+		if s.qaQueue != nil {
+			drained := s.qaQueue.StopWithTimeout(s.effectiveDrainTimeout())
+			if !drained {
+				logger.Warnf(context.Background(), "[IM] QA queue graceful drain timed out after %s; cancelling remaining in-flight tasks", s.effectiveDrainTimeout())
+				s.qaQueue.cancelQueued()
+				s.inflight.Range(func(_, val any) bool {
+					if entry, ok := val.(*inflightEntry); ok && entry.cancel != nil {
+						entry.cancel()
+					}
+					return true
+				})
+			}
+		}
 		close(s.stopCh)
 		s.stopRelayWakeupBridge()
-		if s.qaQueue != nil {
-			s.qaQueue.Stop()
-		}
 		s.mu.Lock()
 		stoppedChannels := make(map[string]*channelState, len(s.channels))
 		for id, cs := range s.channels {
 			stoppedChannels[id] = cs
 			delete(s.channels, id)
-		}
-		for id, retry := range s.leaderRetries {
-			retry.cancel()
-			delete(s.leaderRetries, id)
 		}
 		s.mu.Unlock()
 		for id, cs := range stoppedChannels {

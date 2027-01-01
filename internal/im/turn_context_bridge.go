@@ -20,6 +20,7 @@ type imTurnState struct {
 	octoIntegrationPort      OctoIntegrationPort
 	outputVerification       *outputVerification
 	artifactTurn             *imArtifactTurn
+	richMedia                *imRichMediaPending
 	artifactListCheck        *atomic.Pointer[artifactListEligibility]
 	octoArtifactGuard        bool
 	fileRequest              bool

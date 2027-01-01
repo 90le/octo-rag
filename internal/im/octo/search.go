@@ -272,7 +272,13 @@ func (a *Adapter) resolveAuthorizedSearchScope(
 		return verifiedSearchScope{}, im.ErrScopeDenied
 	}
 	scope, err := a.AuthorizeExecution(ctx, nil, caller)
-	if err != nil || scope == nil {
+	if err != nil {
+		if errors.Is(err, im.ErrScopeDenied) {
+			return verifiedSearchScope{}, im.ErrScopeDenied
+		}
+		return verifiedSearchScope{}, err
+	}
+	if scope == nil {
 		return verifiedSearchScope{}, im.ErrScopeDenied
 	}
 	reqCh := strings.TrimSpace(requestedChannelID)
@@ -1010,12 +1016,21 @@ func NewScopedMessageSearchTool(searcher MessageSearcher, caller *im.IncomingMes
 	return &ScopedMessageSearchTool{searcher: searcher, caller: caller}
 }
 
+// ScopedMessageSearchTool returns a read-only message search tool permanently
+// bound to the server-verified incoming conversation.
+func (a *Adapter) ScopedMessageSearchTool(caller *im.IncomingMessage) types.Tool {
+	if a == nil || caller == nil {
+		return nil
+	}
+	return NewScopedMessageSearchTool(a, caller)
+}
+
 // Name returns the unique tool identifier.
 func (t *ScopedMessageSearchTool) Name() string { return ToolOctoMessageSearch }
 
 // Description returns the human-readable description of the read-only search tool.
 func (t *ScopedMessageSearchTool) Description() string {
-	return "Read-only Octo platform message, file, media search and in-scope target resolution strictly bound to the current authorized conversation."
+	return "On-demand read-only Octo platform message, file, media search and in-scope target resolution strictly bound to the current authorized conversation. Call only when the user explicitly asks to search historical chat messages, files, media, or members in this conversation; do not call for ordinary knowledge base questions."
 }
 
 var octoMessageSearchParameters = json.RawMessage(`{

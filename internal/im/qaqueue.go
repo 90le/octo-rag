@@ -24,6 +24,9 @@ const (
 	defaultMinAsyncWaits = 64
 	// queueTimeout is how long a request can wait in the queue before being discarded.
 	queueTimeout = 60 * time.Second
+	// defaultDrainTimeout is how long Service.Stop waits for in-flight QA turns
+	// to finish gracefully before cancelling contexts and releasing WS leader locks.
+	defaultDrainTimeout = 25 * time.Second
 	// redisQueueUserTTL is the TTL for per-user queue counters in Redis.
 	redisQueueUserTTL = 5 * time.Minute
 	// globalGateTTL is the TTL for the global active-worker counter in Redis.
@@ -118,6 +121,10 @@ type qaQueue struct {
 	totalRejected  atomic.Int64
 	totalTimeout   atomic.Int64
 
+	// drain synchronization
+	dispatchWg sync.WaitGroup
+	wg         sync.WaitGroup
+
 	// handler is called by workers to execute the QA request.
 	handler func(req *qaRequest)
 }
@@ -147,7 +154,11 @@ func newQAQueue(workers, maxSize, maxPerUser, globalMaxWorkers int, handler func
 
 // Start launches the slot dispatcher and the metrics reporter. Call Stop to shut down.
 func (q *qaQueue) Start(stopCh <-chan struct{}) {
-	go q.dispatchLoop()
+	q.dispatchWg.Add(1)
+	go func() {
+		defer q.dispatchWg.Done()
+		q.dispatchLoop()
+	}()
 	go q.metricsLoop(stopCh)
 }
 
@@ -157,6 +168,53 @@ func (q *qaQueue) Stop() {
 	q.closed = true
 	q.mu.Unlock()
 	q.cond.Broadcast()
+}
+
+// StopWithTimeout closes the queue to new admissions and waits up to timeout
+// for the dispatcher and all in-flight QA tasks to finish gracefully.
+// Returns true if all in-flight work drained before the timeout elapsed.
+func (q *qaQueue) StopWithTimeout(timeout time.Duration) bool {
+	if q == nil {
+		return true
+	}
+	q.Stop()
+	done := make(chan struct{})
+	go func() {
+		q.dispatchWg.Wait()
+		q.wg.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// cancelQueued cancels contexts of any requests still waiting in the queue.
+func (q *qaQueue) cancelQueued() {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	for _, req := range q.queue {
+		if req != nil && req.cancel != nil {
+			req.cancel()
+		}
+	}
+	q.cond.Broadcast()
+	q.mu.Unlock()
 }
 
 // Enqueue adds a request to the queue. Returns the queue position (0-based)
@@ -287,7 +345,11 @@ func (q *qaQueue) dispatchLoop() {
 		}
 		workerID := seq % q.workers
 		seq++
-		go q.executeWithSlot(workerID, req)
+		q.wg.Add(1)
+		go func(id int, r *qaRequest) {
+			defer q.wg.Done()
+			q.executeWithSlot(id, r)
+		}(workerID, req)
 	}
 }
 
