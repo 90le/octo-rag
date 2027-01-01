@@ -124,7 +124,21 @@ func (m *chargedSummaryModel) ChatStream(ctx context.Context, messages []chat.Me
 	}
 	budget := e.modelBudget
 	// Summaries spend the shared ceiling, but never a business iteration.
+	// Prefer the configured fastChatModel when the request fits its context
+	// window, falling back cleanly to the primary chatModel otherwise.
 	model := e.chatModel
+	if e.fastChatModel != nil {
+		fitsFastWindow := e.fastModelContextWindow <= 0
+		if !fitsFastWindow && opts != nil {
+			est := e.tokenEstimator.EstimateMessages(messages) + max(opts.MaxTokens, opts.MaxCompletionTokens)
+			fitsFastWindow = est <= e.fastModelContextWindow
+		} else if !fitsFastWindow {
+			fitsFastWindow = e.tokenEstimator.EstimateMessages(messages) <= e.fastModelContextWindow
+		}
+		if fitsFastWindow {
+			model = e.fastChatModel
+		}
+	}
 	retry := compaction.IsSummaryRetry(ctx)
 	settle := func(u *types.TokenUsage) { e.standaloneMeter.Observe(true, retry, u) }
 	if budget != nil {

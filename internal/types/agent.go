@@ -162,6 +162,7 @@ type AgentConfig struct {
 	// Runtime-only fields (not persisted)
 	ChatModelSupportsVision bool   `json:"-"` // Resolved model capability, never supplied by tool input.
 	VLMModelID              string `json:"-"` // VLM model ID for tool images, resolved from CustomAgent config.
+	FastModelID             string `json:"-"` // Optional fast chat model ID for independent auxiliary calls (compaction, lightweight workers).
 	SandboxConfigID         string `json:"-"` // Workspace sandbox config ID for skill execution.
 	// TenantSkills are the skills installed into the selected sandbox config's
 	// snapshot image, already narrowed to the ones this run can actually
