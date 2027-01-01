@@ -11,9 +11,9 @@ type CardRenderMode = format.CardRenderMode
 
 // Supported card render modes for WafFallbackState.
 const (
-	// CardModeCompact renders template-ref interactive progress cards.
+	// CardModeCompact renders Compact AdaptiveCard 1.5 progress cards with Action.ToggleVisibility.
 	CardModeCompact = format.CardModeCompact
-	// CardModeDisplay renders octo/v1 AdaptiveCard 1.5 display fallback cards.
+	// CardModeDisplay renders flat octo/v1 AdaptiveCard 1.5 display fallback cards.
 	CardModeDisplay = format.CardModeDisplay
 	// CardModeTyping skips card messages and relies on ephemeral typing state.
 	CardModeTyping = format.CardModeTyping

@@ -3,6 +3,8 @@ package im
 import (
 	"context"
 	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -114,16 +116,57 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 	finished := false
 	var answerID string
 	answering := false
+	startedAt := time.Now()
+	observer, _ := p.(ProgressDetailObserver)
+	step := 0
+	var thoughtStart time.Time
+	thoughtChars := 0
+	var ttft time.Duration
+	outputChars := 0
+
+	advanceStep := func(iter int) {
+		if observer == nil || iter <= step {
+			return
+		}
+		step = iter
+		observer.ReportStep(step)
+	}
+
 	bus.On(event.EventAgentComplete, func(_ context.Context, _ event.Event) error {
 		mu.Lock()
 		finished = true
 		mu.Unlock()
 		return nil
 	})
+	if observer != nil {
+		bus.On(event.EventAgentThought, func(_ context.Context, e event.Event) error {
+			data, ok := e.Data.(event.AgentThoughtData)
+			if !ok {
+				return nil
+			}
+			// Count runes only; raw chain-of-thought text is never stored or forwarded.
+			n := utf8.RuneCountInString(data.Content)
+			mu.Lock()
+			defer mu.Unlock()
+			if finished {
+				return nil
+			}
+			advanceStep(data.Iteration)
+			if n > 0 {
+				if thoughtStart.IsZero() {
+					thoughtStart = time.Now()
+				}
+				thoughtChars += n
+				observer.ReportThoughtStats(thoughtChars, time.Since(thoughtStart))
+			}
+			return nil
+		})
+	}
 	if showTools {
 		type call struct {
 			name, stage string
 			seq         int
+			startedAt   time.Time
 			done        bool
 		}
 		calls := map[string]call{}
@@ -133,7 +176,8 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 				return nil
 			}
 			stage := safeProgressToolStage(data.ToolName)
-			if stage == "" {
+			safeTool := stage != "" || (observer != nil && isSafeProgressToolName(data.ToolName))
+			if !safeTool {
 				return nil
 			}
 			mu.Lock()
@@ -141,9 +185,20 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 			if _, seen := calls[data.ToolCallID]; finished || seen {
 				return nil
 			}
-			calls[data.ToolCallID] = call{name: data.ToolName, stage: stage, seq: len(calls) + 1}
+			advanceStep(data.Iteration)
+			calls[data.ToolCallID] = call{
+				name:      data.ToolName,
+				stage:     stage,
+				seq:       len(calls) + 1,
+				startedAt: time.Now(),
+			}
 			answering = false
-			p.Report(stage)
+			if observer != nil {
+				observer.ReportToolStart(data.ToolCallID, data.ToolName)
+			}
+			if stage != "" {
+				p.Report(stage)
+			}
 			return nil
 		})
 		bus.On(event.EventAgentToolResult, func(_ context.Context, e event.Event) error {
@@ -164,19 +219,28 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 			}
 			c.done = true
 			calls[data.ToolCallID] = c
-			if data.Success {
-				p.Report(c.stage + ":done")
-			} else {
-				p.Report(c.stage + ":failed")
-			}
-			var active call
-			for _, other := range calls {
-				if !other.done && other.seq > active.seq {
-					active = other
+			if observer != nil {
+				dur := time.Duration(data.Duration) * time.Millisecond
+				if dur <= 0 && !c.startedAt.IsZero() {
+					dur = time.Since(c.startedAt)
 				}
+				observer.ReportToolFinish(data.ToolCallID, data.ToolName, data.Success, dur)
 			}
-			if active.seq > 0 {
-				p.Report(active.stage)
+			if c.stage != "" {
+				if data.Success {
+					p.Report(c.stage + ":done")
+				} else {
+					p.Report(c.stage + ":failed")
+				}
+				var active call
+				for _, other := range calls {
+					if !other.done && other.stage != "" && other.seq > active.seq {
+						active = other
+					}
+				}
+				if active.seq > 0 {
+					p.Report(active.stage)
+				}
 			}
 			return nil
 		})
@@ -186,6 +250,8 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 		if !ok {
 			return nil
 		}
+		// Count runes only; answer text is never stored or forwarded to progress cards.
+		n := utf8.RuneCountInString(data.Content)
 		mu.Lock()
 		defer mu.Unlock()
 		if finished {
@@ -195,11 +261,27 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 		// Only retract the matching stream, never a subsequent response.
 		if data.Replace && answering && e.ID == answerID {
 			answering = false
+			outputChars = 0
 			p.Report("answer:retract")
+			if observer != nil {
+				observer.ReportOutputRetract()
+			}
 		}
-		if data.Content != "" && (!answering || answerID != e.ID) {
-			answering, answerID = true, e.ID
-			p.Report("answer")
+		if n > 0 {
+			if ttft == 0 {
+				ttft = max(time.Millisecond, time.Since(startedAt))
+			}
+			if !answering || answerID != e.ID {
+				if answerID != "" && answerID != e.ID {
+					outputChars = 0
+				}
+				answering, answerID = true, e.ID
+				p.Report("answer")
+			}
+			outputChars += n
+			if observer != nil {
+				observer.ReportOutputStats(outputChars, ttft)
+			}
 		}
 		return nil
 	})

@@ -54,7 +54,11 @@ func TestRelayWaitCardPreservesChoicesAndFiles(t *testing.T) {
 	v := im.ProductWaitProgress{Phase: "choose", CollectBy: time.Now().Add(time.Minute), Total: 1}
 	p.ReportProductWait(v)
 	p.output = im.OutputProgress{Saved: 1, Sent: 1}
-	text := p.frame("one", "reasoning", nil, false)["collapsedSummary"].(string)
+	res, ok := p.renderCard(CardModeCompact, "one", "reasoning", nil, false, false, false, false, false, 16<<10, 0)
+	require.True(t, ok)
+	raw, err := json.Marshal(res.Payload)
+	require.NoError(t, err)
+	text := string(raw)
 	for _, want := range []string{"收答截止", "先答", "停止", "继续", "平台已确认"} {
 		require.Contains(t, text, want)
 	}
@@ -62,8 +66,12 @@ func TestRelayWaitCardPreservesChoicesAndFiles(t *testing.T) {
 	p.ReportProductWait(v)
 	v.Phase = "remind"
 	p.ReportProductWait(v)
-	require.Equal(t, "正在汇总", p.frame("one", "reasoning", nil, false)["statusLabel"])
-	require.Equal(t, "已部分回复", p.frame("one", "completed", nil, false)["statusLabel"])
+	resSum, ok := p.renderCard(CardModeCompact, "one", "reasoning", nil, false, false, false, false, false, 16<<10, 0)
+	require.True(t, ok)
+	require.Equal(t, "正在汇总", resSum.StatusLabel)
+	resDone, ok := p.renderCard(CardModeCompact, "one", "completed", nil, false, false, false, false, false, 16<<10, 0)
+	require.True(t, ok)
+	require.Equal(t, "已部分回复", resDone.StatusLabel)
 }
 
 func waitFixture(t *testing.T) (*relayFlow, *relayChannel, relayWindow) {

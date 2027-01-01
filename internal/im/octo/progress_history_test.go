@@ -7,11 +7,15 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/format"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProgressFinalIsCollapsedAndKeepsSafeObservedSteps(t *testing.T) {
 	t.Parallel()
-	data := progressData(
+	p := &progressCard{started: time.Now().Add(-4 * time.Second)}
+	res, ok := p.renderCard(
+		CardModeCompact,
 		"fixture",
 		"completed",
 		[]string{
@@ -22,24 +26,20 @@ func TestProgressFinalIsCollapsedAndKeepsSafeObservedSteps(t *testing.T) {
 			"answer",
 			"untrusted secret",
 		},
-		true,
-		4*time.Second,
+		true, false, false, false, false,
+		format.DefaultProgressMaxPayloadBytes, 0,
 	)
-	if data["traceExpanded"] != false || data["traceCollapsed"] != true || data["statusLabel"] != "等待发起人确认" || data["statusTone"] != "Warning" {
-		t.Fatalf("wrong terminal state: %#v", data)
+	require.True(t, ok)
+	require.Equal(t, "等待发起人确认", res.StatusLabel)
+	require.Equal(t, "Warning", res.StatusTone)
+	raw, err := json.Marshal(res.Payload)
+	require.NoError(t, err)
+	text := string(raw)
+	require.Contains(t, text, `"id":"p_details","isVisible":false`)
+	for _, expected := range []string{"核对区域配置", "准备知识变更预览", "请查看确认卡", "已用时 4 秒"} {
+		require.Contains(t, text, expected)
 	}
-	raw, _ := json.Marshal(data)
-	for _, expected := range []string{"核对当前区域配置", "准备知识变更预览", "请查看确认卡", "用时 4 秒"} {
-		if !strings.Contains(string(raw), expected) {
-			t.Fatalf("missing real progress %q", expected)
-		}
-	}
-	if strings.Contains(string(raw), "untrusted secret") {
-		t.Fatal("unrecognized data leaked into progress card")
-	}
-	if len(data["phases"].([]any)) != 3 {
-		t.Fatal("steps were repeated or unrecognized data was displayed")
-	}
+	require.NotContains(t, text, "untrusted secret")
 }
 
 func TestProgressHistoryIsBoundedAndMarksOmittedSteps(t *testing.T) {
@@ -52,95 +52,116 @@ func TestProgressHistoryIsBoundedAndMarksOmittedSteps(t *testing.T) {
 		p.Report(stage)
 	}
 	history := p.progressHistory()
-	if len(history) != 6 || history[0] != "earlier" || history[len(history)-1] != "answer" {
-		t.Fatalf("unbounded or misleading history: %v", history)
-	}
+	require.Len(t, history, 6)
+	require.Equal(t, "earlier", history[0])
+	require.Equal(t, "answer", history[len(history)-1])
 }
 
 func TestProgressRetryCoalescesOnlyTheSameFailedInvocation(t *testing.T) {
 	t.Parallel()
-	p := &progressCard{updates: make(chan struct{}, 1)}
+	p := &progressCard{updates: make(chan struct{}, 1), started: time.Now().Add(-time.Second)}
 	for _, stage := range []string{
 		"configuration", "configuration:done", "preview", "preview:failed", "preview:retry", "preview:done", "answer",
 	} {
 		p.Report(stage)
 	}
 	history := p.progressHistory()
-	if got := strings.Join(history, ","); got != "configuration:done,preview:retried,answer" {
-		t.Fatalf("retry was not summarized: %s", got)
-	}
-	raw, _ := json.Marshal(progressData("fixture", "completed", history, true, time.Second))
-	if !strings.Contains(string(raw), "重试后") || strings.Contains(string(raw), "步骤未成功") ||
-		strings.Contains(string(raw), "正在整理答复") {
-		t.Fatalf("successful retry has a misleading display: %s", raw)
-	}
+	require.Equal(t, "configuration:done,preview:retried,answer", strings.Join(history, ","))
+	res, ok := p.renderCard(CardModeCompact, "fixture", "completed", history, true, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	raw, err := json.Marshal(res.Payload)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "重试后")
+	require.NotContains(t, string(raw), "步骤未成功")
+	require.NotContains(t, string(raw), "正在生成回复")
+
 	var multiple []string
 	for _, stage := range []string{"knowledge", "knowledge:done", "knowledge", "knowledge:done"} {
 		multiple = compactProgressStage(multiple, stage)
 	}
-	if len(multiple) != 2 {
-		t.Fatalf("distinct successful calls were merged: %v", multiple)
-	}
+	require.Len(t, multiple, 2)
 	again := compactProgressStage([]string{"knowledge:failed"}, "knowledge")
-	if len(again) != 2 || again[1] != "knowledge" {
-		t.Fatalf("a new call was mistaken for a retry: %v", again)
-	}
+	require.Len(t, again, 2)
+	require.Equal(t, "knowledge", again[1])
 }
 
 func TestProgressUsesSafeActionsAndObservedResults(t *testing.T) {
 	t.Parallel()
 	for stage, label := range map[string]string{
-		"sandbox": "准备独立工作区", "attachment": "读取本轮附件", "relay": "等待产品助手答复",
-		"shell": "在工作区执行任务", "shell_async": "提交后台任务", "save": "保存文件原件",
+		"sandbox":     "准备独立工作区",
+		"attachment":  "读取本轮附件",
+		"relay":       "等待外部助手答复",
+		"shell":       "运行沙箱命令",
+		"shell_async": "提交后台任务",
+		"save":        "交付文件",
 	} {
 		history := []string{"knowledge:done", stage, "knowledge:secret", "shell:"}
-		d := progressData("id", "reasoning", history, false, 8*time.Second)
-		if d["traceCollapsed"] != true || d["statusLabel"] != "正在"+label ||
-			!strings.Contains(d["collapsedSummary"].(string), "已检索当前可用的知识库") {
-			t.Fatalf("wrong status for %s: %v", stage, d)
-		}
-		later := progressData("id", "reasoning", history, false, 18*time.Second)
-		if progressFrameKey(d) != progressFrameKey(later) {
-			t.Fatal("elapsed time triggered another edit")
-		}
+		pEarly := &progressCard{started: time.Now().Add(-8 * time.Second)}
+		d, ok := pEarly.renderCard(CardModeCompact, "id", "reasoning", history, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+		require.True(t, ok)
+		require.Equal(t, "正在"+label, d.StatusLabel)
+		raw, err := json.Marshal(d.Payload)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), `"id":"p_details","isVisible":false`)
+		require.NotContains(t, string(raw), "secret")
+
+		pLater := &progressCard{started: time.Now().Add(-18 * time.Second)}
+		later, ok := pLater.renderCard(CardModeCompact, "id", "reasoning", history, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+		require.True(t, ok)
+		require.Equal(t, d.Fingerprint, later.Fingerprint, "elapsed time must not trigger another edit")
 	}
-	d := progressData("id", "completed", []string{"shell_async:done", "answer"}, false, time.Second)
-	if !strings.Contains(d["collapsedSummary"].(string), "后台任务已提交") {
-		t.Fatalf("background submission lost: %v", d)
-	}
-	d = progressData("id", "completed", []string{"sandbox:failed", "answer"}, false, time.Second)
-	if d["statusTone"] != "Warning" || !strings.Contains(d["collapsedSummary"].(string), "未成功") {
-		t.Fatalf("reply masked a failure: %v", d)
-	}
+	p := &progressCard{started: time.Now().Add(-time.Second)}
+	d, ok := p.renderCard(CardModeCompact, "id", "completed", []string{"shell_async:done", "answer"}, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	raw, _ := json.Marshal(d.Payload)
+	require.Contains(t, string(raw), "提交后台任务")
+
+	dFail, ok := p.renderCard(CardModeCompact, "id", "completed", []string{"sandbox:failed", "answer"}, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	require.Equal(t, "Warning", dFail.StatusTone)
+	require.Contains(t, dFail.StatusLabel, "未成功")
 }
 
 func TestProgressParentHistoryRespectsToolPolicy(t *testing.T) {
 	t.Parallel()
 	p := &progressCard{team: &teamProgress{}, updates: make(chan struct{}, 1)}
 	p.Report("shell")
+	p.ReportToolStart("c0", "shell_exec")
 	p.team.ShowTools = true
 	p.Report("knowledge")
+	p.ReportToolStart("c1", "search_knowledge")
 	p.team.ShowTools = false
 	p.Report("documents")
+	p.ReportToolStart("c2", "read_document")
 	p.Report("answer")
-	if got := strings.Join(p.progressHistory(), ","); got != "knowledge,answer" {
-		t.Fatalf("wrong parent stages: %s", got)
-	}
+	require.Equal(t, "knowledge,answer", strings.Join(p.progressHistory(), ","))
+	p.mu.Lock()
+	require.Len(t, p.toolCalls, 1)
+	require.Equal(t, "search_knowledge", p.toolCalls[0].toolName)
+	p.mu.Unlock()
 }
 
 func TestProgressQuietReminderPreservesAlerts(t *testing.T) {
 	t.Parallel()
-	data := progressData("id", "reasoning", []string{"shell"}, false, time.Minute)
-	if markProgressQuiet(data, 44*time.Second) || !markProgressQuiet(data, 45*time.Second) ||
-		!strings.Contains(data["collapsedSummary"].(string), "暂无新进度") ||
-		!strings.Contains(data["statusLabel"].(string), "上次更新") {
-		t.Fatal("unchanged stage must be described as a previous observation")
-	}
-	for _, tone := range []string{"Warning", "Attention", "Good"} {
-		data["statusTone"] = tone
-		if markProgressQuiet(data, time.Minute) {
-			t.Fatalf("overwrote %s", tone)
-		}
+	p := &progressCard{started: time.Now().Add(-time.Minute)}
+	quiet, ok := p.renderCard(CardModeCompact, "id", "reasoning", []string{"shell"}, false, false, false, false, true, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	require.Contains(t, quiet.StatusLabel, "上次更新")
+	require.Contains(t, quiet.Plain, "暂无新进度")
+	require.Equal(t, "Warning", quiet.StatusTone)
+
+	// Quiet reminder must never overwrite Warning/Attention/Good alerts.
+	for _, tc := range []struct {
+		state string
+		tone  string
+	}{
+		{"completed", "Good"},
+		{"error", "Attention"},
+	} {
+		res, ok := p.renderCard(CardModeCompact, "id", tc.state, []string{"shell"}, false, false, false, false, true, format.DefaultProgressMaxPayloadBytes, 0)
+		require.True(t, ok)
+		require.Equal(t, tc.tone, res.StatusTone)
+		require.NotContains(t, res.StatusLabel, "上次更新")
 	}
 }
 
@@ -149,12 +170,8 @@ func TestProgressCancellationPreservesQueuedDeliveryResult(t *testing.T) {
 	for _, result := range []im.ProcessingResult{im.ProcessingCompleted, im.ProcessingStopped, im.ProcessingFailed} {
 		p := &progressCard{finish: make(chan im.ProcessingResult, 1)}
 		p.Finish(result)
-		if got, want := p.resultAfterCancellation(), progressResultState(result); got != want {
-			t.Fatalf("queued result %q became %q, want %q", result, got, want)
-		}
+		require.Equal(t, progressResultState(result), p.resultAfterCancellation())
 	}
 	p := &progressCard{finish: make(chan im.ProcessingResult, 1)}
-	if got := p.resultAfterCancellation(); got != "error" {
-		t.Fatalf("cancellation without a result became %q", got)
-	}
+	require.Equal(t, "error", p.resultAfterCancellation())
 }

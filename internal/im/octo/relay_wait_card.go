@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/format"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -92,49 +93,60 @@ func (p *progressCard) ReportProductWait(next im.ProductWaitProgress) {
 	p.notify()
 }
 
-// Only fixed role names and counts appear here. Never serialize targets,
-// snippets or a token. Leave the existing approval and file summaries intact.
-func appendProductWait(data map[string]any, v im.ProductWaitProgress, pending bool) {
-	if !validProductWait(v) || pending || data["statusLabel"] == "有子任务等待审批或答复" {
+// applyProductWaitToInput renders only fixed role names and counts for external
+// product-assistant waiting without ever serializing targets, snippets, or tokens.
+func applyProductWaitToInput(input *format.ProgressCardInput, v im.ProductWaitProgress, waiting bool) {
+	if !validProductWait(v) || waiting || input.StatusOverride == "有子任务等待审批或答复" {
 		return
 	}
-	heading, detail := "", ""
-	tone := "Accent"
-	active := data["state"] == "reasoning" || data["state"] == "answering"
+	active := input.State == "reasoning" || input.State == "answering"
 	switch {
-	case data["state"] == "stopped" || v.Phase == "stop":
-		heading, detail, tone = "已停止等待", "对方执行状态未知，请先核对原请求。", "Warning"
-	case data["state"] == "error" && v.Phase == "unknown":
-		heading, detail, tone = "投递待确认", "尚未核实原答复是否送达，请勿重复提交。", "Warning"
-		data["errorTitle"], data["errorMessage"] = heading, detail
-	case data["state"] == "completed":
-		heading, detail, tone = "已回复", "请查看原提问下的答复。", "Good"
+	case input.State == "stopped" || v.Phase == "stop":
+		input.StatusOverride = "已停止等待"
+		input.ToneOverride = "Warning"
+		input.Notice = "对方执行状态未知，请先核对原请求。"
+	case input.State == "error" && v.Phase == "unknown":
+		input.StatusOverride = "投递待确认"
+		input.ToneOverride = "Warning"
+		input.Notice = "尚未核实原答复是否送达，请勿重复提交。"
+	case input.State == "completed":
 		if v.Phase == "partial" || v.Received < v.Total {
-			heading, detail, tone = "已部分回复", "部分产品结果未能核实，请查看原提问下的答复。", "Warning"
+			input.StatusOverride = "已部分回复"
+			input.ToneOverride = "Warning"
+			input.Notice = "部分产品结果未能核实，请查看原提问下的答复。"
+		} else {
+			input.StatusOverride = "已回复"
+			input.ToneOverride = "Good"
+			input.Notice = "请查看原提问下的答复。"
 		}
 	case !active:
 		return
 	case v.Phase == "summarize" || v.Phase == "partial" || v.Received == v.Total:
-		heading, detail = "正在汇总", fmt.Sprintf("已收到 %d/%d 路结果，正在核对原提问。", v.Received, v.Total)
+		input.StatusOverride = "正在汇总"
+		input.ToneOverride = "Accent"
+		detail := fmt.Sprintf("已收到 %d/%d 路结果，正在核对原提问。", v.Received, v.Total)
+		input.BackgroundNote = detail
+		input.Notice = detail
 	case v.Phase == "unknown":
-		heading, detail, tone = "投递待确认", "正在核实原答复的送达状态。", "Warning"
+		input.StatusOverride = "投递待确认"
+		input.ToneOverride = "Warning"
+		input.Notice = "正在核实原答复的送达状态。"
 	default:
-		heading = "正在等待产品助手"
-		detail = fmt.Sprintf("已收到 %d/%d 路结果 · 收答截止 %s", v.Received, v.Total, v.CollectBy.In(time.Local).Format("15:04:05 UTC-07:00"))
+		input.StatusOverride = "正在等待产品助手"
+		input.ToneOverride = "Accent"
+		detail := fmt.Sprintf("已收到 %d/%d 路结果 · 收答截止 %s", v.Received, v.Total, v.CollectBy.In(time.Local).Format("15:04:05 UTC-07:00"))
 		switch v.Phase {
 		case "continue":
 			detail += " · 继续等待原请求"
 		case "choose":
-			tone = "Warning"
+			input.ToneOverride = "Warning"
 			if v.Direct {
 				detail += " · 请引用原提问，回复「继续」「先答」或「停止」"
 			} else {
 				detail += " · 发起人可引用原提问，@我回复「继续」「先答」或「停止」"
 			}
 		}
-	}
-	data["statusLabel"], data["statusTone"], data["collapsedSummary"] = heading, tone, detail
-	if active {
-		data["progressText"] = detail
+		input.BackgroundNote = detail
+		input.Notice = detail
 	}
 }
