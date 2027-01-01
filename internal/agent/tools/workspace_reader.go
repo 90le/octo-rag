@@ -96,7 +96,7 @@ type readCacheEntry struct {
 func (t *workspaceFileReader) readWithCache(
 	ctx context.Context, sessionID, filePath string, stat *sandbox.RemoteStatEntry, digest string, inline []byte,
 ) ([]byte, error) {
-	epoch := sandboxMutationEpoch()
+	epoch := sandboxMutationEpoch(sessionID)
 
 	t.mu.Lock()
 	hit := t.cached

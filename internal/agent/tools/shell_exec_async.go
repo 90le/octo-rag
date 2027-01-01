@@ -272,7 +272,7 @@ func (t *ShellExecAsyncTool) Execute(ctx context.Context, args json.RawMessage) 
 	submission, err := t.submitter.SubmitShellJob(ctx, ref, request)
 	if !submission.Background {
 		// Inline commands may have changed files even when they failed.
-		noteSandboxMutation()
+		noteSandboxMutation(sessionID)
 	}
 	if err != nil {
 		if errors.Is(err, interfaces.ErrActivityLimit) ||
