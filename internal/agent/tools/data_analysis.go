@@ -5,14 +5,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 
@@ -35,12 +38,13 @@ const DataAnalysisTableName = "dataset"
 var dataAnalysisTool = BaseTool{
 	name: ToolDataAnalysis,
 	description: "Use this tool when the knowledge is CSV or Excel files. It loads the document into DuckDB " +
-		"and executes a read-only SQL query for data analysis. The selected document is always exposed as " +
+		"and executes read-only SQL queries for data analysis. The selected document is always exposed as " +
 		"the single table \"" + DataAnalysisTableName + "\"; write SQL against that table name and never put " +
-		"the document ID inside the SQL. For Excel files with multiple sheets, non-empty sheets are loaded into " +
-		"the same table and the source sheet name is exposed as a '__sheet_name' column so you can " +
-		"filter/aggregate per sheet. A legacy binary .xls is converted to .xlsx before it is read; " +
-		"if that conversion fails, re-save the workbook as .xlsx or export the sheet as .csv. " +
+		"the document ID inside the SQL. You can pass either a single `sql` query or up to 8 independent " +
+		"`queries` to run concurrently against the same loaded table in one call. For Excel files with multiple " +
+		"sheets, non-empty sheets are loaded into the same table and the source sheet name is exposed as a " +
+		"'__sheet_name' column so you can filter/aggregate per sheet. A legacy binary .xls is converted to .xlsx " +
+		"before it is read; if that conversion fails, re-save the workbook as .xlsx or export the sheet as .csv. " +
 		"If the user's question requires data statistics, convert the question into SQL and execute it.",
 	schema: utils.GenerateSchema[DataAnalysisInput](),
 }
@@ -177,9 +181,18 @@ func buildMissingColumnSuggestion(sqlErr error, schema *TableSchema) string {
 	return ""
 }
 
+const maxBatchDataAnalysisQueries = 8
+
 type DataAnalysisInput struct {
-	KnowledgeID string `json:"knowledge_id" jsonschema:"doc://N document handle to query"`
-	SQL         string `json:"sql" jsonschema:"Read-only SELECT executed on the document. Reference the document as the table \"dataset\" (for example SELECT COUNT(*) FROM dataset); it is the only table available"` //nolint:lll // jsonschema tag
+	KnowledgeID string   `json:"knowledge_id" jsonschema:"doc://N document handle to query"`
+	SQL         string   `json:"sql,omitempty" jsonschema:"Single read-only SELECT executed on the document. Reference the document as the table \"dataset\" (for example SELECT COUNT(*) FROM dataset); it is the only table available"` //nolint:lll // jsonschema tag
+	Queries     []string `json:"queries,omitempty" jsonschema:"Optional batch of up to 8 independent read-only SELECT queries executed concurrently against the same loaded \"dataset\" table in one call (use either sql or queries)"`   //nolint:lll // jsonschema tag
+}
+
+type tableLoadCall struct {
+	done   chan struct{}
+	schema *TableSchema
+	err    error
 }
 
 type DataAnalysisTool struct {
@@ -191,8 +204,11 @@ type DataAnalysisTool struct {
 	db                   *sql.DB
 	sessionID            string
 	tableNamespace       string
-	createdTables        []string        // Cleanup candidates, including failed CREATE attempts
-	loadedTables         map[string]bool // CREATE succeeded, even if a subsequent schema read failed
+	loadMu               sync.Mutex
+	createdTables        []string                  // Cleanup candidates, including failed CREATE attempts
+	loadedTables         map[string]bool           // CREATE succeeded, even if a subsequent schema read failed
+	schemas              map[string]*TableSchema   // Cached schema for loaded tables to skip redundant materialization & DESCRIBE
+	loading              map[string]*tableLoadCall // Per-table singleflight in-flight loads
 	// localBaseDir is the LOCAL_STORAGE_BASE_DIR value captured at construction
 	// time so resolveFileServiceForKnowledge uses the same base path that was
 	// used when the local FileService was initialised by DI.  Re-reading the
@@ -248,6 +264,8 @@ func NewDataAnalysisTool(
 
 // recordCreatedTable records a cleanup candidate, not proof that CREATE succeeded.
 func (t *DataAnalysisTool) recordCreatedTable(tableName string) {
+	t.loadMu.Lock()
+	defer t.loadMu.Unlock()
 	for _, name := range t.createdTables {
 		if name == tableName {
 			return
@@ -256,26 +274,102 @@ func (t *DataAnalysisTool) recordCreatedTable(tableName string) {
 	t.createdTables = append(t.createdTables, tableName)
 }
 
+func (t *DataAnalysisTool) isTableLoaded(tableName string) bool {
+	t.loadMu.Lock()
+	defer t.loadMu.Unlock()
+	return t.loadedTables != nil && t.loadedTables[tableName]
+}
+
 func (t *DataAnalysisTool) markTableLoaded(tableName string) {
+	t.loadMu.Lock()
+	defer t.loadMu.Unlock()
 	if t.loadedTables == nil {
 		t.loadedTables = make(map[string]bool)
 	}
 	t.loadedTables[tableName] = true
 }
 
+func (t *DataAnalysisTool) cacheTableSchema(tableName string, schema *TableSchema) {
+	if schema == nil {
+		return
+	}
+	t.loadMu.Lock()
+	defer t.loadMu.Unlock()
+	if t.schemas == nil {
+		t.schemas = make(map[string]*TableSchema)
+	}
+	t.schemas[tableName] = schema
+}
+
+func (t *DataAnalysisTool) getCachedSchema(tableName string) *TableSchema {
+	t.loadMu.Lock()
+	defer t.loadMu.Unlock()
+	if t.schemas == nil {
+		return nil
+	}
+	return t.schemas[tableName]
+}
+
+// beginTableLoad checks the schema cache first, then joins an in-flight
+// singleflight load for tableName or becomes the leader.
+func (t *DataAnalysisTool) beginTableLoad(tableName string) (cached *TableSchema, alreadyCreated bool, call *tableLoadCall, isLeader bool) {
+	t.loadMu.Lock()
+	defer t.loadMu.Unlock()
+	if t.schemas != nil {
+		if s := t.schemas[tableName]; s != nil {
+			return s, true, nil, false
+		}
+	}
+	if t.loading != nil {
+		if inflight := t.loading[tableName]; inflight != nil {
+			return nil, false, inflight, false
+		}
+	} else {
+		t.loading = make(map[string]*tableLoadCall)
+	}
+	call = &tableLoadCall{done: make(chan struct{})}
+	t.loading[tableName] = call
+	return nil, t.loadedTables != nil && t.loadedTables[tableName], call, true
+}
+
+func (t *DataAnalysisTool) finishTableLoad(tableName string, call *tableLoadCall, schema *TableSchema, err error) {
+	t.loadMu.Lock()
+	if err == nil && schema != nil {
+		if t.schemas == nil {
+			t.schemas = make(map[string]*TableSchema)
+		}
+		t.schemas[tableName] = schema
+	}
+	if t.loading != nil && t.loading[tableName] == call {
+		delete(t.loading, tableName)
+	}
+	call.schema = schema
+	call.err = err
+	close(call.done)
+	t.loadMu.Unlock()
+}
+
 // Cleanup cleans up the session-specific schema
 func (t *DataAnalysisTool) Cleanup(ctx context.Context) {
-	if len(t.createdTables) == 0 {
+	t.loadMu.Lock()
+	tables := append([]string(nil), t.createdTables...)
+	t.createdTables = nil
+	t.loadedTables = nil
+	t.schemas = nil
+	t.loading = nil
+	t.loadMu.Unlock()
+
+	if len(tables) == 0 {
 		logger.Infof(ctx, "[Tool][DataAnalysis] No tables to clean up for session: %s", t.sessionID)
 		return
 	}
 
-	logger.Infof(ctx, "[Tool][DataAnalysis] Cleaning up %d tables for session: %s", len(t.createdTables), t.sessionID)
+	logger.Infof(ctx, "[Tool][DataAnalysis] Cleaning up %d tables for session: %s", len(tables), t.sessionID)
 
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
-	for _, tableName := range t.createdTables {
+	for _, tableName := range tables {
 		dropSQL := fmt.Sprintf("DROP TABLE IF EXISTS \"%s\"", tableName)
 		if _, err := t.db.ExecContext(cleanupCtx, dropSQL); err != nil {
 			logger.Errorf(ctx, "[Tool][DataAnalysis] Failed to drop table '%s': %v", tableName, err)
@@ -284,10 +378,6 @@ func (t *DataAnalysisTool) Cleanup(ctx context.Context) {
 		}
 		logger.Infof(ctx, "[Tool][DataAnalysis] Successfully dropped table '%s'", tableName)
 	}
-
-	// Reset both cleanup tracking and successful-load state.
-	t.createdTables = nil
-	t.loadedTables = nil
 }
 
 // Execute executes the SQL query on DuckDB (only read-only queries are allowed)
@@ -305,6 +395,10 @@ func (t *DataAnalysisTool) Execute(ctx context.Context, args json.RawMessage) (*
 		if _, err := authorizeKnowledgeInSearchTargets(ctx, t.searchTargets, input.KnowledgeID, t.knowledgeService); err != nil {
 			return &types.ToolResult{Success: false, Error: err.Error()}, err
 		}
+	}
+
+	if len(input.Queries) > 0 {
+		return t.executeBatch(ctx, input)
 	}
 
 	// A document ID is not a table name. Rewriting it silently would run a
@@ -392,6 +486,152 @@ func (t *DataAnalysisTool) Execute(ctx context.Context, args json.RawMessage) (*
 		Success: true,
 		Output:  queryOutput,
 		Data:    data,
+	}, nil
+}
+
+func (t *DataAnalysisTool) executeBatch(ctx context.Context, input DataAnalysisInput) (*types.ToolResult, error) {
+	rawQueries := make([]string, 0, len(input.Queries)+1)
+	if strings.TrimSpace(input.SQL) != "" {
+		rawQueries = append(rawQueries, input.SQL)
+	}
+	rawQueries = append(rawQueries, input.Queries...)
+	if len(rawQueries) == 0 {
+		err := fmt.Errorf("at least one SQL query is required")
+		return &types.ToolResult{Success: false, Error: err.Error()}, err
+	}
+	if len(rawQueries) > maxBatchDataAnalysisQueries {
+		err := fmt.Errorf("too many queries in one batch: got %d, maximum is %d", len(rawQueries), maxBatchDataAnalysisQueries)
+		return &types.ToolResult{Success: false, Error: err.Error()}, err
+	}
+
+	for i, q := range rawQueries {
+		if input.KnowledgeID != "" && strings.Contains(q, input.KnowledgeID) {
+			err := fmt.Errorf("query[%d] must reference the document as the table %q", i, DataAnalysisTableName)
+			return &types.ToolResult{
+				Success: false,
+				Error: fmt.Sprintf("Query %d must reference the selected document as the table %q; "+
+					"document IDs are not table names.", i+1, DataAnalysisTableName),
+			}, err
+		}
+	}
+
+	schema, err := t.LoadFromKnowledgeID(ctx, input.KnowledgeID)
+	if err != nil {
+		logger.Errorf(ctx, "[Tool][DataAnalysis] Failed to load knowledge ID '%s': %v", input.KnowledgeID, err)
+		return &types.ToolResult{
+			Success: false,
+			Error:   fmt.Sprintf("Failed to load knowledge ID '%s': %v", input.KnowledgeID, err),
+		}, err
+	}
+
+	validated := make([]string, len(rawQueries))
+	for i, q := range rawQueries {
+		if rewritten, fixes := reconcileSQLColumnsWithSchema(q, schema); len(fixes) > 0 {
+			logger.Infof(ctx, "[Tool][DataAnalysis] Auto-rewrote batch query[%d] identifiers for session %s: count=%d", i, t.sessionID, len(fixes))
+			q = rewritten
+		}
+		normalizedSQL := strings.TrimSpace(strings.ToLower(q))
+		if !strings.HasPrefix(normalizedSQL, "select") {
+			err := fmt.Errorf("query[%d]: modification queries are not allowed", i)
+			return &types.ToolResult{
+				Success: false,
+				Error: fmt.Sprintf("Query %d rejected: DuckDB tool only supports read-only SELECT queries. "+
+					"Modification operations and configuration statements are not allowed.", i+1),
+			}, err
+		}
+		if err := validateDataAnalysisSQL(q, schema); err != nil {
+			return &types.ToolResult{
+				Success: false,
+				Error:   fmt.Sprintf("Query %d validation failed: %v", i+1, err),
+			}, err
+		}
+		validated[i] = q
+	}
+
+	type batchQueryResult struct {
+		sql      string
+		rows     []map[string]string
+		warnings []string
+		err      error
+	}
+	batchResults := make([]batchQueryResult, len(validated))
+	g, gCtx := errgroup.WithContext(ctx)
+	g.SetLimit(maxBatchDataAnalysisQueries)
+	for i, q := range validated {
+		i, q := i, q
+		g.Go(func() error {
+			rows, execErr := t.executeSingleQuery(gCtx, q, schema.TableName)
+			if execErr != nil {
+				batchResults[i] = batchQueryResult{sql: q, err: execErr}
+				return nil
+			}
+			batchResults[i] = batchQueryResult{
+				sql:      q,
+				rows:     rows,
+				warnings: checkQueryResultConsistency(q, rows),
+			}
+			return nil
+		})
+	}
+	_ = g.Wait()
+
+	var output strings.Builder
+	fmt.Fprintf(&output, "=== DuckDB Batch Query Results (%d queries) ===\n\n", len(batchResults))
+	dataEntries := make([]map[string]interface{}, 0, len(batchResults))
+	succeeded := 0
+	for i, item := range batchResults {
+		fmt.Fprintf(&output, "--- Query %d/%d ---\n", i+1, len(batchResults))
+		if item.err != nil {
+			errMsg := fmt.Sprintf("Query execution failed: %v", item.err)
+			if suggestion := buildMissingColumnSuggestion(item.err, schema); suggestion != "" {
+				errMsg = fmt.Sprintf("Query execution failed: %v. %s", item.err, suggestion)
+			}
+			fmt.Fprintf(&output, "Executed SQL: %s\nError: %s\n\n", item.sql, errMsg)
+			dataEntries = append(dataEntries, map[string]interface{}{
+				"query":   item.sql,
+				"success": false,
+				"error":   errMsg,
+			})
+			continue
+		}
+		succeeded++
+		output.WriteString(t.formatQueryResults(item.rows, item.sql, item.warnings))
+		output.WriteString("\n")
+		entry := map[string]interface{}{
+			"query":     item.sql,
+			"success":   true,
+			"rows":      item.rows,
+			"row_count": len(item.rows),
+		}
+		if len(item.warnings) > 0 {
+			entry["warnings"] = item.warnings
+		}
+		dataEntries = append(dataEntries, entry)
+	}
+
+	if succeeded == 0 {
+		return &types.ToolResult{
+			Success: false,
+			Output:  output.String(),
+			Error:   "All queries in batch failed; see output for per-query errors.",
+			Data: map[string]interface{}{
+				"queries":      dataEntries,
+				"query_count":  len(batchResults),
+				"display_type": ToolDataAnalysis,
+				"session_id":   t.sessionID,
+			},
+		}, batchResults[0].err
+	}
+
+	return &types.ToolResult{
+		Success: true,
+		Output:  output.String(),
+		Data: map[string]interface{}{
+			"queries":      dataEntries,
+			"query_count":  len(batchResults),
+			"display_type": ToolDataAnalysis,
+			"session_id":   t.sessionID,
+		},
 	}, nil
 }
 
@@ -581,7 +821,7 @@ type ColumnInfo struct {
 func (t *DataAnalysisTool) LoadFromCSV(ctx context.Context, filename string, tableName string) (*TableSchema, error) {
 	logger.Infof(ctx, "[Tool][DataAnalysis] Loading CSV file '%s' into table '%s' for session %s", filename, tableName, t.sessionID)
 
-	if !t.loadedTables[tableName] {
+	if !t.isTableLoaded(tableName) {
 		csvPath, cleanup, err := prepareCSVForDuckDB(ctx, filename)
 		if err != nil {
 			return nil, fmt.Errorf("failed to prepare CSV for DuckDB: %w", err)
@@ -609,8 +849,17 @@ func (t *DataAnalysisTool) LoadFromCSV(ctx context.Context, filename string, tab
 		logger.Infof(ctx, "[Tool][DataAnalysis] Successfully created table '%s' from CSV file in session %s", tableName, t.sessionID)
 	}
 
-	// Get and return the table schema
-	return t.LoadFromTable(ctx, tableName)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("failed to get table schema: %w", err)
+	}
+	if cached := t.getCachedSchema(tableName); cached != nil {
+		return cached, nil
+	}
+	schema, err := t.LoadFromTable(ctx, tableName)
+	if err == nil {
+		t.cacheTableSchema(tableName, schema)
+	}
+	return schema, err
 }
 
 // LoadFromExcel loads data from an Excel file into a DuckDB table and returns the table schema.
@@ -640,7 +889,7 @@ func (t *DataAnalysisTool) LoadFromCSV(ctx context.Context, filename string, tab
 func (t *DataAnalysisTool) LoadFromExcel(ctx context.Context, filename string, tableName string) (*TableSchema, error) {
 	logger.Infof(ctx, "[Tool][DataAnalysis] Loading Excel file '%s' into table '%s' for session %s", filename, tableName, t.sessionID)
 
-	if !t.loadedTables[tableName] {
+	if !t.isTableLoaded(tableName) {
 		if hasLegacyXLSContainer(filename) {
 			prepared, cleanup, err := prepareExcelForDuckDB(ctx, t.knowledgeService, filename)
 			if err != nil {
@@ -747,8 +996,17 @@ func (t *DataAnalysisTool) LoadFromExcel(ctx context.Context, filename string, t
 		)
 	}
 
-	// Get and return the table schema
-	return t.LoadFromTable(ctx, tableName)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("failed to get table schema: %w", err)
+	}
+	if cached := t.getCachedSchema(tableName); cached != nil {
+		return cached, nil
+	}
+	schema, err := t.LoadFromTable(ctx, tableName)
+	if err == nil {
+		t.cacheTableSchema(tableName, schema)
+	}
+	return schema, err
 }
 
 // listExcelSheets preserves workbook order and recovers from unavailable or
@@ -944,9 +1202,52 @@ func (t *DataAnalysisTool) LoadFromKnowledge(ctx context.Context, knowledge *typ
 		return nil, fmt.Errorf("knowledge cannot be nil")
 	}
 	tableName := t.TableName(knowledge)
-
-	// Normalize file type to lowercase for comparison
 	fileType := strings.ToLower(knowledge.FileType)
+
+	for {
+		cached, alreadyCreated, call, isLeader := t.beginTableLoad(tableName)
+		if cached != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("failed to get table schema: %w", err)
+			}
+			return cached, nil
+		}
+		if !isLeader {
+			select {
+			case <-call.done:
+				if call.err == nil && call.schema != nil {
+					return call.schema, nil
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				// If the leader failed only because its own context was cancelled,
+				// retry so this still-live caller can become the next leader.
+				if errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) {
+					continue
+				}
+				return nil, call.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		schema, err := t.loadKnowledgeUncached(ctx, knowledge, tableName, fileType, alreadyCreated)
+		t.finishTableLoad(tableName, call, schema, err)
+		return schema, err
+	}
+}
+
+func (t *DataAnalysisTool) loadKnowledgeUncached(
+	ctx context.Context, knowledge *types.Knowledge, tableName, fileType string, alreadyCreated bool,
+) (*TableSchema, error) {
+	if alreadyCreated {
+		schema, err := t.LoadFromTable(ctx, tableName)
+		if err == nil {
+			t.cacheTableSchema(tableName, schema)
+		}
+		return schema, err
+	}
 
 	logger.Infof(ctx, "[Tool][DataAnalysis] Loading knowledge '%s' (type: %s) into table '%s' for session %s",
 		knowledge.ID, fileType, tableName, t.sessionID)

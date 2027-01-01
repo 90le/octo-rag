@@ -22,7 +22,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/modelcontext"
 	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types"
-	"golang.org/x/sync/errgroup"
 )
 
 // langfuseToolOutputPreview caps the Output field we send to Langfuse for a
@@ -326,8 +325,82 @@ func (e *AgentEngine) failUnexecutedToolCalls(
 	}
 }
 
-// executeToolCallsParallel runs all tool calls concurrently using errgroup,
-// collecting results in original order.
+const parallelToolConcurrencyLimit = 12
+
+type wikiPostWriteDeferKey struct{}
+
+type wikiPostWriteEntry struct {
+	slugs []string
+	seen  map[string]struct{}
+	flush func(ctx context.Context, kbID string, slugs []string)
+}
+
+type wikiPostWriteBatch struct {
+	mu      sync.Mutex
+	order   []string
+	entries map[string]*wikiPostWriteEntry
+}
+
+func (b *wikiPostWriteBatch) record(kbID, slug string, flush func(ctx context.Context, kbID string, slugs []string)) {
+	if b == nil || kbID == "" || slug == "" || flush == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = make(map[string]*wikiPostWriteEntry)
+	}
+	entry, ok := b.entries[kbID]
+	if !ok {
+		entry = &wikiPostWriteEntry{seen: make(map[string]struct{}), flush: flush}
+		b.entries[kbID] = entry
+		b.order = append(b.order, kbID)
+	}
+	if _, dup := entry.seen[slug]; !dup {
+		entry.seen[slug] = struct{}{}
+		entry.slugs = append(entry.slugs, slug)
+	}
+}
+
+func (b *wikiPostWriteBatch) flushAll(ctx context.Context) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	order := b.order
+	entries := b.entries
+	b.order = nil
+	b.entries = nil
+	b.mu.Unlock()
+
+	for _, kbID := range order {
+		entry := entries[kbID]
+		if entry != nil && entry.flush != nil && len(entry.slugs) > 0 {
+			entry.flush(ctx, kbID, entry.slugs)
+		}
+	}
+}
+
+func withWikiPostWriteDefer(
+	ctx context.Context,
+	fn func(kbID, slug string, flush func(ctx context.Context, kbID string, slugs []string)),
+) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, wikiPostWriteDeferKey{}, fn)
+}
+
+func wikiPostWriteDeferFromContext(ctx context.Context) func(kbID, slug string, flush func(ctx context.Context, kbID string, slugs []string)) {
+	fn, _ := ctx.Value(wikiPostWriteDeferKey{}).(func(kbID, slug string, flush func(ctx context.Context, kbID string, slugs []string)))
+	return fn
+}
+
+// executeToolCallsParallel schedules tool calls using tri-state concurrency:
+// pure parallel reads run concurrently, keyed mutations serialize strictly per
+// resource key while running concurrently across distinct keys, and barriers
+// drain prior work and run synchronously. Results are always collected in
+// original model order.
 func (e *AgentEngine) executeToolCallsParallel(
 	ctx context.Context, response *types.ChatResponse,
 	step *types.AgentStep, iteration int, sessionID, assistantMessageID string,
@@ -336,23 +409,80 @@ func (e *AgentEngine) executeToolCallsParallel(
 	n := len(response.ToolCalls)
 	logger.Infof(ctx, "[Agent][Round-%d] Parallel execution of %d tool calls", round, n)
 
+	// Pre-classify each tool call and collect mutated resource domains/keys so
+	// read-after-write and write-after-read dependencies on the same resource
+	// stay strictly ordered while independent work runs in parallel.
+	modes := make([]agenttools.ConcurrencyMode, n)
+	keys := make([]string, n)
+	mutatedKeys := make(map[string]struct{})
+	mutatedDomains := make(map[string]struct{})
+	wikiWriteCount := 0
+	for i, tc := range response.ToolCalls {
+		mode, key := agenttools.ClassifyConcurrency(tc.Function.Name, tc.Function.Arguments, e.toolRegistry)
+		modes[i] = mode
+		keys[i] = key
+		if mode == agenttools.ConcurrencyKeyed && key != "" {
+			mutatedKeys[key] = struct{}{}
+			if colon := strings.IndexByte(key, ':'); colon > 0 {
+				mutatedDomains[key[:colon+1]] = struct{}{}
+			}
+		}
+		if tc.Function.Name == agenttools.ToolWikiWritePage {
+			wikiWriteCount++
+		}
+	}
+
+	// Only batch wiki post-write cross-link/index rebuilds when the round writes
+	// multiple wiki pages; single-page writes keep inline behavior.
+	var wikiBatch *wikiPostWriteBatch
+	batchCtx := ctx
+	if wikiWriteCount >= 2 {
+		wikiBatch = &wikiPostWriteBatch{}
+		batchCtx = withWikiPostWriteDefer(ctx, wikiBatch.record)
+	}
+
 	results := make([]types.ToolCall, n)
 	var mu sync.Mutex
-	g, gCtx := errgroup.WithContext(ctx)
-	g.SetLimit(8)
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, parallelToolConcurrencyLimit)
+	keyedTails := make(map[string]<-chan struct{})
 	batchConcurrent := 0
 	hadParallelBatch := false
 
+	drainInFlight := func() {
+		wg.Wait()
+		wikiBatch.flushAll(ctx)
+		clear(keyedTails)
+		if batchConcurrent >= 2 {
+			hadParallelBatch = true
+		}
+		batchConcurrent = 0
+	}
+
 	for i, tc := range response.ToolCalls {
 		i, tc := i, tc // capture loop vars
-		if !agenttools.CanRunConcurrently(tc.Function.Name) {
-			// Drain preceding reads before a mutation, and finish the mutation
-			// before starting later reads. Preserve model order across barriers.
-			_ = g.Wait()
-			if batchConcurrent >= 2 {
-				hadParallelBatch = true
+		mode, key := modes[i], keys[i]
+
+		// Coordinate reads against mutations in the same round: a directory
+		// listing or wiki search drains mutations in that domain; a single-file
+		// or single-page read chains onto the same key if that key is mutated.
+		if mode == agenttools.ConcurrencyParallel {
+			if domain := agenttools.ReadDependsOnDomain(tc.Function.Name); domain != "" {
+				if _, mutated := mutatedDomains[domain]; mutated {
+					mode = agenttools.ConcurrencyBarrier
+				}
+			} else if readKey := agenttools.ExtractReadResourceKey(tc.Function.Name, tc.Function.Arguments); readKey != "" {
+				if _, mutated := mutatedKeys[readKey]; mutated {
+					mode = agenttools.ConcurrencyKeyed
+					key = readKey
+				}
 			}
-			batchConcurrent = 0
+		}
+
+		if mode == agenttools.ConcurrencyBarrier {
+			// Drain preceding parallel/keyed work before a barrier, and finish
+			// the barrier before starting later calls. Preserve model order.
+			drainInFlight()
 			results[i] = e.runToolCall(ctx, tc, i, iteration, round, sessionID, assistantMessageID)
 			if s := suspensionOf(results[i]); s != nil {
 				// Everything before the barrier has finished; keep it.
@@ -363,13 +493,28 @@ func (e *AgentEngine) executeToolCallsParallel(
 				return s
 			}
 			e.recordCall(i, results[i])
-			g, gCtx = errgroup.WithContext(ctx)
-			g.SetLimit(8)
 			continue
 		}
+		var prevDone <-chan struct{}
+		var myDone chan struct{}
+		if mode == agenttools.ConcurrencyKeyed && key != "" {
+			prevDone = keyedTails[key]
+			myDone = make(chan struct{})
+			keyedTails[key] = myDone
+		}
+
 		batchConcurrent++
-		readCtx := gCtx
-		g.Go(func() error {
+		wg.Add(1)
+		go func(callCtx context.Context, prev <-chan struct{}, done chan struct{}) {
+			defer wg.Done()
+			if done != nil {
+				defer close(done)
+			}
+			if prev != nil {
+				<-prev
+			}
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			// The registry recovers panics inside tool execution; this guards
 			// the bookkeeping around it, which would otherwise crash the
 			// process from a goroutine nothing above can recover.
@@ -383,19 +528,15 @@ func (e *AgentEngine) executeToolCallsParallel(
 					e.recordCall(i, results[i])
 				}
 			}()
-			toolCall := e.runToolCall(readCtx, tc, i, iteration, round, sessionID, assistantMessageID)
+			toolCall := e.runToolCall(callCtx, tc, i, iteration, round, sessionID, assistantMessageID)
 			mu.Lock()
 			results[i] = toolCall
 			mu.Unlock()
 			e.recordCall(i, toolCall)
-			return nil // best-effort: don't cancel siblings on failure
-		})
+		}(batchCtx, prevDone, myDone)
 	}
 
-	_ = g.Wait()
-	if batchConcurrent >= 2 {
-		hadParallelBatch = true
-	}
+	drainInFlight()
 	if hadParallelBatch {
 		e.harness.recordParallelRound()
 	}
@@ -709,12 +850,13 @@ func (e *AgentEngine) runToolCallAnswered(
 		UserID:             principal.StorageID(),
 		// ApprovalCtx keeps the round-level ctx without the per-tool execution timeout,
 		// so MCP tool human-approval (issue #1173) can legitimately block longer.
-		ApprovalCtx: toolCtx,
-		ExecTimeout: execTimeout,
-		Snapshot:    e.snapshotFunc(i, tc.Function.Name),
-		SourceProof: e.currentResultSourceProof,
-		Answered:    answered,
-		Mode:        e.mode,
+		ApprovalCtx:        toolCtx,
+		ExecTimeout:        execTimeout,
+		Snapshot:           e.snapshotFunc(i, tc.Function.Name),
+		SourceProof:        e.currentResultSourceProof,
+		Answered:           answered,
+		Mode:               e.mode,
+		DeferWikiPostWrite: wikiPostWriteDeferFromContext(ctx),
 	})
 
 	var result *types.ToolResult
