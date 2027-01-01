@@ -347,8 +347,11 @@ func TestIMProjectTurnMirrorOutputIdempotentSameContentAndConflictOnDiff(t *test
 func TestIMProjectTurnStageOutputDelivery(t *testing.T) {
 	f := newIMWorkspaceTestFixture(t)
 	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
-	parent := withIMSandboxFreshTurn(a.ctx, true)
-	ctx, turn, container, _ := openContinuityTurn(parent, t, f, 1, "report.txt")
+	grant, ok := types.IMSandboxGrantFromContext(a.ctx)
+	require.True(t, ok)
+	grant.AllowShell = true
+	parent := withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, grant), true)
+	ctx, turn, container, _ := openContinuityTurn(parent, t, f, 1, "deck.html")
 	defer func() { _ = turn.Abort(ctx) }()
 
 	deck := []byte("<html><body><h1>Deck</h1></body></html>")

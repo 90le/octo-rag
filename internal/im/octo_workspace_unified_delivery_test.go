@@ -183,7 +183,7 @@ func (o *outputStagingDeliveryFixture) StageOutputDelivery(_ context.Context, ou
 func TestUnifiedDeliveryStagesOutputDirectoryFile(t *testing.T) {
 	for _, rawPath := range []string{"/workspace/output/deck.html", "output/deck.html", "/workspace/output/sub/deck.html"} {
 		t.Run(rawPath, func(t *testing.T) {
-			ctx, f, baseTurn, msg, tool := unifiedDeliveryContext(t)
+			ctx, f, baseTurn, msg, _ := unifiedDeliveryContext(t)
 			turn := &outputStagingDeliveryFixture{
 				unifiedDeliveryFixture: baseTurn,
 				outputs: map[string][]byte{
@@ -196,7 +196,7 @@ func TestUnifiedDeliveryStagesOutputDirectoryFile(t *testing.T) {
 			ctx = f.service.withWorkspaceDelivery(ctx, turn, msg.ID)
 			tools := octobusiness.SessionArtifactTools(ctx)
 			require.Len(t, tools, 1)
-			tool = tools[0]
+			tool := tools[0]
 
 			args, err := json.Marshal(map[string]string{"workspace_path": rawPath})
 			require.NoError(t, err)
