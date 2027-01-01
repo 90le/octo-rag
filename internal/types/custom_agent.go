@@ -196,6 +196,10 @@ type CustomAgentConfig struct {
 	// PPTX/document generation, or pinned authoring skills. Empty (default) always
 	// follows ModelID so ordinary Q&A and deep tasks share the agent's default model.
 	DeepTaskModelID string `yaml:"deep_task_model_id" json:"deep_task_model_id,omitempty"`
+	// FastModelID optionally selects a faster, lower-cost chat model for
+	// independent auxiliary calls such as context compaction and lightweight
+	// delegated workers. Empty falls back to workspace UtilityModelID or ModelID.
+	FastModelID string `yaml:"fast_model_id" json:"fast_model_id,omitempty"`
 	// ReRank model ID for retrieval
 	RerankModelID string `yaml:"rerank_model_id" json:"rerank_model_id" extensions:"x-agent"`
 	// Temperature for LLM (0-1)

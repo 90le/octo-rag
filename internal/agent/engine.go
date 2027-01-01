@@ -46,44 +46,46 @@ type AgentEngine struct {
 	sharedEvidenceRevoked atomic.Bool
 	authorityRevoked      atomic.Bool
 
-	sharedEvidenceGuard  func(context.Context, []collaboration.EvidenceVersion) bool
-	evidenceBinding      *collaboration.Binding
-	wikiEvidenceRecorder func(context.Context, []types.WikiReadEvidence)
-	docEvidenceRecorder  func(context.Context, []types.DocumentReadEvidence)
-	contextGuard         func(context.Context) error
-	contextFailure       error
-	contextGeneration    atomic.Uint64
-	standaloneMeter      collaboration.StandaloneMeter
-	modelFallbacks       []TeamFallback
-	modelBudget          *collaboration.ModelBudget
-	modelBudgetEntry     bool
-	modelCalls           int
-	collaboration        *collaboration.Binding
-	childRunHandles      *modelcontext.HandleTable
-	config               *types.AgentConfig
-	toolRegistry         *agenttools.ToolRegistry
-	chatModel            chat.Chat
-	eventBus             *event.EventBus
-	knowledgeBasesInfo   []*KnowledgeBaseInfo    // Detailed knowledge base information for prompt
-	selectedDocs         []*SelectedDocumentInfo // User-selected documents (via @ mention)
-	pinnedMCPServices    []*PinnedMCPServiceInfo // User @mentioned MCP services for this turn
-	pinnedSkills         []*PinnedSkillInfo      // User @mentioned skills for this turn
-	questionOrigin       *QuestionOriginInfo     // Source of a picked suggested question, if any
-	pageContext          *PageContextInfo        // Page the user has open, if any
-	assistantName        string                  // Workspace name for the assistant, if renamed
-	sessionID            string                  // Session ID for logging and event emission
-	systemPromptTemplate string                  // System prompt template (optional, uses default if empty)
-	memoryPrompt         string                  // Long-term memory envelope appended to the system prompt
-	runNote              string                  // How this run was started; see SetRunNote
-	skillsManager        *skills.Manager         // Skills manager for Progressive Disclosure (optional)
-	appConfig            *appconfig.Config       // Application config for prompt template resolution (optional)
-	imageDescriber       ImageDescriberFunc      // VLM function for describing images in tool results (optional)
-	imageDescribeSlots   chan struct{}           // Bounds VLM calls across parallel tool calls
-	tokenEstimator       *agenttoken.Estimator   // Token estimator for context window management, calibrated
-	rawEstimator         *agenttoken.Estimator   // Same tokenizer at scale 1, for measuring the calibration
-	compactor            *compaction.Compactor   // Summarizes older history to fit the context window (nil = disabled)
-	lastUsage            types.TokenUsage        // Token usage from the most recent LLM call
-	lastSentMsgCount     int                     // Number of messages sent in the most recent LLM call
+	sharedEvidenceGuard    func(context.Context, []collaboration.EvidenceVersion) bool
+	evidenceBinding        *collaboration.Binding
+	wikiEvidenceRecorder   func(context.Context, []types.WikiReadEvidence)
+	docEvidenceRecorder    func(context.Context, []types.DocumentReadEvidence)
+	contextGuard           func(context.Context) error
+	contextFailure         error
+	contextGeneration      atomic.Uint64
+	standaloneMeter        collaboration.StandaloneMeter
+	modelFallbacks         []TeamFallback
+	modelBudget            *collaboration.ModelBudget
+	modelBudgetEntry       bool
+	modelCalls             int
+	collaboration          *collaboration.Binding
+	childRunHandles        *modelcontext.HandleTable
+	config                 *types.AgentConfig
+	toolRegistry           *agenttools.ToolRegistry
+	chatModel              chat.Chat
+	fastChatModel          chat.Chat // Optional fast model for independent auxiliary calls (compaction, lightweight workers)
+	fastModelContextWindow int       // Context window of fastChatModel (0 = unknown/unbounded)
+	eventBus               *event.EventBus
+	knowledgeBasesInfo     []*KnowledgeBaseInfo    // Detailed knowledge base information for prompt
+	selectedDocs           []*SelectedDocumentInfo // User-selected documents (via @ mention)
+	pinnedMCPServices      []*PinnedMCPServiceInfo // User @mentioned MCP services for this turn
+	pinnedSkills           []*PinnedSkillInfo      // User @mentioned skills for this turn
+	questionOrigin         *QuestionOriginInfo     // Source of a picked suggested question, if any
+	pageContext            *PageContextInfo        // Page the user has open, if any
+	assistantName          string                  // Workspace name for the assistant, if renamed
+	sessionID              string                  // Session ID for logging and event emission
+	systemPromptTemplate   string                  // System prompt template (optional, uses default if empty)
+	memoryPrompt           string                  // Long-term memory envelope appended to the system prompt
+	runNote                string                  // How this run was started; see SetRunNote
+	skillsManager          *skills.Manager         // Skills manager for Progressive Disclosure (optional)
+	appConfig              *appconfig.Config       // Application config for prompt template resolution (optional)
+	imageDescriber         ImageDescriberFunc      // VLM function for describing images in tool results (optional)
+	imageDescribeSlots     chan struct{}           // Bounds VLM calls across parallel tool calls
+	tokenEstimator         *agenttoken.Estimator   // Token estimator for context window management, calibrated
+	rawEstimator           *agenttoken.Estimator   // Same tokenizer at scale 1, for measuring the calibration
+	compactor              *compaction.Compactor   // Summarizes older history to fit the context window (nil = disabled)
+	lastUsage              types.TokenUsage        // Token usage from the most recent LLM call
+	lastSentMsgCount       int                     // Number of messages sent in the most recent LLM call
 	// overflowRecovered records that this turn already spent its one
 	// compact-and-retry on a context overflow. A second attempt would mean
 	// history size was never the problem, and looping on it burns the round
@@ -93,6 +95,9 @@ type AgentEngine struct {
 	// reported it could free nothing. Below that count the answer has not
 	// changed, so there is no reason to spend another summarization call.
 	compactionExhaustedAt int
+	// lastPrunedMsgCount records the message count after the latest L1 batch
+	// micro-prune so consecutive rounds remain append-only and preserve cache.
+	lastPrunedMsgCount int
 	// checkpointSink, when set, persists compactions that end on a stored
 	// turn so later turns start from them. Nil keeps compaction turn-local.
 	checkpointSink types.ContextCheckpointSink
@@ -194,6 +199,18 @@ func (e *AgentEngine) resetCompactor() {
 // user picked for this turn; nil clears it.
 func (e *AgentEngine) SetQuestionOrigin(origin *QuestionOriginInfo) {
 	e.questionOrigin = origin
+}
+
+// SetFastChatModel attaches an optional faster chat model for independent
+// auxiliary calls (such as history compaction) that do not share the main loop's
+// KV prefix cache. Calls still respect live authority rechecks and model budgets;
+// oversized prompts automatically fall back to the primary chatModel.
+func (e *AgentEngine) SetFastChatModel(model chat.Chat, contextWindow int) {
+	if e == nil {
+		return
+	}
+	e.fastChatModel = model
+	e.fastModelContextWindow = contextWindow
 }
 
 // SetPageContext records the WeKnora page the user has open for this turn;
