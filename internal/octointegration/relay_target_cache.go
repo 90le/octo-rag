@@ -4,12 +4,21 @@ import (
 	"context"
 	"database/sql"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
 )
 
 const relayTargetsCacheTTL = 30 * time.Second
+
+var relayTargetsMutationEpoch atomic.Uint64
+
+// RelayTargetsMutationEpoch returns a monotonically increasing generation
+// counter bumped whenever relay target configuration is mutated.
+func RelayTargetsMutationEpoch() uint64 {
+	return relayTargetsMutationEpoch.Load()
+}
 
 type relayTargetsCacheKey struct {
 	sqlDB    *sql.DB
@@ -76,6 +85,7 @@ func HasEnabledRelayTargets(ctx context.Context, db *gorm.DB, tenantID uint64) (
 // flag for (db, tenantID). If db is nil or its underlying *sql.DB cannot be
 // resolved, every entry for tenantID is invalidated conservatively.
 func InvalidateEnabledRelayTargetsCache(db *gorm.DB, tenantID uint64) {
+	relayTargetsMutationEpoch.Add(1)
 	if tenantID == 0 {
 		return
 	}

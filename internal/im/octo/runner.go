@@ -142,7 +142,13 @@ func (a *Adapter) runWithClock(
 				if msg == nil {
 					return nil
 				}
-				return accept(callCtx, msg)
+				if acceptErr := accept(callCtx, msg); acceptErr != nil {
+					return acceptErr
+				}
+				if raw.ChannelType == 1 && raw.Sequence > 0 && a.redisClient() != nil {
+					go a.recordRealtimeDMCursor(raw.Sender, raw.Sequence)
+				}
+				return nil
 			},
 			func() {
 				if onlineAt.IsZero() {
@@ -154,6 +160,10 @@ func (a *Adapter) runWithClock(
 				if isReconnect {
 					a.wsStats.ReconnectCount.Add(1)
 					a.InvalidateCachesOnReconnect()
+					a.triggerReconnectSync()
+				} else if a.redisClient() != nil {
+					// On cold start / leader takeover with Redis persistence enabled,
+					// wake the sync loop immediately to catch up failover-window messages.
 					a.triggerReconnectSync()
 				}
 				logger.Infof(ctx, "[IM] Octo WS connected: channel=%s reconnect=%t", a.channelID, isReconnect)

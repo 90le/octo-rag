@@ -45,6 +45,10 @@ export function imRuntimeReason(
         const times = message.match(/本次在线 (\d+) 秒），(\d+) 秒后/)
         if (times) return description + ' · ' + translate('kickEvent', { uptime: times[1], delay: times[2] })
       } else if (state === 'reconnecting') {
+        const nextDelay = message.match(/下次重试 (\d+) 秒后/)?.[1]
+        if (nextDelay) {
+          return description + ' · ' + translate('kickRetry') + ' · ' + translate('nextRetry', { seconds: nextDelay })
+        }
         const delay = message.match(/每 (\d+) 秒/)?.[1]
         return description + ' · ' + translate('kickRetry') + (delay ? ' · ' + translate('retryInterval', { seconds: delay }) : '')
       }

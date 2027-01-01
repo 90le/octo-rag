@@ -226,6 +226,70 @@
           </div>
         </section>
 
+        <section v-if="editingChannel && formData.platform === 'octo' && authStore.hasRole('admin')" class="setting-drawer__section im-drawer__section">
+          <div class="runtime-events-header">
+            <h4 class="setting-drawer__section-title">{{ tr('runtimeDiag') }}</h4>
+            <t-button variant="text" size="small" :loading="runtimeDiagLoading"
+              @click="refreshRuntimeDiagnostics">{{ tr('refreshDiag') }}</t-button>
+          </div>
+          <t-loading :loading="runtimeDiagLoading" size="small">
+            <div v-if="editingChannel.runtime_status?.diagnostics" class="runtime-diag-grid">
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagLastFrame') }}</span>
+                <span class="runtime-diag-item__value">{{ formatRuntimeEventTime(editingChannel.runtime_status.diagnostics.last_frame_at) || '—' }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagLastPong') }}</span>
+                <span class="runtime-diag-item__value">{{ formatRuntimeEventTime(editingChannel.runtime_status.diagnostics.last_pong_at) || '—' }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagLastAck') }}</span>
+                <span class="runtime-diag-item__value">{{ formatRuntimeEventTime(editingChannel.runtime_status.diagnostics.last_ack_at) || '—' }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagLastAccepted') }}</span>
+                <span class="runtime-diag-item__value">{{ formatRuntimeEventTime(editingChannel.runtime_status.diagnostics.last_accepted_at) || '—' }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagHeartbeatFail') }}</span>
+                <span class="runtime-diag-item__value">{{ editingChannel.runtime_status.diagnostics.heartbeat_failures }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagRestHeartbeatFail') }}</span>
+                <span class="runtime-diag-item__value">{{ editingChannel.runtime_status.diagnostics.rest_heartbeat_failures }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagIntakeTimeouts') }}</span>
+                <span class="runtime-diag-item__value">{{ editingChannel.runtime_status.diagnostics.intake_timeouts }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagReconnects') }}</span>
+                <span class="runtime-diag-item__value">{{ editingChannel.runtime_status.diagnostics.reconnect_count }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagIntakeQueue') }}</span>
+                <span class="runtime-diag-item__value">{{ editingChannel.runtime_status.diagnostics.intake_queue_depth }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagIntakeWait') }}</span>
+                <span class="runtime-diag-item__value">{{ tr('diagMs', { ms: editingChannel.runtime_status.diagnostics.intake_oldest_wait_ms }) }}</span>
+              </div>
+              <div class="runtime-diag-item">
+                <span class="runtime-diag-item__label">{{ tr('diagExecQueue') }}</span>
+                <span class="runtime-diag-item__value">{{ editingChannel.runtime_status.diagnostics.exec_queue_depth }}</span>
+              </div>
+              <div v-if="editingChannel.runtime_status.diagnostics.last_drop_at || editingChannel.runtime_status.diagnostics.last_drop_reason" class="runtime-diag-item runtime-diag-item--wide">
+                <span class="runtime-diag-item__label">{{ tr('diagLastDrop') }}</span>
+                <span class="runtime-diag-item__value">
+                  {{ formatRuntimeEventTime(editingChannel.runtime_status.diagnostics.last_drop_at) || '—' }}
+                  <template v-if="editingChannel.runtime_status.diagnostics.last_drop_reason"> · {{ editingChannel.runtime_status.diagnostics.last_drop_reason }}</template>
+                </span>
+              </div>
+            </div>
+            <p v-else class="form-desc">{{ tr('diagUnavailable') }}</p>
+          </t-loading>
+        </section>
+
         <section v-if="editingChannel && formData.platform === 'octo'" class="setting-drawer__section im-drawer__section">
           <div class="runtime-events-header">
             <h4 class="setting-drawer__section-title">{{ tr('recoveryLog') }}</h4>
@@ -683,8 +747,29 @@ const showOctoEvents=ref(false),octoEventsChannel=ref({id:'',name:''});
 const runtimeEvents = ref<IMChannelRuntimeEvent[]>([]);
 const runtimeEventsLoading = ref(false);
 const runtimeEventsError = ref(false);
+const runtimeDiagLoading = ref(false);
 let runtimeEventsVersion = 0;
+let runtimeDiagVersion = 0;
 let octoIdentityVersion = 0;
+
+async function refreshRuntimeDiagnostics() {
+  const ch = editingChannel.value;
+  if (!ch || ch.platform !== 'octo' || !authStore.hasRole('admin') || !currentWorkspace()) return;
+  const version = ++runtimeDiagVersion;
+  runtimeDiagLoading.value = true;
+  try {
+    const res = await listIMChannels(ch.agent_id);
+    if (version !== runtimeDiagVersion || !currentWorkspace() || editingChannel.value?.id !== ch.id) return;
+    const fresh = (res.data || []).find((item) => item.id === ch.id);
+    if (fresh?.runtime_status) {
+      editingChannel.value = { ...editingChannel.value, runtime_status: fresh.runtime_status };
+    }
+  } catch {
+    // Keep the last diagnostic snapshot visible when a refresh fails.
+  } finally {
+    if (version === runtimeDiagVersion) runtimeDiagLoading.value = false;
+  }
+}
 
 async function loadRuntimeEvents(channelId: string) {
   const version = ++runtimeEventsVersion;
@@ -1205,7 +1290,13 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
   }
   // A response requested before the operator lost admin access may still carry a public config.
   if (fullChannel.platform === 'octo' && !authStore.hasRole('admin')) {
-    fullChannel = { ...fullChannel, public_config: undefined };
+    fullChannel = {
+      ...fullChannel,
+      public_config: undefined,
+      runtime_status: fullChannel.runtime_status
+        ? { ...fullChannel.runtime_status, diagnostics: undefined }
+        : undefined,
+    };
   }
   editingChannel.value = fullChannel;
   editingEnabled.value = fullChannel.enabled;
@@ -1274,7 +1365,8 @@ function resetForm() {
   octoPolicyChannelRevision.value = '';
   octoFormBaseline = '';
   octoIdentityVersion++; octoIdentity.value = null; octoIdentityError.value = false; octoIdentityLoading.value = false; showOctoConnection.value = false;
-  runtimeEventsVersion++; runtimeEvents.value = []; runtimeEventsLoading.value = false;
+  runtimeEventsVersion++;
+  runtimeDiagVersion++; runtimeEvents.value = []; runtimeEventsLoading.value = false;
   octoPreviewVersion++; octoPreview.value = undefined; octoPreviewLoading.value = false; octoPrivateBaseline.value = '';
   octoPrivateDraft.value = readOctoPrivate({}, '', true);
   octoIdleTTLDraft.value = minutesToIdleTTLDraft(0);
@@ -1535,6 +1627,7 @@ onBeforeUnmount(() => {
   disposed = true;
   resetWebOwner();
   runtimeEventsVersion++;
+  runtimeDiagVersion++;
   clearOctoPolicyPreview();
   octoPolicyVersion++;
   octoPreviewVersion++;
@@ -1882,6 +1975,38 @@ onBeforeUnmount(() => {
   .setting-drawer__section-title {
     margin-bottom: 0;
   }
+}
+
+.runtime-diag-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.runtime-diag-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--app-radius-sm);
+  background: var(--td-bg-color-secondarycontainer);
+  border: 1px solid var(--td-component-stroke);
+}
+
+.runtime-diag-item--wide {
+  grid-column: 1 / -1;
+}
+
+.runtime-diag-item__label {
+  font-size: var(--app-text-xs);
+  color: var(--td-text-color-placeholder);
+}
+
+.runtime-diag-item__value {
+  font-size: var(--app-text-sm);
+  color: var(--td-text-color-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .runtime-events-list {

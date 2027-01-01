@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,12 +16,18 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
 	groupQuestionSyncInterval = 12 * time.Second
 	maxReconnectDMPeers       = 20
 	reconnectDMSyncBudget     = 15 * time.Second
+	syncCursorRedisTTL        = 24 * time.Hour
+	syncRedisOpTimeout        = 2 * time.Second
+	redisKeyOctoGroupCursors  = "im:octo:sync:group:"
+	redisKeyOctoDMCursors     = "im:octo:sync:dm:"
+	redisKeyOctoRecentDMs     = "im:octo:sync:dm_peers:"
 )
 
 type syncedGroupMessage struct {
@@ -40,16 +47,109 @@ type groupQuestionScope struct {
 	grantedAt time.Time
 }
 
+func (a *Adapter) loadSyncCursorsFromRedis(ctx context.Context, keyPrefix string) map[string]uint32 {
+	rdb := a.redisClient()
+	if rdb == nil || a.channelID == "" {
+		return nil
+	}
+	opCtx, cancel := context.WithTimeout(ctx, syncRedisOpTimeout)
+	defer cancel()
+	raw, err := rdb.HGetAll(opCtx, keyPrefix+a.channelID).Result()
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]uint32, len(raw))
+	for field, val := range raw {
+		parsed, parseErr := strconv.ParseUint(strings.TrimSpace(val), 10, 32)
+		if parseErr == nil && parsed > 0 {
+			out[field] = uint32(parsed)
+		}
+	}
+	return out
+}
+
+func (a *Adapter) persistSyncCursorToRedis(ctx context.Context, keyPrefix, field string, seq uint32) {
+	rdb := a.redisClient()
+	if rdb == nil || a.channelID == "" || field == "" || seq == 0 {
+		return
+	}
+	opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncRedisOpTimeout)
+	defer cancel()
+	key := keyPrefix + a.channelID
+	pipe := rdb.Pipeline()
+	pipe.HSet(opCtx, key, field, strconv.FormatUint(uint64(seq), 10))
+	pipe.Expire(opCtx, key, syncCursorRedisTTL)
+	_, _ = pipe.Exec(opCtx)
+}
+
+func (a *Adapter) persistRecentDMPeer(uid string, at time.Time) {
+	rdb := a.redisClient()
+	if rdb == nil || a.channelID == "" || uid == "" || uid == a.uid {
+		return
+	}
+	opCtx, cancel := context.WithTimeout(context.Background(), syncRedisOpTimeout)
+	defer cancel()
+	key := redisKeyOctoRecentDMs + a.channelID
+	pipe := rdb.Pipeline()
+	pipe.ZAdd(opCtx, key, redis.Z{Score: float64(at.Unix()), Member: uid})
+	pipe.ZRemRangeByRank(opCtx, key, 0, -int64(recentDMPeerMaxEntries)-1)
+	pipe.Expire(opCtx, key, syncCursorRedisTTL)
+	_, _ = pipe.Exec(opCtx)
+}
+
+func (a *Adapter) loadRecentDMPeersFromRedis(ctx context.Context) int {
+	rdb := a.redisClient()
+	if rdb == nil || a.channelID == "" {
+		return 0
+	}
+	opCtx, cancel := context.WithTimeout(ctx, syncRedisOpTimeout)
+	defer cancel()
+	entries, err := rdb.ZRevRangeWithScores(opCtx, redisKeyOctoRecentDMs+a.channelID, 0, recentDMPeerMaxEntries-1).Result()
+	if err != nil || len(entries) == 0 {
+		return 0
+	}
+	a.recentDMMu.Lock()
+	defer a.recentDMMu.Unlock()
+	if a.recentDMPeers == nil {
+		a.recentDMPeers = make(map[string]time.Time, len(entries))
+	}
+	loaded := 0
+	for _, entry := range entries {
+		uid, ok := entry.Member.(string)
+		if !ok || uid == "" || uid == a.uid {
+			continue
+		}
+		ts := time.Unix(int64(entry.Score), 0)
+		if existing, exists := a.recentDMPeers[uid]; !exists || ts.After(existing) {
+			a.recentDMPeers[uid] = ts
+		}
+		loaded++
+	}
+	return loaded
+}
+
+func (a *Adapter) recordRealtimeDMCursor(peerUID string, seq uint32) {
+	if a == nil || peerUID == "" || peerUID == a.uid || seq == 0 {
+		return
+	}
+	a.persistSyncCursorToRedis(context.Background(), redisKeyOctoDMCursors, peerUID, seq)
+}
+
 // This is a second delivery path for fresh messages missed by the realtime
-// receiver. Each process starts at the recent head and skips pre-start history.
+// receiver. When Redis is available, cursors and recent DM peers are persisted
+// across cold starts and leader failovers so messages arriving during the
+// 10-15s handoff window are caught up seamlessly; when Redis is unavailable,
+// each process falls back cleanly to in-memory cursors starting at the head.
 // On WS reconnect, it wakes immediately and also catches up eligible DM peers.
 // The normal inbox owns deduplication across realtime delivery and recovery.
 func (a *Adapter) runGroupQuestionSync(
 	ctx context.Context, account string, route func(context.Context, *im.IncomingMessage) error,
 ) {
 	started := time.Now()
-	var cursors map[string]uint32
-	var dmCursors map[string]uint32
+	cursors := a.loadSyncCursorsFromRedis(ctx, redisKeyOctoGroupCursors)
+	dmCursors := a.loadSyncCursorsFromRedis(ctx, redisKeyOctoDMCursors)
+	restoredPeers := a.loadRecentDMPeersFromRedis(ctx)
+	needStartupCatchup := len(cursors) > 0 || len(dmCursors) > 0 || restoredPeers > 0
 	reconnectCh := a.reconnectSyncChan()
 	ticker := time.NewTicker(groupQuestionSyncInterval)
 	defer ticker.Stop()
@@ -65,14 +165,30 @@ func (a *Adapter) runGroupQuestionSync(
 		if a.RuntimeStatus().State != "online" {
 			continue
 		}
+		if len(cursors) == 0 {
+			if loaded := a.loadSyncCursorsFromRedis(ctx, redisKeyOctoGroupCursors); len(loaded) > 0 {
+				cursors = loaded
+			}
+		}
+		if len(dmCursors) == 0 {
+			if loaded := a.loadSyncCursorsFromRedis(ctx, redisKeyOctoDMCursors); len(loaded) > 0 {
+				dmCursors = loaded
+				needStartupCatchup = true
+			}
+		}
+		if restoredPeers == 0 && a.loadRecentDMPeersFromRedis(ctx) > 0 {
+			restoredPeers = 1
+			needStartupCatchup = true
+		}
 		scopes, err := a.groupQuestionSyncScopes(ctx, account)
 		if err != nil {
 			logger.Debugf(ctx, "[IM] Octo group recovery scope list unavailable")
 		} else {
 			cursors = a.pollGroupQuestionScopesWithAccept(ctx, scopes, cursors, started, route, a.acceptSyncedAsync(ctx))
 		}
-		if isReconnect {
+		if isReconnect || needStartupCatchup {
 			dmCursors = a.pollReconnectDMPeers(ctx, dmCursors, started, route)
+			needStartupCatchup = false
 		}
 	}
 }
@@ -182,8 +298,18 @@ func (a *Adapter) pollReconnectDMPeers(
 		if budgetCtx.Err() != nil {
 			break
 		}
-		seq, err := a.syncDMQuestionsWithAccept(budgetCtx, peer, previous[peer], started, route, acceptFn)
+		prevSeq := previous[peer]
+		cutoff := started
+		if prevSeq > 0 {
+			// A persisted/known cursor already fences pre-failover history; allow
+			// messages sent during the 10-15s failover window to be caught up.
+			cutoff = time.Time{}
+		}
+		seq, err := a.syncDMQuestionsWithAccept(budgetCtx, peer, prevSeq, cutoff, route, acceptFn)
 		next[peer] = seq
+		if seq > prevSeq {
+			a.persistSyncCursorToRedis(ctx, redisKeyOctoDMCursors, peer, seq)
+		}
 		if err != nil {
 			logger.Debugf(ctx, "[IM] Octo reconnect DM recovery incomplete (channel=%s)", a.channelID)
 		}
@@ -265,15 +391,24 @@ func (a *Adapter) pollGroupQuestionScopesWithAccept(ctx context.Context, scopes 
 ) map[string]uint32 {
 	next := make(map[string]uint32, len(scopes))
 	for _, scope := range scopes {
+		prevSeq := previous[scope.ID]
 		cutoff := started
+		if prevSeq > 0 {
+			// When resuming from a known/persisted cursor, allow messages from
+			// the failover window while still enforcing durable grant/update cutoffs.
+			cutoff = time.Time{}
+		}
 		if scope.UpdatedAt.After(cutoff) {
 			cutoff = scope.UpdatedAt
 		}
 		if scope.grantedAt.After(cutoff) {
 			cutoff = scope.grantedAt
 		}
-		seq, err := a.syncGroupQuestionsWithAccept(ctx, scope.Scope, previous[scope.ID], cutoff, route, acceptFn)
+		seq, err := a.syncGroupQuestionsWithAccept(ctx, scope.Scope, prevSeq, cutoff, route, acceptFn)
 		next[scope.ID] = seq
+		if seq > prevSeq {
+			a.persistSyncCursorToRedis(ctx, redisKeyOctoGroupCursors, scope.ID, seq)
+		}
 		if err != nil {
 			logger.Debugf(ctx, "[IM] Octo group recovery poll incomplete for scope %s", scope.ID)
 		}

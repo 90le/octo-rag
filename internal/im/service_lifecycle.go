@@ -19,6 +19,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/common/redislock"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/redis/go-redis/v9"
 )
 
 const redisKeyOctoBotLeader = "im:ws:octo:bot:"
@@ -376,7 +377,19 @@ func (s *Service) channelConfigSubscriberLoop() {
 	}
 }
 
+func (s *Service) invalidateChannelDiscoveryCache(channelID string) {
+	if s == nil || channelID == "" {
+		return
+	}
+	if adapter, _, ok := s.GetChannelAdapter(channelID); ok && adapter != nil {
+		if invalidator, ok := adapter.(interface{ InvalidateRelayDiscoveryCache() }); ok {
+			invalidator.InvalidateRelayDiscoveryCache()
+		}
+	}
+}
+
 func (s *Service) publishChannelConfigChange(channelID string) {
+	s.invalidateChannelDiscoveryCache(channelID)
 	if s.redis == nil || channelID == "" || s.stopped.Load() {
 		return
 	}
@@ -408,6 +421,7 @@ func (s *Service) reloadChannelFromDB(channelID, reason string) {
 		s.StopChannel(channelID)
 		return
 	}
+	s.invalidateChannelDiscoveryCache(channelID)
 	if _, cached, running := s.GetChannelAdapter(channelID); running && sameChannelRuntimeConfig(cached, fresh) {
 		return
 	}
@@ -523,6 +537,9 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 		SetDeliveredArtifactCleaner(func(context.Context, string, types.MessageArtifact) error)
 	}); ok {
 		setter.SetDeliveredArtifactCleaner(s.discardIMDeliveredArtifact)
+	}
+	if setter, ok := adapter.(interface{ SetRedisClient(*redis.Client) }); ok && s.redis != nil {
+		setter.SetRedisClient(s.redis)
 	}
 
 	// Start leader renewal goroutine for WebSocket / long-poll channels.
