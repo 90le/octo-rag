@@ -849,6 +849,9 @@ func (t *DataAnalysisTool) LoadFromCSV(ctx context.Context, filename string, tab
 		logger.Infof(ctx, "[Tool][DataAnalysis] Successfully created table '%s' from CSV file in session %s", tableName, t.sessionID)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("failed to get table schema: %w", err)
+	}
 	if cached := t.getCachedSchema(tableName); cached != nil {
 		return cached, nil
 	}
@@ -993,6 +996,9 @@ func (t *DataAnalysisTool) LoadFromExcel(ctx context.Context, filename string, t
 		)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("failed to get table schema: %w", err)
+	}
 	if cached := t.getCachedSchema(tableName); cached != nil {
 		return cached, nil
 	}
@@ -1201,6 +1207,9 @@ func (t *DataAnalysisTool) LoadFromKnowledge(ctx context.Context, knowledge *typ
 	for {
 		cached, alreadyCreated, call, isLeader := t.beginTableLoad(tableName)
 		if cached != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("failed to get table schema: %w", err)
+			}
 			return cached, nil
 		}
 		if !isLeader {

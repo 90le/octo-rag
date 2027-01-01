@@ -37,7 +37,7 @@ func TestTriStateSchedulerKeyedParallelAndSameKeySerialization(t *testing.T) {
 
 	reg.RegisterTool(&funcTool{
 		BaseTool: agenttools.NewBaseTool(agenttools.ToolWriteSandboxFile, "write", json.RawMessage(`{"type":"object"}`)),
-		fn: func(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+		fn: func(_ context.Context, args json.RawMessage) (*types.ToolResult, error) {
 			var in struct {
 				Path    string `json:"path"`
 				Content string `json:"content"`
@@ -68,7 +68,7 @@ func TestTriStateSchedulerKeyedParallelAndSameKeySerialization(t *testing.T) {
 	})
 	reg.RegisterTool(&funcTool{
 		BaseTool: agenttools.NewBaseTool(agenttools.ToolReadFile, "read", json.RawMessage(`{"type":"object"}`)),
-		fn: func(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+		fn: func(_ context.Context, _ json.RawMessage) (*types.ToolResult, error) {
 			sameKeyMu.Lock()
 			sameKeyOrder = append(sameKeyOrder, "read_a")
 			sameKeyMu.Unlock()
@@ -77,7 +77,7 @@ func TestTriStateSchedulerKeyedParallelAndSameKeySerialization(t *testing.T) {
 	})
 	reg.RegisterTool(&funcTool{
 		BaseTool: agenttools.NewBaseTool(agenttools.ToolShellExec, "shell", json.RawMessage(`{"type":"object"}`)),
-		fn: func(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+		fn: func(_ context.Context, _ json.RawMessage) (*types.ToolResult, error) {
 			shellSawWrites.Store(completedWrites.Load())
 			return &types.ToolResult{Success: true, Output: "shell_ok"}, nil
 		},
