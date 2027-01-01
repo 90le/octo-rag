@@ -255,11 +255,18 @@ func (t *wikiWritePageTool) Execute(ctx context.Context, args json.RawMessage) (
 	}
 	t.routes.remember(params.Slug, kbID)
 
-	// Inject cross-links so other pages know about this new/updated entity
-	t.wikiPageService.InjectCrossLinks(ctx, kbID, []string{params.Slug})
-
-	// Rebuild the index page to reflect the new/updated summary
-	_ = t.wikiPageService.RebuildIndexPage(ctx, kbID)
+	// Inject cross-links and rebuild the index page. When multiple wiki writes
+	// execute in one tool batch, defer both full-KB operations to run once per KB.
+	if meta, ok := ToolExecFromContext(ctx); ok && meta != nil && meta.DeferWikiPostWrite != nil {
+		svc := t.wikiPageService
+		meta.DeferWikiPostWrite(kbID, params.Slug, func(flushCtx context.Context, targetKB string, slugs []string) {
+			svc.InjectCrossLinks(flushCtx, targetKB, slugs)
+			_ = svc.RebuildIndexPage(flushCtx, targetKB)
+		})
+	} else {
+		t.wikiPageService.InjectCrossLinks(ctx, kbID, []string{params.Slug})
+		_ = t.wikiPageService.RebuildIndexPage(ctx, kbID)
+	}
 
 	output := fmt.Sprintf("Successfully %s page [[%s]].\n- Title: %s\n- Type: %s\n- Summary: %s\n- Content length: %d chars", action, params.Slug, params.Title, params.PageType, params.Summary, len(params.Content))
 	if params.Aliases != nil && len(*params.Aliases) > 0 {
