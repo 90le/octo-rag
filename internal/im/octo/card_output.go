@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/format"
 )
 
 const outputProgressKey = "octo_output_progress"
@@ -40,71 +41,48 @@ func readOutput(raw string) im.OutputProgress {
 	return im.OutputProgress{}
 }
 
-// Surface file issues without overriding approval, task failure or stop.
-func appendOutput(data map[string]any, o im.OutputProgress, waiting bool) {
+// applyOutputToInput populates the factual file delivery section and surfaces
+// file failures/uncertainties without overriding approval, stop, or task error.
+func applyOutputToInput(input *format.ProgressCardInput, o im.OutputProgress, names []string, waiting bool) {
 	if !validOutput(o) || (o.Saved == 0 && !o.SaveFailed) {
 		return
 	}
-	active := data["state"] == "reasoning" || data["state"] == "answering"
+	fileNames := make([]string, len(names))
+	copy(fileNames, names)
+	input.Files = &format.ProgressFileSection{
+		Saved:      o.Saved,
+		Staged:     o.Staged,
+		Sent:       o.Sent,
+		Failed:     o.Failed,
+		Uncertain:  o.Uncertain,
+		SaveFailed: o.SaveFailed,
+		Names:      fileNames,
+	}
+
+	active := input.State == "reasoning" || input.State == "answering"
 	pending := o.Saved - o.Staged - o.Sent - o.Failed
 	unknown := o.Uncertain
 	if !active {
 		unknown = pending
 	}
-	label := fmt.Sprintf("原件已保存 %d 份 · 平台已确认 %d 份", o.Saved, o.Sent)
-	if o.Staged > 0 {
-		if o.Staged == o.Saved {
-			label = fmt.Sprintf("已暂存 %d 份原件 · 按要求未发送", o.Staged)
-		} else {
-			label += fmt.Sprintf(" · 仅暂存 %d 份", o.Staged)
-		}
+	if waiting || input.StatusOverride == "有子任务等待审批或答复" || (!active && input.State != "completed") {
+		return
 	}
-	if o.Failed > 0 {
-		label += fmt.Sprintf(" · 发送失败 %d 份", o.Failed)
-	}
-	if unknown > 0 {
-		label += fmt.Sprintf(" · 发送待核实 %d 份", unknown)
-	}
-	if sending := pending - unknown; sending > 0 {
-		label += fmt.Sprintf(" · 发送中 %d 份", sending)
-	}
-	if o.SaveFailed {
-		if o.Saved == 0 {
-			label = "原件保存未确认，未发送附件"
-		} else {
-			label += " · 部分原件保存未确认"
-		}
-	}
-
-	if !waiting && (active || data["state"] == "completed") {
-		original, _ := data["statusLabel"].(string)
-		switch {
-		case o.Failed > 0:
-			data["statusLabel"], data["statusTone"] = fmt.Sprintf("%d 份文件未发出", o.Failed), "Attention"
-		case o.SaveFailed:
-			data["statusLabel"], data["statusTone"] = "有原件未确认保存", "Warning"
-		case unknown > 0:
-			data["statusLabel"], data["statusTone"] = fmt.Sprintf("%d 份文件发送待确认", unknown), "Warning"
-		case pending > 0:
-			data["statusLabel"], data["statusTone"] = "文件已保存，正在发送", "Accent"
-		case o.Staged > 0 && o.Staged == o.Saved:
-			data["statusLabel"], data["statusTone"] = "文件已暂存，未发送", "Accent"
-		}
-		if !active && original != "" && original != data["statusLabel"] {
-			label = original + " · " + label
-		}
-	}
-	for _, k := range []string{"progressText", "collapsedSummary", "errorMessage"} {
-		if text, ok := data[k].(string); ok {
-			limit := 160
-			if k == "errorMessage" {
-				limit = 121
-			}
-			summary := []rune(label + " · " + text)
-			if len(summary) > limit {
-				summary = append(summary[:limit-1], '…')
-			}
-			data[k] = string(summary)
-		}
+	switch {
+	case o.Failed > 0:
+		input.StatusOverride = fmt.Sprintf("%d 份文件未发出", o.Failed)
+		input.ToneOverride = "Attention"
+	case o.SaveFailed:
+		input.StatusOverride = "有原件未确认保存"
+		input.ToneOverride = "Warning"
+	case unknown > 0:
+		input.StatusOverride = fmt.Sprintf("%d 份文件发送待确认", unknown)
+		input.ToneOverride = "Warning"
+	case pending > 0:
+		input.StatusOverride = "文件已保存，正在发送"
+		input.ToneOverride = "Accent"
+	case o.Staged > 0 && o.Staged == o.Saved:
+		input.StatusOverride = "文件已暂存，未发送"
+		input.ToneOverride = "Accent"
 	}
 }

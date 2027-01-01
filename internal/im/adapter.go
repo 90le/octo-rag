@@ -257,6 +257,40 @@ type SessionQueueProgress interface {
 	ReportSessionPending(count int)
 }
 
+// ProgressDetailObserver is an optional read-only telemetry extension on
+// ProcessingProgress. Implementations receive only fixed tool names, durations,
+// statuses, and rune counts — never raw thought text, tool arguments, tool
+// outputs, retrieved snippets, or answer text.
+type ProgressDetailObserver interface {
+	ReportStep(step int)
+	ReportThoughtStats(chars int, duration time.Duration)
+	ReportToolStart(callID, toolName string)
+	ReportToolFinish(callID, toolName string, success bool, duration time.Duration)
+	ReportOutputStats(chars int, ttft time.Duration)
+	ReportOutputRetract()
+}
+
+// isSafeProgressToolName restricts progress-card tool telemetry to known
+// built-in tool identifiers so untrusted or dynamic names never leak.
+func isSafeProgressToolName(name string) bool {
+	if safeProgressToolStage(name) != "" {
+		return true
+	}
+	switch name {
+	case "grep_chunks", "get_document_info", "get_document_content",
+		"list_knowledge_chunks", "get_related_documents",
+		"wiki_read_source_doc", "query_knowledge_graph",
+		"web_search", "web_fetch", "image_analysis", "query_understand",
+		"data_analysis", "data_schema", "database_query", "todo_write",
+		"read_skill", "execute_skill_script",
+		"list_sandbox_files", "read_sandbox_file",
+		"list_session_artifacts", "octo_message_search":
+		return true
+	default:
+		return false
+	}
+}
+
 // safeProgressToolStage maps only known tool identities to public, fixed
 // descriptions. Tool arguments, model thoughts and outputs never enter cards.
 func safeProgressToolStage(name string) string {

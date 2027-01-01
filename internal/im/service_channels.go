@@ -180,10 +180,15 @@ func (s *Service) ListChannelsByTenant(ctx context.Context, tenantID uint64) ([]
 		return nil, err
 	}
 	relocalizeBuiltinChannelAgentNames(ctx, rows)
+	isAdmin := role.HasPermission(types.TenantRoleAdmin)
 	statuses := make(map[string]*ChannelRuntimeStatus, len(rows))
 	for i := range rows {
 		rows[i].Locale = types.NormalizeSupportedLocale(rows[i].Locale)
-		rows[i].RuntimeStatus = s.channelRuntimeStatus(rows[i].ID, rows[i].Enabled)
+		status := s.channelRuntimeStatus(rows[i].ID, rows[i].Enabled)
+		if !isAdmin {
+			status = cloneRuntimeStatusWithoutDiagnostics(status)
+		}
+		rows[i].RuntimeStatus = status
 		statuses[rows[i].ID] = rows[i].RuntimeStatus
 		rows[i].attachPrivateSummary(role)
 		rows[i].Credentials = nil

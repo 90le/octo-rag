@@ -314,9 +314,18 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 			return e
 		}
 		preflightKey := a.api.cacheIdentity() + "\x00" + t.ID + "\x00" + t.GroupID + "\x00" + t.BotUID
+		discoveryKey := preflightKey + "\x00" + strconv.FormatInt(t.Revision, 10) + "\x00" +
+			t.ConnectionRevision + "\x00" + strconv.FormatUint(oi.RelayTargetsMutationEpoch(), 10)
 		var roster RelayPreflight
 		var cachedPreflight bool
-		if f.authCache != nil && !freshTarget {
+		if f.discover && !freshTarget && f.source != nil {
+			if cached, ok := f.source.relayDiscovery.get(discoveryKey); ok {
+				roster = cached
+				cachedPreflight = true
+				err = nil
+			}
+		}
+		if !cachedPreflight && f.authCache != nil && !freshTarget {
 			roster, cachedPreflight, err = f.authCache.getPreflight(preflightKey)
 		}
 		if !cachedPreflight {
@@ -324,7 +333,23 @@ func (f *relayChannel) native(ctx context.Context, t oi.RelayTarget) (*RelayNati
 			if f.authCache != nil {
 				pCtx = withTurnAuthCache(ctx, f.authCache, freshTarget)
 			}
-			roster, err = a.PreflightRelay(pCtx, uid, t.GroupID, t.BotUID)
+			if f.discover && !freshTarget && f.source != nil {
+				roster, _, err = f.source.relayDiscovery.sf.Do(discoveryKey, func() (RelayPreflight, error) {
+					if cached, ok := f.source.relayDiscovery.get(discoveryKey); ok {
+						return cached, nil
+					}
+					r, reqErr := a.PreflightRelay(pCtx, uid, t.GroupID, t.BotUID)
+					if reqErr == nil && ctx.Err() == nil {
+						f.source.relayDiscovery.set(discoveryKey, r)
+					}
+					return r, reqErr
+				})
+			} else {
+				roster, err = a.PreflightRelay(pCtx, uid, t.GroupID, t.BotUID)
+				if err != nil && freshTarget && f.source != nil {
+					f.source.relayDiscovery.delete(discoveryKey)
+				}
+			}
 			if f.authCache != nil {
 				if err != nil && freshTarget {
 					f.authCache.evictPreflightAndGrants(preflightKey)

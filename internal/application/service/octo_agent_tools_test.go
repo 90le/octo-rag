@@ -193,4 +193,20 @@ func TestOctoAgentToolExtensionDeliveryIsTurnLocal(t *testing.T) {
 		require.Empty(t, later.visible)
 		require.Empty(t, later.deferred)
 	}
+
+	// Turn-scoped read-only tools (such as octo_message_search) are exposed both
+	// when file delivery is off and alongside file delivery tools when enabled.
+	searchStub := &productTestTool{name: "octo_message_search"}
+	readOnlySearchTurn := &capturedAgentTools{}
+	ext.registerTurnTools(types.WithIMTurnTools(t.Context(), searchStub), readOnlySearchTurn)
+	require.Len(t, readOnlySearchTurn.visible, 1)
+	require.Equal(t, "octo_message_search", readOnlySearchTurn.visible[0].Name())
+	require.Empty(t, readOnlySearchTurn.deferred)
+
+	combinedSearchTurn := &capturedAgentTools{}
+	combinedCtx := types.WithIMTurnTools(octobusiness.WithFileDeliverySink(t.Context(), send, validate), searchStub)
+	ext.registerTurnTools(combinedCtx, combinedSearchTurn)
+	require.Len(t, combinedSearchTurn.visible, 2)
+	require.Equal(t, "deliver_text_file", combinedSearchTurn.visible[0].Name())
+	require.Equal(t, "octo_message_search", combinedSearchTurn.visible[1].Name())
 }

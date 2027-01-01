@@ -127,6 +127,7 @@ func (a *Adapter) InvalidateCachesOnReconnect() {
 	}
 	a.cardProfile.invalidate()
 	a.scopeDocs.clear()
+	a.InvalidateRelayDiscoveryCache()
 	a.profileMu.Lock()
 	a.profileCache = nil
 	a.profileMu.Unlock()
@@ -177,6 +178,9 @@ func (a *Adapter) rememberRecentDMPeer(uid string) {
 		}
 	}
 	a.recentDMPeers[uid] = now
+	if a.redisClient() != nil {
+		go a.persistRecentDMPeer(uid, now)
+	}
 }
 
 func (a *Adapter) snapshotRecentDMPeers() []string {

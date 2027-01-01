@@ -3,10 +3,8 @@ package octo
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -365,20 +363,21 @@ func TestP1ProgressCardSessionPendingCountNeverExposesText(t *testing.T) {
 		started: time.Now(),
 	}
 	p.ReportSessionPending(2)
-	activeFrame := p.frame("id-1", "reasoning", []string{"knowledge"}, false)
-	summary, _ := activeFrame["collapsedSummary"].(string)
-	progressText, _ := activeFrame["progressText"].(string)
-	require.Contains(t, summary, "后续 2 条消息排队中")
-	require.Contains(t, progressText, "后续 2 条消息排队中")
+	activeFrame, ok := p.renderCard(CardModeCompact, "id-1", "reasoning", []string{"knowledge"}, false, false, false, false, false, 16<<10, 0)
+	require.True(t, ok)
+	require.Contains(t, activeFrame.Summary, "排队中 2 条")
+	require.Contains(t, activeFrame.Plain, "排队中 2 条")
 
 	// Clamp to bounded max (99).
 	p.ReportSessionPending(999)
-	clampedFrame := p.frame("id-1", "reasoning", []string{"knowledge"}, false)
-	require.Contains(t, fmt.Sprint(clampedFrame["collapsedSummary"]), "后续 99 条消息排队中")
+	clampedFrame, ok := p.renderCard(CardModeCompact, "id-1", "reasoning", []string{"knowledge"}, false, false, false, false, false, 16<<10, 0)
+	require.True(t, ok)
+	require.Contains(t, clampedFrame.Summary, "排队中 99 条")
 
 	// Terminal frames never expose pending counts.
 	for _, state := range []string{"completed", "stopped", "error"} {
-		term := p.frame("id-1", state, []string{"knowledge"}, false)
-		require.NotContains(t, strings.Join([]string{fmt.Sprint(term["collapsedSummary"]), fmt.Sprint(term["progressText"])}, " "), "排队中")
+		term, ok := p.renderCard(CardModeCompact, "id-1", state, []string{"knowledge"}, false, false, false, false, false, 16<<10, 0)
+		require.True(t, ok)
+		require.NotContains(t, term.Summary+" "+term.Plain, "排队中")
 	}
 }

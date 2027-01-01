@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/format"
 	"github.com/stretchr/testify/require"
 )
 
@@ -176,7 +178,8 @@ func TestProgressCardWafElasticFallbackCompactToDisplayToTyping(t *testing.T) {
 				Payload map[string]any `json:"payload"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if _, isCompact := body.Payload["template_ref"]; isCompact {
+			rawPayload, _ := json.Marshal(body.Payload)
+			if strings.Contains(string(rawPayload), "Action.ToggleVisibility") {
 				compactCalls.Add(1)
 				w.Header().Set("Content-Type", "text/html")
 				w.WriteHeader(http.StatusForbidden)
@@ -206,6 +209,9 @@ func TestProgressCardWafElasticFallbackCompactToDisplayToTyping(t *testing.T) {
 	case payload := <-displayCreated:
 		require.Equal(t, float64(17), payload["type"])
 		require.Equal(t, "octo/v1", payload["profile"])
+		raw, _ := json.Marshal(payload)
+		require.NotContains(t, string(raw), "Action.ToggleVisibility")
+		require.NotContains(t, string(raw), "data:image/svg+xml")
 		require.Equal(t, CardModeDisplay, a.wafFallback().Mode())
 	case <-time.After(2 * time.Second):
 		t.Fatal("display fallback card was not created")
@@ -218,6 +224,7 @@ func TestProgressCardWafElasticFallbackCompactToDisplayToTyping(t *testing.T) {
 		require.True(t, ok)
 		require.Contains(t, contentEdit, "AdaptiveCard")
 		require.Contains(t, contentEdit, "知识库")
+		require.NotContains(t, contentEdit, "Action.ToggleVisibility")
 	case <-time.After(2 * time.Second):
 		t.Fatal("display card edit missing")
 	}
@@ -286,23 +293,26 @@ func TestProgressCardOfficial403NeverTriggersWafFallback(t *testing.T) {
 
 func TestProgressFrameKeySHA256HourScaleDedupAndGroupDelayConfig(t *testing.T) {
 	t.Parallel()
-	d10s := progressData("rid", "reasoning", []string{"knowledge"}, false, 10*time.Second)
-	d45m := progressData("rid", "reasoning", []string{"knowledge"}, false, 45*time.Minute+5*time.Second)
-	d2h := progressData("rid", "reasoning", []string{"knowledge"}, false, 2*time.Hour+15*time.Minute)
+	renderAt := func(elapsed time.Duration, history []string) format.ProgressCardResult {
+		p := &progressCard{started: time.Now().Add(-elapsed)}
+		res, ok := p.renderCard(CardModeCompact, "rid", "reasoning", history, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+		require.True(t, ok)
+		return res
+	}
+	d10s := renderAt(10*time.Second, []string{"knowledge"})
+	d45m := renderAt(45*time.Minute+5*time.Second, []string{"knowledge"})
+	d2h := renderAt(2*time.Hour+15*time.Minute, []string{"knowledge"})
 
-	k1 := progressFrameKey(d10s)
-	k2 := progressFrameKey(d45m)
-	k3 := progressFrameKey(d2h)
-	require.Len(t, k1, 64, "progressFrameKey must be a 64-char SHA-256 hex digest")
-	require.Equal(t, k1, k2)
-	require.Equal(t, k1, k3)
-	require.Equal(t, "用时 10 秒", d10s["timerText"])
-	require.Equal(t, "用时 45 分 5 秒", d45m["timerText"])
-	require.Equal(t, "用时 2 小时 15 分", d2h["timerText"])
+	require.Len(t, d10s.Fingerprint, 64, "fingerprint must be a 64-char SHA-256 hex digest")
+	require.Equal(t, d10s.Fingerprint, d45m.Fingerprint)
+	require.Equal(t, d10s.Fingerprint, d2h.Fingerprint)
+	require.Contains(t, d10s.Summary, "已用时 10 秒")
+	require.Contains(t, d45m.Summary, "已用时 45 分 5 秒")
+	require.Contains(t, d2h.Summary, "已用时 2 小时 15 分")
 
 	// Different semantic state produces a different SHA-256 digest.
-	dChanged := progressData("rid", "reasoning", []string{"knowledge:done", "documents"}, false, 2*time.Hour+15*time.Minute)
-	require.NotEqual(t, k3, progressFrameKey(dChanged))
+	dChanged := renderAt(2*time.Hour+15*time.Minute, []string{"knowledge:done", "documents"})
+	require.NotEqual(t, d2h.Fingerprint, dChanged.Fingerprint)
 
 	// Configurable group card delay with test override precedence.
 	a := &Adapter{}

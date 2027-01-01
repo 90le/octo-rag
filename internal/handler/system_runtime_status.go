@@ -82,8 +82,11 @@ type runtimeIMStatus struct {
 	Scope                      string                              `json:"scope"`
 	Depth                      *int                                `json:"depth"`
 	Active                     *int64                              `json:"active"`
+	ParkedWorkers              *int64                              `json:"parked_workers"`
 	Workers                    *int                                `json:"workers"`
 	QueueCapacity              *int                                `json:"queue_capacity"`
+	TotalEnqueued              *int64                              `json:"total_enqueued"`
+	TotalProcessed             *int64                              `json:"total_processed"`
 	Rejected                   *int64                              `json:"rejected"`
 	TimedOut                   *int64                              `json:"timed_out"`
 	Failure                    string                              `json:"failure,omitempty"`
@@ -127,16 +130,18 @@ func (h *SystemHandler) runtimeSupplement(c *gin.Context) (runtimeSupplement, bo
 	}
 	if h.imRuntime != nil {
 		type snapshot struct {
-			depth              int
-			active             int64
-			workers, capacity  int
-			rejected, timedOut int64
-			available          bool
+			depth               int
+			active, parked      int64
+			workers, capacity   int
+			enqueued, processed int64
+			rejected, timedOut  int64
+			available           bool
 		}
 		m, err := runtimeProbe(c.Request.Context(), runtimeIMProbeSlot, func(context.Context) (snapshot, error) {
 			metrics, workers, capacity, ok := h.imRuntime.RuntimeQueueSnapshot()
 			return snapshot{
-				metrics.Depth, metrics.ActiveWorkers, workers, capacity,
+				metrics.Depth, metrics.ActiveWorkers, metrics.ParkedWorkers, workers, capacity,
+				metrics.TotalEnqueued, metrics.TotalProcessed,
 				metrics.TotalRejected, metrics.TotalTimeout, ok,
 			}, nil
 		})
@@ -146,8 +151,11 @@ func (h *SystemHandler) runtimeSupplement(c *gin.Context) (runtimeSupplement, bo
 			resp.IM.Available = true
 			resp.IM.Depth = &m.depth
 			resp.IM.Active = &m.active
+			resp.IM.ParkedWorkers = &m.parked
 			resp.IM.Workers = &m.workers
 			resp.IM.QueueCapacity = &m.capacity
+			resp.IM.TotalEnqueued = &m.enqueued
+			resp.IM.TotalProcessed = &m.processed
 			resp.IM.Rejected = &m.rejected
 			resp.IM.TimedOut = &m.timedOut
 		} else {

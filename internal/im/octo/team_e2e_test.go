@@ -327,7 +327,7 @@ func (b *teamBot) verifyApproval(id, scenario string) {
 		require.Equal(t, b.channel, f.Channel)
 		require.Equal(t, int(b.kind), f.Kind)
 		switch {
-		case len(f.Payload.Card) > 0:
+		case f.Payload.Profile == "octo/v2":
 			cards++
 			require.Equal(t, "101", f.Payload.Reply.ID)
 			for _, marker := range []string{"解绑知识库", "knowledge_confirm", "knowledge_cancel"} {
@@ -551,7 +551,7 @@ func (b *teamBot) verify(members []string, cards bool) {
 		switch frame.Payload.Type {
 		case 17:
 			sends++
-			require.Contains(t, string(frame.Payload.Data), "多智能体协作")
+			require.Contains(t, string(frame.Payload.Card), "多智能体协作")
 		case 1:
 			answers++
 			require.Equal(t, "101", frame.Payload.Reply.ID)
@@ -567,12 +567,12 @@ func (b *teamBot) verify(members []string, cards bool) {
 			require.Equal(t, "555", frame.ID)
 			if !frame.Transient {
 				finalEdits++
-				require.Equal(t, "completed", frame.State)
-				require.Contains(t, string(frame.Data), fmt.Sprintf("已完成 %d/%d", len(members), len(members)))
-				require.Contains(t, string(frame.Data), "引用 0 条")
+				require.Contains(t, frame.ContentEdit, "已完成")
+				require.Contains(t, frame.ContentEdit, fmt.Sprintf("已完成 %d/%d", len(members), len(members)))
+				require.Contains(t, frame.ContentEdit, "引用 0 条")
 			}
 		}
-		public := string(frame.Data) + string(frame.Payload.Data) + frame.Payload.Content
+		public := frame.ContentEdit + string(frame.Payload.Card) + frame.Payload.Content
 		for _, hidden := range []string{
 			"PRIVATE_TRACE", "EARLY_DRAFT", "prompt_tokens", "estimated_cost", "WORKER_RESULT_",
 		} {
@@ -617,16 +617,15 @@ type teamPlatform struct {
 }
 
 type teamFrame struct {
-	Channel   string          `json:"channel_id"`
-	Kind      int             `json:"channel_type"`
-	ID        string          `json:"message_id"`
-	State     string          `json:"state"`
-	Transient bool            `json:"transient"`
-	Data      json.RawMessage `json:"data"`
-	Payload   struct {
+	Channel     string `json:"channel_id"`
+	Kind        int    `json:"channel_type"`
+	ID          string `json:"message_id"`
+	ContentEdit string `json:"content_edit"`
+	Transient   bool   `json:"transient"`
+	Payload     struct {
 		Type    int             `json:"type"`
+		Profile string          `json:"profile"`
 		Content string          `json:"content"`
-		Data    json.RawMessage `json:"data"`
 		Card    json.RawMessage `json:"card"`
 		Mention wire.Mention    `json:"mention"`
 		Reply   struct {
@@ -661,7 +660,7 @@ func (p *teamPlatform) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		if p.approval {
 			response = strings.NewReplacer(
-				`"enabled":true`, `"enabled":true,"profiles":["octo/v2"],"elements":["TextBlock"],"limits":{"max_payload_bytes":524288}`,
+				`"max_payload_bytes":16384`, `"max_payload_bytes":524288`,
 				`"card_enabled":true`, `"card_enabled":true,"interaction_enabled":true`,
 			).Replace(response)
 		}
@@ -678,7 +677,7 @@ func (p *teamPlatform) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		if r.URL.Path == "/v1/bot/sendMessage" {
 			response = fmt.Sprintf(`{"message_id":"%d"}`, 600+len(p.frames))
-			if len(frame.Payload.Card) > 0 {
+			if frame.Payload.Profile == "octo/v2" {
 				response = `{"message_id":"987654"}`
 			} else if frame.Payload.Type == 17 {
 				response = `{"message_id":"555"}`
@@ -709,7 +708,7 @@ var teamTaskNumber = regexp.MustCompile(`查看详情 ([0-9a-f]{12})`)
 
 func (p *teamPlatform) taskID() string {
 	for _, f := range p.snapshot() {
-		if match := teamTaskNumber.FindSubmatch(f.Payload.Data); match != nil {
+		if match := teamTaskNumber.FindSubmatch(f.Payload.Card); match != nil {
 			return string(match[1])
 		}
 	}
@@ -718,8 +717,26 @@ func (p *teamPlatform) taskID() string {
 
 func (p *teamPlatform) hasStage(state, label string) bool {
 	for _, f := range p.snapshot() {
-		if f.ID == "555" && f.State == state && strings.Contains(string(f.Data), label) {
-			return true
+		if f.ID != "555" || !strings.Contains(f.ContentEdit, label) {
+			continue
+		}
+		switch state {
+		case "reasoning", "answering":
+			if f.Transient {
+				return true
+			}
+		case "completed":
+			if !f.Transient && strings.Contains(f.ContentEdit, "已完成") {
+				return true
+			}
+		case "stopped":
+			if !f.Transient && strings.Contains(f.ContentEdit, "已中断") {
+				return true
+			}
+		case "error":
+			if !f.Transient && strings.Contains(f.ContentEdit, "未完成") {
+				return true
+			}
 		}
 	}
 	return false

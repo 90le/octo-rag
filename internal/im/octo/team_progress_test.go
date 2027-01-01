@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/octo/format"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -20,18 +21,18 @@ import (
 const teamCardTaskID = "012345abcdef"
 
 type teamCardFrame struct {
-	MessageID   string          `json:"message_id"`
-	ChannelID   string          `json:"channel_id"`
-	ChannelType int             `json:"channel_type"`
-	ClientID    string          `json:"client_msg_no"`
-	State       string          `json:"state"`
-	Data        json.RawMessage `json:"data"`
-	Sequence    int64           `json:"card_seq"`
-	Transient   bool            `json:"transient"`
+	MessageID   string `json:"message_id"`
+	ChannelID   string `json:"channel_id"`
+	ChannelType int    `json:"channel_type"`
+	ClientID    string `json:"client_msg_no"`
+	ContentEdit string `json:"content_edit"`
+	Sequence    int64  `json:"card_seq"`
+	Transient   bool   `json:"transient"`
 	Payload     struct {
-		Type  int             `json:"type"`
-		State string          `json:"state"`
-		Data  json.RawMessage `json:"data"`
+		Type    int             `json:"type"`
+		Profile string          `json:"profile"`
+		Plain   string          `json:"plain"`
+		Card    json.RawMessage `json:"card"`
 	} `json:"payload"`
 }
 
@@ -162,34 +163,20 @@ func TestTeamProgressWireBoundsForLargestTeam(t *testing.T) {
 	for range types.MaxCollaborationMembers {
 		cfg.PlannedNames = append(cfg.PlannedNames, "competitors")
 	}
-	team := newTeamProgress(cfg, time.Now())
+	card := &progressCard{
+		message: &im.IncomingMessage{ChatType: im.ChatTypeGroup},
+		team:    newTeamProgress(cfg, time.Now()),
+	}
 	for _, state := range []string{"reasoning", "answering", "completed", "stopped", "error"} {
-		data := team.frame("id", state, false, true)
-		raw, err := json.Marshal(data)
+		res, ok := card.renderCard(CardModeCompact, "id", state, nil, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 64)
+		require.True(t, ok, "state %s must fit in 16 KiB", state)
+		raw, err := json.Marshal(res.Payload)
 		require.NoError(t, err)
-		require.Contains(t, string(raw), "成员 16")
-		require.Less(t, len(raw), 16<<10)
-		var wire struct {
-			TimerText string
-			Phases    []struct {
-				Thought string
-				Actions []struct{ Tool, Detail string }
-			}
+		require.Less(t, len(raw), format.DefaultProgressMaxPayloadBytes)
+		if state != "stopped" {
+			require.Contains(t, string(raw), "智能体分工")
+			require.Contains(t, string(raw), "成员 16")
 		}
-		require.NoError(t, json.Unmarshal(raw, &wire))
-		require.NotEmpty(t, wire.TimerText)
-		require.LessOrEqual(t, len(wire.Phases), 6)
-		total := 0
-		for _, phase := range wire.Phases {
-			require.NotEmpty(t, phase.Thought)
-			require.NotEmpty(t, phase.Actions)
-			total += len(phase.Actions)
-			for _, action := range phase.Actions {
-				require.Less(t, len([]rune(action.Tool)), 81)
-				require.Less(t, len([]rune(action.Detail)), 192)
-			}
-		}
-		require.LessOrEqual(t, total, 12)
 	}
 }
 
@@ -208,10 +195,18 @@ func TestTeamProgressReceiptRecoveryKeepsTerminalMeaning(t *testing.T) {
 			initial := teamCardRead(t, f.edits)
 			f.adapter.recoverProgressCards(t.Context())
 			recovered := teamCardRead(t, f.edits)
-			require.Equal(t, string(outcome), initial.State)
-			require.Equal(t, initial.State, recovered.State)
+			require.False(t, initial.Transient)
+			require.False(t, recovered.Transient)
 			require.Equal(t, initial.MessageID, recovered.MessageID)
-			require.NotContains(t, string(recovered.Data), "答复已发送")
+			if outcome == im.ProcessingStopped {
+				require.Contains(t, initial.ContentEdit, "已中断")
+				require.Contains(t, recovered.ContentEdit, "已中断")
+			} else {
+				require.Contains(t, initial.ContentEdit, "未完成")
+				require.Contains(t, recovered.ContentEdit, "未完成")
+			}
+			require.NotContains(t, recovered.ContentEdit, "回复已发送")
+			require.NotContains(t, recovered.ContentEdit, "协作已回复")
 			require.Empty(t, f.sends)
 		})
 	}
@@ -225,15 +220,15 @@ func TestTeamProgressCardCoalescesDeliversAndRecovers(t *testing.T) {
 	first := teamCardRead(t, fixture.sends)
 	require.Eventually(t, func() bool { return im.TeamProgressVisible(card) }, 2*time.Second, 10*time.Millisecond)
 	require.Equal(t, 17, first.Payload.Type)
+	require.Equal(t, format.CardProfileOctoV1, first.Payload.Profile)
 	require.Equal(t, msg.ChatID, first.ChannelID)
 	require.Equal(t, 5, first.ChannelType)
-	require.Equal(t, "reasoning", first.Payload.State)
 	require.NotEmpty(t, first.ClientID)
 	for _, label := range []string{
-		"客户反馈", "产品数据", "竞品研究", "产品策略", "已启动 0/4", "排队中",
-		"查看详情 " + teamCardTaskID, "停止任务 " + teamCardTaskID, "补充指令 " + teamCardTaskID, "timerText",
+		"智能体分工", "客户反馈", "产品数据", "竞品研究", "产品策略", "已启动 0/4", "排队中",
+		"查看详情 " + teamCardTaskID, "停止任务 " + teamCardTaskID, "/stop", "补充指令 " + teamCardTaskID, "已用时",
 	} {
-		require.Contains(t, string(first.Payload.Data), label)
+		require.Contains(t, string(first.Payload.Card), label)
 	}
 
 	// A burst produces only the newest frame. Mutating the input after
@@ -263,12 +258,12 @@ func TestTeamProgressCardCoalescesDeliversAndRecovers(t *testing.T) {
 	require.Equal(t, first.ChannelType, second.ChannelType)
 	require.True(t, second.Transient)
 	require.Positive(t, second.Sequence)
-	for _, label := range []string{first.ClientID, "正在检索知识库", "等待审批", "已启动 3/4", "已完成 1/4", "1 项待回应"} {
-		require.Contains(t, string(second.Data), label)
+	for _, label := range []string{"正在检索知识库", "等待审批", "已启动 3/4", "已完成 1/4", "1 项待回应"} {
+		require.Contains(t, second.ContentEdit, label)
 	}
-	require.NotContains(t, string(second.Data), "private")
-	require.NotContains(t, string(second.Data), "Original question")
-	require.NotContains(t, string(second.Data), "执行失败")
+	require.NotContains(t, second.ContentEdit, "private")
+	require.NotContains(t, second.ContentEdit, "Original question")
+	require.NotContains(t, second.ContentEdit, "执行失败")
 
 	status.GroupID = "private-group"
 	for i := range status.Tasks {
@@ -277,16 +272,16 @@ func TestTeamProgressCardCoalescesDeliversAndRecovers(t *testing.T) {
 	}
 	require.True(t, card.ReportTeamProgress(teamCardTaskID, status))
 	collected := teamCardRead(t, fixture.edits)
-	require.Equal(t, "reasoning", collected.State)
-	require.Contains(t, string(collected.Data), "子任务已结束")
-	require.NotContains(t, string(collected.Data), "正在汇总")
+	require.True(t, collected.Transient)
+	require.Contains(t, collected.ContentEdit, "子任务已结束")
+	require.NotContains(t, collected.ContentEdit, "正在汇总")
 	card.Report("answer")
 	third := teamCardRead(t, fixture.edits)
-	require.Equal(t, "answering", third.State)
+	require.True(t, third.Transient)
 	require.Equal(t, second.MessageID, third.MessageID)
 	require.Greater(t, third.Sequence, second.Sequence)
-	require.Contains(t, string(third.Data), "主智能体正在汇总")
-	require.NotContains(t, string(third.Data), "100%")
+	require.Contains(t, third.ContentEdit, "主智能体正在汇总")
+	require.NotContains(t, third.ContentEdit, "100%")
 
 	// Simulate an acknowledged reply followed by an interrupted card edit.
 	require.NoError(t, a.SendReply(t.Context(), msg, &im.ReplyMessage{Content: "private-answer", IsFinal: true}))
@@ -302,12 +297,11 @@ func TestTeamProgressCardCoalescesDeliversAndRecovers(t *testing.T) {
 	require.False(t, card.ReportTeamProgress(teamCardTaskID, status))
 	last := teamCardRead(t, fixture.edits)
 	require.False(t, last.Transient)
-	require.Equal(t, "completed", last.State)
 	require.Greater(t, last.Sequence, third.Sequence)
-	for _, label := range []string{"参与 4 个智能体", "引用 7 条", "附件 2 个", "继续追问 " + teamCardTaskID, "用时"} {
-		require.Contains(t, string(last.Data), label)
+	for _, label := range []string{"已完成", "参与 4 个智能体", "引用 7 条", "附件 2 个", "继续追问 " + teamCardTaskID, "已用时"} {
+		require.Contains(t, last.ContentEdit, label)
 	}
-	require.NotContains(t, string(last.Data), "private")
+	require.NotContains(t, last.ContentEdit, "private")
 	raw := inboxRow(t, a, msg.MessageID).Input
 	require.NotContains(t, raw, "private")
 	require.NotContains(t, raw, "octo_progress_closed")
@@ -316,7 +310,15 @@ func TestTeamProgressCardCoalescesDeliversAndRecovers(t *testing.T) {
 	recovered := teamCardRead(t, fixture.edits)
 	require.Greater(t, recovered.Sequence, last.Sequence)
 	require.Equal(t, second.MessageID, recovered.MessageID)
-	require.JSONEq(t, string(last.Data), string(recovered.Data))
+	// Compare rendered AdaptiveCard bodies (card_seq differs monotonically).
+	var lastMap, recMap map[string]any
+	require.NoError(t, json.Unmarshal([]byte(last.ContentEdit), &lastMap))
+	require.NoError(t, json.Unmarshal([]byte(recovered.ContentEdit), &recMap))
+	delete(lastMap, "card_seq")
+	delete(recMap, "card_seq")
+	lastCard, _ := json.Marshal(lastMap)
+	recCard, _ := json.Marshal(recMap)
+	require.JSONEq(t, string(lastCard), string(recCard))
 	require.Empty(t, fixture.sends)
 	require.Empty(t, fixture.edits)
 	require.Contains(t, inboxRow(t, a, msg.MessageID).Input, "octo_progress_closed")
@@ -339,23 +341,25 @@ func TestTeamProgressCardRechecksDisplayAndDelivery(t *testing.T) {
 	retried := teamCardRead(t, fixture.edits)
 	require.Equal(t, failed.MessageID, retried.MessageID)
 	require.Greater(t, retried.Sequence, failed.Sequence)
-	require.Contains(t, string(retried.Data), "成员 1")
-	require.NotContains(t, string(retried.Data), "产品策略")
-	require.NotContains(t, string(retried.Data), "文档")
+	require.Contains(t, retried.ContentEdit, "成员 1")
+	require.NotContains(t, retried.ContentEdit, "产品策略")
+	require.NotContains(t, retried.ContentEdit, "文档")
 	require.NoError(t, fixture.adapter.inboxQuery(t.Context(), fixture.msg.MessageID).UpdateColumn("state", "reply_pending").Error)
 	card.ReportTeamResult(0, 0)
 	card.Finish(im.ProcessingCompleted)
 	awaitTeamCardDone(t, card)
 	last := teamCardRead(t, fixture.edits)
-	require.Equal(t, "error", last.State)
-	require.NotContains(t, string(last.Data), "引用 0")
+	require.False(t, last.Transient)
+	require.Contains(t, last.ContentEdit, "未完成")
+	require.NotContains(t, last.ContentEdit, "引用 0")
 	require.NotContains(t, inboxRow(t, fixture.adapter, fixture.msg.MessageID).Input, "octo_progress_closed")
 	require.NoError(t, fixture.adapter.inboxQuery(t.Context(), fixture.msg.MessageID).UpdateColumn("state", "delivered").Error)
 	fixture.adapter.recoverProgressCards(t.Context())
 	late := teamCardRead(t, fixture.edits)
-	require.Equal(t, "completed", late.State)
-	require.Contains(t, string(late.Data), "引用 0 条")
-	require.Contains(t, string(late.Data), "附件 0 个")
+	require.False(t, late.Transient)
+	require.Contains(t, late.ContentEdit, "已完成")
+	require.Contains(t, late.ContentEdit, "引用 0 条")
+	require.Contains(t, late.ContentEdit, "附件 0 个")
 	require.Empty(t, fixture.sends)
 }
 
@@ -376,7 +380,7 @@ func TestTeamProgressDeliveryAckRacingFinalEdit(t *testing.T) {
 	card.ReportTeamResult(3, 1)
 	card.Finish(im.ProcessingFailed)
 	pending := teamCardRead(t, f.edits)
-	require.Contains(t, string(pending.Data), "投递待确认")
+	require.Contains(t, pending.ContentEdit, "投递待确认")
 	a.recoverInbox(ctx, func(context.Context, *im.IncomingMessage) error {
 		t.Fatal("pending team dispatched again")
 		return nil
@@ -387,9 +391,10 @@ func TestTeamProgressDeliveryAckRacingFinalEdit(t *testing.T) {
 	awaitTeamCardDone(t, card)
 	final := teamCardRead(t, f.edits)
 	require.Equal(t, pending.MessageID, final.MessageID)
-	require.Equal(t, "completed", final.State)
+	require.False(t, final.Transient)
+	require.Contains(t, final.ContentEdit, "已完成")
 	require.Greater(t, final.Sequence, pending.Sequence)
-	require.Contains(t, string(final.Data), "引用 3 条")
+	require.Contains(t, final.ContentEdit, "引用 3 条")
 	a.recoverProgressCards(ctx)
 	require.Empty(t, f.sends)
 	require.Empty(t, f.edits)
@@ -399,10 +404,10 @@ func TestTeamProgressCardGateAndCapabilityFallback(t *testing.T) {
 	t.Parallel()
 	for _, profile := range []string{
 		`{"enabled":false}`,
-		strings.Replace(supportedProgressProfile, `"enabled":true`, `"enabled":true,"limits":{"max_payload_bytes":100}`, 1),
-		strings.Replace(supportedProgressProfile, `"submit_actions":[]`, `"submit_actions":["reasoning_stop"]`, 1),
-		strings.Replace(supportedProgressProfile, `"submit_actions":[]`, `"submit_actions":["invented_team_details"]`, 1),
-		strings.Replace(supportedProgressProfile, `"states":["error"],"submit_actions":[]`, `"states":["error"],"submit_actions":["reasoning_retry"]`, 1),
+		strings.Replace(supportedProgressProfile, `"max_payload_bytes":16384`, `"max_payload_bytes":100`, 1),
+		strings.Replace(supportedProgressProfile, `"display_enabled":true`, `"display_enabled":false`, 1),
+		strings.Replace(supportedProgressProfile, `"card_version":"1.5"`, `"card_version":"9.0"`, 1),
+		strings.Replace(supportedProgressProfile, `"profiles":["octo/v1","octo/v2"]`, `"profiles":["octo/v2"]`, 1),
 	} {
 		fixture := newTeamCardFixture(t, profile)
 		card := fixture.start(t)
@@ -487,17 +492,20 @@ func assertTeamProgressInbox(t *testing.T, fixture *teamCardFixture) {
 
 func TestTeamProgressNativeStopBoundToLiveCardAndOperator(t *testing.T) {
 	t.Parallel()
-	profile := strings.Replace(supportedProgressProfile, `"card_enabled":true`, `"card_enabled":true,"interaction_enabled":true`, 1)
-	profile = strings.Replace(profile, `"submit_actions":[]`, `"submit_actions":["reasoning_stop"]`, 1)
-	fixture := newTeamCardFixture(t, profile)
+	fixture := newTeamCardFixture(t, supportedProgressProfile)
 	a, msg, ctx := fixture.adapter, fixture.msg, t.Context()
 	require.NoError(t, a.db.AutoMigrate(&storedCardEvent{}, &cardEventCursor{}))
 	claimed, err := a.ClaimTeamTurn(ctx, msg, teamCardTaskID)
 	require.NoError(t, err)
 	require.True(t, claimed)
 	card := fixture.start(t)
-	teamCardRead(t, fixture.sends)
-	require.Eventually(t, a.hasActiveProgressStops, 2*time.Second, 10*time.Millisecond)
+	first := teamCardRead(t, fixture.sends)
+	require.Contains(t, string(first.Payload.Card), "/stop")
+	require.Eventually(t, card.TeamProgressVisible, 2*time.Second, 10*time.Millisecond)
+	// Plan A cards use native /stop; still exercise acceptProgressStop security
+	// invariants directly against a bound stop owner.
+	owner := &progressOwner{sourceID: msg.MessageID, stopTaskID: teamCardTaskID}
+	a.progressOwners.Store("123456", owner)
 	makeEvent := func(id int, cardID, target, operator string) string {
 		return fmt.Sprintf(`{"event_id":%d,"event_type":"card_action","event_data":{"message_id":%q,
             "channel_id":%q,"channel_type":5,"operator_uid":%q,"action_id":"reasoning_stop",
@@ -539,9 +547,12 @@ func TestTeamProgressNativeStopBoundToLiveCardAndOperator(t *testing.T) {
 	fixture.events.Store(`{"results":[` + makeEvent(14, "123456", msg.ChatID, "manager") + `]}`)
 	a.pollConfirmationEvents(ctx, handler)
 	require.Equal(t, []string{msg.UserID, "manager"}, calls)
+	a.progressOwners.CompareAndDelete("123456", owner)
 	card.Finish(im.ProcessingStopped)
 	awaitTeamCardDone(t, card)
-	require.Equal(t, "stopped", teamCardRead(t, fixture.edits).State)
+	stopped := teamCardRead(t, fixture.edits)
+	require.False(t, stopped.Transient)
+	require.Contains(t, stopped.ContentEdit, "已中断")
 	require.False(t, a.hasActiveProgressStops())
 	require.Empty(t, fixture.sends)
 	fixture.events.Store(`{"results":[` + makeEvent(15, "123456", msg.ChatID, "manager") + `]}`)
@@ -555,8 +566,9 @@ func TestTeamProgressNoDelegationUsesPublicParentHistory(t *testing.T) {
 	card := &progressCard{message: &im.IncomingMessage{ChatType: im.ChatTypeGroup}, team: newTeamProgress(cfg, time.Now())}
 	for _, allowed := range []bool{true, false} {
 		card.team.ShowTools = allowed
-		data := card.frame("stable", "reasoning", []string{"knowledge"}, false)
-		raw, err := json.Marshal(data)
+		res, ok := card.renderCard(CardModeCompact, "stable", "reasoning", []string{"knowledge"}, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+		require.True(t, ok)
+		raw, err := json.Marshal(res.Payload)
 		require.NoError(t, err)
 		require.Contains(t, string(raw), "停止任务 "+teamCardTaskID)
 		require.NotContains(t, string(raw), "分配任务")
@@ -568,10 +580,12 @@ func TestTeamProgressRootStallWithoutDelegation(t *testing.T) {
 	t.Parallel()
 	card := &progressCard{message: &im.IncomingMessage{}, team: newTeamProgress(im.TeamProgressConfig{TaskID: teamCardTaskID, Policy: im.DefaultOctoTeamPolicy()}, time.Now())}
 	require.True(t, card.ReportTeamProgress(teamCardTaskID, types.ChannelCollaborationStatus{GroupID: "root", Revision: 1, StopReason: "no_progress"}))
-	data := card.frame("stable", "error", nil, false)
-	require.Equal(t, "等待调整要求", data["statusLabel"])
-	require.Contains(t, data["collapsedSummary"], "没有进展")
-	require.NotContains(t, data["collapsedSummary"], "已暂停该分支")
+	res, ok := card.renderCard(CardModeCompact, "stable", "error", nil, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	raw, _ := json.Marshal(res.Payload)
+	require.Equal(t, "等待调整要求", res.StatusLabel)
+	require.Contains(t, string(raw), "没有进展")
+	require.NotContains(t, string(raw), "已暂停该分支")
 }
 
 func TestTeamProgressParentStallWithCompletedChild(t *testing.T) {
@@ -581,10 +595,12 @@ func TestTeamProgressParentStallWithCompletedChild(t *testing.T) {
 		GroupID: "root", Revision: 1, FirstIssue: "no_progress", StopReason: "no_progress",
 		Tasks: []types.ChannelCollaborationTask{{Status: "succeeded", Started: true}},
 	}))
-	data := card.frame("stable", "error", nil, false)
-	require.Equal(t, "主流程重复调用已暂停", data["errorTitle"])
-	require.Contains(t, data["errorMessage"], "已完成的子任务结果已保留")
-	require.NotContains(t, data["collapsedSummary"], "已暂停该分支")
+	res, ok := card.renderCard(CardModeCompact, "stable", "error", nil, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	raw, _ := json.Marshal(res.Payload)
+	require.Contains(t, string(raw), "主流程重复调用已暂停")
+	require.Contains(t, string(raw), "已完成的子任务结果已保留")
+	require.NotContains(t, string(raw), "已暂停该分支")
 }
 
 func TestTeamProgressFirstIssueRoundTrip(t *testing.T) {
@@ -597,9 +613,12 @@ func TestTeamProgressFirstIssueRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	saved := readTeamProgress(string(buf))
 	require.NotNil(t, saved)
-	summary := saved.frame("stable", "completed", false, true)["collapsedSummary"]
-	require.Contains(t, summary, "Token 余量不足")
-	require.Contains(t, summary, "执行超时")
+	card := &progressCard{message: &im.IncomingMessage{ChatType: im.ChatTypeGroup}, team: saved}
+	res, ok := card.renderCard(CardModeCompact, "stable", "completed", nil, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	raw, _ := json.Marshal(res.Payload)
+	require.Contains(t, string(raw), "Token 余量不足")
+	require.Contains(t, string(raw), "执行超时")
 	require.Empty(t, saved.Tasks[1].Failure)
 }
 
@@ -610,13 +629,20 @@ func TestTeamProgressPartialOutcomesRetained(t *testing.T) {
 	for _, status := range []string{"timed_out", "taken_over", "succeeded", "cancelled"} {
 		team.Tasks = append(team.Tasks, types.ChannelCollaborationTask{Status: status, Started: true})
 	}
-	data := team.frame("stable", "completed", false, true)
-	require.Equal(t, "Warning", data["statusTone"])
+	card := &progressCard{message: &im.IncomingMessage{ChatType: im.ChatTypeGroup}, team: team}
+	res, ok := card.renderCard(CardModeCompact, "stable", "completed", nil, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	require.Equal(t, "Warning", res.StatusTone)
+	raw, _ := json.Marshal(res.Payload)
 	for _, part := range []string{"已完成 1/4", "1 项超时", "1 项接管", "1 项停止"} {
-		require.Contains(t, data["collapsedSummary"], part)
+		require.Contains(t, string(raw), part)
 	}
-	require.Equal(t, "等待发起人确认", team.frame("stable", "completed", true, true)["statusLabel"])
-	require.NotContains(t, team.frame("stable", "reasoning", false, true)["statusLabel"], "正在汇总")
+	waitRes, ok := card.renderCard(CardModeCompact, "stable", "completed", nil, true, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	require.Equal(t, "等待发起人确认", waitRes.StatusLabel)
+	reasonRes, ok := card.renderCard(CardModeCompact, "stable", "reasoning", nil, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	require.NotContains(t, reasonRes.StatusLabel, "正在汇总")
 }
 
 func TestTeamProgressReconcilesFailedOriginalOnSameCard(t *testing.T) {
@@ -640,10 +666,10 @@ func TestTeamProgressReconcilesFailedOriginalOnSameCard(t *testing.T) {
 	card.Finish(im.ProcessingCompleted)
 	awaitTeamCardDone(t, card)
 	var terminal teamCardFrame
-	for terminal.State != "completed" {
+	for terminal.Transient || !strings.Contains(terminal.ContentEdit, "已完成") {
 		terminal = teamCardRead(t, f.edits)
 	}
-	require.Contains(t, string(terminal.Data), "未发出")
+	require.Contains(t, terminal.ContentEdit, "未发出")
 	peer := *f.msg
 	peer.UserID = "other"
 	f.adapter.ReconcileTeamFiles(ctx, &peer, f.msg.MessageID, teamCardTaskID, 2, true)
@@ -652,8 +678,8 @@ func TestTeamProgressReconcilesFailedOriginalOnSameCard(t *testing.T) {
 	updated := teamCardRead(t, f.edits)
 	require.Equal(t, terminal.MessageID, updated.MessageID)
 	require.Greater(t, updated.Sequence, terminal.Sequence)
-	require.Contains(t, string(updated.Data), "平台已确认 2 份")
-	require.NotContains(t, string(updated.Data), "未发出")
+	require.Contains(t, updated.ContentEdit, "平台已确认 2 份")
+	require.NotContains(t, updated.ContentEdit, "未发出")
 	f.adapter.ReconcileTeamFiles(ctx, f.msg, f.msg.MessageID, teamCardTaskID, 2, true)
 	require.Empty(t, f.edits)
 	require.Empty(t, f.sends)

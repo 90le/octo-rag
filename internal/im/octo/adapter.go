@@ -26,6 +26,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -53,6 +54,10 @@ type Adapter struct {
 	attachmentPool         map[string]*http.Transport
 	cardProfile            cardProfileCache
 	scopeDocs              scopeDocCache
+	relayDiscovery         relayDiscoveryPreflightCache
+	redis                  atomic.Pointer[redis.Client]
+	stopInboundMu          sync.Mutex
+	stopInboundFn          context.CancelFunc
 	db                     *gorm.DB
 	channelID              string
 	tenantID               uint64
@@ -201,6 +206,46 @@ func NewAdapter(botToken, botUID string) (*Adapter, error) {
 	}
 	return &Adapter{api: api, uid: botUID}, nil
 }
+
+// SetRedisClient attaches an optional Redis client for cross-failover sync
+// cursor persistence. When nil, the adapter seamlessly falls back to memory.
+func (a *Adapter) SetRedisClient(rdb *redis.Client) {
+	if a == nil {
+		return
+	}
+	a.redis.Store(rdb)
+}
+
+func (a *Adapter) redisClient() *redis.Client {
+	if a == nil {
+		return nil
+	}
+	return a.redis.Load()
+}
+
+func (a *Adapter) setStopInbound(fn context.CancelFunc) {
+	if a == nil {
+		return
+	}
+	a.stopInboundMu.Lock()
+	a.stopInboundFn = fn
+	a.stopInboundMu.Unlock()
+}
+
+// StopInbound stops accepting new WS messages and background pollers without
+// cancelling runCtx so already-admitted in-flight QA turns can drain gracefully.
+func (a *Adapter) StopInbound() {
+	if a == nil {
+		return
+	}
+	a.stopInboundMu.Lock()
+	fn := a.stopInboundFn
+	a.stopInboundMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 func (a *Adapter) Platform() im.Platform { return Platform }
 
 // SetDeliveredArtifactCleaner installs the shared IM artifact cleanup hook.

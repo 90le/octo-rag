@@ -29415,6 +29415,50 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_im.ChannelRuntimeDiagnostics": {
+            "type": "object",
+            "properties": {
+                "exec_queue_depth": {
+                    "type": "integer"
+                },
+                "heartbeat_failures": {
+                    "type": "integer"
+                },
+                "intake_oldest_wait_ms": {
+                    "type": "integer"
+                },
+                "intake_queue_depth": {
+                    "type": "integer"
+                },
+                "intake_timeouts": {
+                    "type": "integer"
+                },
+                "last_accepted_at": {
+                    "type": "string"
+                },
+                "last_ack_at": {
+                    "type": "string"
+                },
+                "last_drop_at": {
+                    "type": "string"
+                },
+                "last_drop_reason": {
+                    "type": "string"
+                },
+                "last_frame_at": {
+                    "type": "string"
+                },
+                "last_pong_at": {
+                    "type": "string"
+                },
+                "reconnect_count": {
+                    "type": "integer"
+                },
+                "rest_heartbeat_failures": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_im.ChannelRuntimeEvent": {
             "type": "object",
             "properties": {
@@ -29450,6 +29494,9 @@
         "github_com_Tencent_WeKnora_internal_im.ChannelRuntimeStatus": {
             "type": "object",
             "properties": {
+                "diagnostics": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_im.ChannelRuntimeDiagnostics"
+                },
                 "error_code": {
                     "type": "string"
                 },
@@ -47728,6 +47775,9 @@
                 "failure": {
                     "type": "string"
                 },
+                "parked_workers": {
+                    "type": "integer"
+                },
                 "queue_capacity": {
                     "type": "integer"
                 },
@@ -47744,6 +47794,12 @@
                     "type": "string"
                 },
                 "timed_out": {
+                    "type": "integer"
+                },
+                "total_enqueued": {
+                    "type": "integer"
+                },
+                "total_processed": {
                     "type": "integer"
                 },
                 "workers": {
