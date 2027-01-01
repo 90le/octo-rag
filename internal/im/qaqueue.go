@@ -55,6 +55,7 @@ type qaRequest struct {
 	productCapabilities []ProductCapability
 	productUnavailable  []UnavailableProductMember
 	teamNotice          string // fixed channel notice when requested collaboration is unavailable
+	sessionIdleNotice   string // minimal single-line notice when idle expiry opened a fresh Octo session
 	replayed            bool   // a different worker already owns the durable input
 
 	// tenant is used to resolve provider:// URLs in outbound replies (scheme-aware).

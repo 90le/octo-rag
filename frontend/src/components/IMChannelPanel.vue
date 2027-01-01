@@ -377,6 +377,39 @@
             <t-select v-model="formData.locale" :options="localeOptions" />
             <p class="form-desc">{{ $t('agentEditor.im.replyLanguageHint') }}</p>
           </div>
+
+          <div v-if="formData.platform === 'octo'" class="setting-row setting-row--last">
+            <div class="setting-info">
+              <label>{{ tr('sessionIdleTtl') }}</label>
+              <p class="form-desc">{{ tr('sessionIdleTtlHint') }}</p>
+              <div v-if="octoIdleTTLDraft.enabled" class="idle-ttl-controls">
+                <t-input-number v-model="octoIdleTTLDraft.value" :min="octoIdleTTLRange.min"
+                  :max="octoIdleTTLRange.max" :step="1" theme="normal" style="width: 120px"
+                  @change="syncOctoIdleTTLCredentials" />
+                <div class="option-chips">
+                  <button type="button" class="option-chip"
+                    :class="{ 'option-chip--active': octoIdleTTLDraft.unit === 'minutes' }"
+                    @click="switchOctoIdleTTLUnit('minutes')">
+                    {{ tr('sessionIdleTtlUnitMinutes') }}
+                  </button>
+                  <button type="button" class="option-chip"
+                    :class="{ 'option-chip--active': octoIdleTTLDraft.unit === 'hours' }"
+                    @click="switchOctoIdleTTLUnit('hours')">
+                    {{ tr('sessionIdleTtlUnitHours') }}
+                  </button>
+                  <button type="button" class="option-chip"
+                    :class="{ 'option-chip--active': octoIdleTTLDraft.unit === 'days' }"
+                    @click="switchOctoIdleTTLUnit('days')">
+                    {{ tr('sessionIdleTtlUnitDays') }}
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="setting-control">
+              <t-switch v-model="octoIdleTTLDraft.enabled" :aria-label="tr('sessionIdleTtl')" size="small"
+                @change="syncOctoIdleTTLCredentials" />
+            </div>
+          </div>
         </section>
 
         <section v-if="editingChannel && formData.mode === 'webhook'"
@@ -628,6 +661,11 @@ import OctoPrivateAccess from '@/components/OctoPrivateAccess.vue';
 import OctoChannelTeam from './OctoChannelTeam.vue';
 import { channelTeamPatch, channelTeamPayload, readChannelTeam, type ChannelTeam } from './octoChannelTeam';
 import {
+  convertIdleTTLDraftUnit, idleTTLDraftToMinutes, idleTTLUnitRange,
+  isValidOctoSessionIdleTTLMinutes, minutesToIdleTTLDraft,
+  type IdleTTLDraft, type IdleTTLUnit,
+} from './octoSessionIdleTTL';
+import {
   getCollaborationPolicy, previewCollaborationPolicy, type CollaborationPolicyView,
 } from '@/api/chat/collaboration';
 import { sameEffectivePolicy } from '@/utils/collaborationPolicy';
@@ -789,6 +827,17 @@ function readOctoPrivate(credentials: Record<string, any>, fallback = '', fresh 
   };
 }
 const octoPrivateDraft = ref(readOctoPrivate({}, '', true));
+const octoIdleTTLDraft = ref<IdleTTLDraft>(minutesToIdleTTLDraft(0));
+const octoIdleTTLRange = computed(() => idleTTLUnitRange(octoIdleTTLDraft.value.unit));
+function syncOctoIdleTTLCredentials() {
+  if (formData.value.platform !== 'octo') return;
+  const minutes = idleTTLDraftToMinutes(octoIdleTTLDraft.value);
+  formData.value.credentials.session_idle_ttl_minutes = Number.isFinite(minutes) ? minutes : 0;
+}
+function switchOctoIdleTTLUnit(nextUnit: IdleTTLUnit) {
+  octoIdleTTLDraft.value = convertIdleTTLDraftUnit(octoIdleTTLDraft.value, nextUnit);
+  syncOctoIdleTTLCredentials();
+}
 const octoDraftSignature = () => JSON.stringify([
   formData.value.credentials.account_id, formData.value.credentials.bot_uid, octoPrivateDraft.value,
 ]);
@@ -867,7 +916,7 @@ async function onOctoConnectionSaved(account: string, identity: OctoIdentity) {
 
 const canConfigureTeam = computed(() => formData.value.platform === 'octo' && authStore.hasRole('admin'));
 const octoTeamDraft = ref<ChannelTeam | null>(null);
-const octoFormSignature = () => JSON.stringify([formData.value, editingEnabled.value]);
+const octoFormSignature = () => JSON.stringify([formData.value, editingEnabled.value, octoIdleTTLDraft.value]);
 let octoFormBaseline = '';
 const octoPolicyView = ref<CollaborationPolicyView | null>(null);
 const octoPolicyLoading = ref(false);
@@ -1141,11 +1190,13 @@ function onPlatformChange(val: string | number | boolean) {
   octoTeamDraft.value = val === 'octo' && authStore.hasRole('admin') ? readChannelTeam() : null;
   if (val === 'octo') {
     octoPrivateDraft.value = readOctoPrivate({}, '', true);
+  octoIdleTTLDraft.value = minutesToIdleTTLDraft(0);
     editingEnabled.value = false;
     formData.value.mode = 'websocket';
     formData.value.output_mode = 'full';
     formData.value.session_mode = 'user';
-    formData.value.credentials = { account_id: '', bot_uid: '', allowed_dm_uids: [], allowed_bot_uids: [], management_bot_uids: [], dm_knowledge_base_ids: [], allow_file_delivery: false, max_attachment_mb: 20, allow_sandbox_shell: false, allow_sandbox_skills: false, allow_voice_transcription: false, send_mode: 'queue', auto_recover_on_kick: true, kick_recover_interval_sec: 15 };
+    formData.value.credentials = { account_id: '', bot_uid: '', allowed_dm_uids: [], allowed_bot_uids: [], management_bot_uids: [], dm_knowledge_base_ids: [], allow_file_delivery: false, max_attachment_mb: 20, session_idle_ttl_minutes: 0, allow_sandbox_shell: false, allow_sandbox_skills: false, allow_voice_transcription: false, send_mode: 'queue', auto_recover_on_kick: true, kick_recover_interval_sec: 15 };
+    octoIdleTTLDraft.value = minutesToIdleTTLDraft(0);
   } else {
     formData.value.mode = 'websocket';
     formData.value.output_mode = 'stream';
@@ -1277,6 +1328,10 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
     if (typeof formData.value.credentials.max_attachment_mb !== 'number' || !Number.isFinite(formData.value.credentials.max_attachment_mb)) {
       formData.value.credentials.max_attachment_mb = 20;
     }
+    if (typeof formData.value.credentials.session_idle_ttl_minutes !== 'number' || !Number.isFinite(formData.value.credentials.session_idle_ttl_minutes)) {
+      formData.value.credentials.session_idle_ttl_minutes = 0;
+    }
+    octoIdleTTLDraft.value = minutesToIdleTTLDraft(formData.value.credentials.session_idle_ttl_minutes);
     if (typeof formData.value.credentials.allow_voice_transcription !== 'boolean') {
       formData.value.credentials.allow_voice_transcription = false;
     }
@@ -1314,6 +1369,7 @@ function resetForm() {
   runtimeDiagVersion++; runtimeEvents.value = []; runtimeEventsLoading.value = false;
   octoPreviewVersion++; octoPreview.value = undefined; octoPreviewLoading.value = false; octoPrivateBaseline.value = '';
   octoPrivateDraft.value = readOctoPrivate({}, '', true);
+  octoIdleTTLDraft.value = minutesToIdleTTLDraft(0);
   editingChannel.value = null;
   editingEnabled.value = true;
   wizardStep.value = 0;
@@ -1397,7 +1453,14 @@ async function handleSave() {
         MessagePlugin.warning(tr('maxAttachmentMbInvalid'));
         return;
       }
+      const rawIdleTTL = idleTTLDraftToMinutes(octoIdleTTLDraft.value);
+      if (!isValidOctoSessionIdleTTLMinutes(rawIdleTTL)) {
+        wizardStep.value = 1;
+        MessagePlugin.warning(tr('sessionIdleTtlInvalid'));
+        return;
+      }
       formData.value.credentials.max_attachment_mb = rawMaxAttachment;
+      formData.value.credentials.session_idle_ttl_minutes = rawIdleTTL;
       formData.value.credentials.auto_recover_on_kick = formData.value.credentials.auto_recover_on_kick !== false;
       formData.value.credentials.kick_recover_interval_sec = rawInterval;
       formData.value.credentials.allow_voice_transcription = formData.value.credentials.allow_voice_transcription === true;
@@ -1782,6 +1845,14 @@ onBeforeUnmount(() => {
   padding: 3px;
   border-radius: var(--app-radius-md);
   background: var(--td-bg-color-secondarycontainer);
+}
+
+.idle-ttl-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .option-chip {

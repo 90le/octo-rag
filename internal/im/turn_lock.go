@@ -88,6 +88,14 @@ func (l *imTurnLocks) pendingCount(key string) int {
 	return 0
 }
 
+// isBusy reports whether key currently has an active holder or queued waiters.
+func (l *imTurnLocks) isBusy(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entry := l.entries[key]
+	return entry != nil && (entry.held || len(entry.waiters) > 0)
+}
+
 // abortWaiters wakes every queued waiter for key with aborted=true so they fail
 // closed immediately (e.g. when sandbox seal fails and quarantines the session).
 func (l *imTurnLocks) abortWaiters(key string) int {
