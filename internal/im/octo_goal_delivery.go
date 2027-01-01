@@ -14,8 +14,14 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+// errTeamPlanNotReady marks a transient or non-completed collaboration group
+// state (such as a child run still draining at turn end) that must not be
+// misclassified as a permission revocation (ErrScopeDenied).
+var errTeamPlanNotReady = errors.New("team plan not ready for delivery")
 
 func goalDigest(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -50,12 +56,58 @@ func currentTeamPlan(ctx context.Context) (*teamPlan, error) {
 }
 
 func (p *teamPlan) read(ctx context.Context) (*collaboration.Group, error) {
-	b := p.binding
-	g, err := appservice.ReadChannelGoals(ctx, b.service.db, b.sessionID, p.message)
-	if err != nil || g == nil || g.Scope.ID != p.message || g.PlanRevision != p.revision || g.Status != "completed" || g.HasLiveDrainingRun(time.Now()) {
+	if ctx == nil || ctx.Err() != nil {
 		return nil, ErrScopeDenied
 	}
-	return g, nil
+	if p.turn != nil && p.turn.authorize != nil && p.turn.authorize(ctx) != nil {
+		return nil, ErrScopeDenied
+	}
+	b := p.binding
+	const maxSettleAttempts = 10
+	for attempt := 0; ; attempt++ {
+		g, err := appservice.ReadChannelGoals(ctx, b.service.db, b.sessionID, p.message)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, collaboration.ErrScope) {
+				return nil, ErrScopeDenied
+			}
+			if p.turn != nil && p.turn.authorize != nil && p.turn.authorize(ctx) != nil {
+				return nil, ErrScopeDenied
+			}
+			logger.Warnf(ctx, "[IM] team plan read failed stage=read_goals reason_code=%s", imLogReason(err))
+			return nil, errTeamPlanNotReady
+		}
+		if g == nil {
+			logger.Warnf(ctx, "[IM] team plan missing stage=read_goals")
+			return nil, errTeamPlanNotReady
+		}
+		if g.Scope.ID != p.message || g.PlanRevision != p.revision {
+			logger.Warnf(ctx, "[IM] team plan scope mismatch stage=read_goals plan_rev=%d group_rev=%d", p.revision, g.PlanRevision)
+			return nil, ErrScopeDenied
+		}
+		switch g.Status {
+		case "completed":
+			if !g.HasLiveDrainingRun(time.Now()) {
+				return g, nil
+			}
+		case "active":
+		case "cancelling", "cancelled":
+			logger.Warnf(ctx, "[IM] team plan cancelled stage=read_goals status=%s", g.Status)
+			return nil, ErrScopeDenied
+		default:
+			logger.Warnf(ctx, "[IM] team plan unexpected status stage=read_goals status=%s", g.Status)
+			return nil, ErrScopeDenied
+		}
+		if attempt < maxSettleAttempts {
+			select {
+			case <-ctx.Done():
+				return nil, ErrScopeDenied
+			case <-time.After(100 * time.Millisecond):
+				continue
+			}
+		}
+		logger.Warnf(ctx, "[IM] team plan not settled after wait stage=read_goals status=%s", g.Status)
+		return nil, errTeamPlanNotReady
+	}
 }
 
 func (p *teamPlan) hasGroupRow(ctx context.Context) (bool, error) {

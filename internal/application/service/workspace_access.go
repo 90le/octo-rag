@@ -13,7 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/repository"
-
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -342,6 +342,7 @@ func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope Workspace
 			}
 			seen[src] = true
 			if !current.allowsSource(ctx, tx, src) {
+				logger.Warnf(ctx, "[WorkspaceAccess] manifest denied stage=allows_source channel=%s kb=%s doc=%s", scope.Channel, src.KnowledgeBaseID, src.KnowledgeID)
 				return deny, ErrWorkspaceUnavailable
 			}
 		}
@@ -351,6 +352,7 @@ func (a workspaceAccess) check(ctx context.Context, tx *gorm.DB, scope Workspace
 			}
 			seenRefs[src] = true
 			if !current.allowsSourceKB(ctx, src.KnowledgeBaseID) || VerifyWorkspaceSource(ctx, tx, scope, src) != nil {
+				logger.Warnf(ctx, "[WorkspaceAccess] manifest denied stage=source_ref channel=%s kind=%s kb=%s", scope.Channel, src.Kind, src.KnowledgeBaseID)
 				return deny, ErrWorkspaceUnavailable
 			}
 		}
@@ -373,17 +375,29 @@ func (a workspaceActor) allowsSource(ctx context.Context, tx *gorm.DB, ref types
 	}
 	if a.scope.Channel == "im" {
 		revision, ok := types.IMOriginalsFromContext(ctx)
-		if !ok || revision == "" || !types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) {
+		if !ok || revision == "" || !types.HasIMKnowledgeScope(ctx) || !types.IMKnowledgeScopeAllows(ctx, ref.KnowledgeBaseID) {
 			return false
+		}
+		if types.IsIMOriginalsLiveMode(revision) {
+			// In live IM mode, verify at the original-KB scope + published-document
+			// visibility boundary so routine background datasource syncs refreshing
+			// a document's bytes or revision never poison existing workspaces,
+			// while KB/original-scope revocation, soft deletion, disabling, or
+			// draft revert still fail closed immediately.
+			if !types.IMOriginalScopeAllows(ctx, ref.KnowledgeBaseID) {
+				return false
+			}
+			_, live := currentWorkspaceKnowledge(tx.WithContext(ctx), a.scope, types.WorkspaceSourceRef{
+				KnowledgeBaseID: ref.KnowledgeBaseID,
+				KnowledgeID:     ref.KnowledgeID,
+			})
+			return live
 		}
 		sha, err := types.RecheckIMOriginal(ctx, ref.KnowledgeBaseID, ref.KnowledgeID, ref.ResourceID)
 		if err != nil || sha != ref.SourceSHA256 {
 			return false
 		}
-		// A global publication revision may advance because an unrelated
-		// knowledge base changed. Keep this project bound to the exact current
-		// source identity, source version and bytes instead of the old global
-		// revision. Revocation and real source changes still fail closed.
+		// Legacy pinned-policy mode keeps exact source version and byte checks.
 		return checkCurrentIMWorkspaceSource(ctx, tx, ref, revision)
 	} else if a.pin.TenantID != a.scope.TenantID || a.agent.Config.KBSelectionMode != "all" && (a.agent.Config.KBSelectionMode != "selected" || !slices.Contains(a.agent.Config.KnowledgeBases, ref.KnowledgeBaseID)) {
 		return false

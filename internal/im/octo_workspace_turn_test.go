@@ -1581,10 +1581,35 @@ func TestFinishIMProjectTurnIncompleteResumeProof(t *testing.T) {
 		require.False(t, session.aborted)
 	})
 
-	t.Run("staged output turn still fails closed on incomplete proof", func(t *testing.T) {
+	t.Run("staged output turn succeeds when ResultSourceProof is incomplete (e.g. multi-agent Wiki children)", func(t *testing.T) {
 		f := newResendFixture(t)
 		ctx, _, msg, _, log := projectDeliveryContext(t, f)
 		msg.ExecutionContext.ResultSourceProof = incompleteProof()
+		result, err := octobusiness.NewFileDeliveryTool().Execute(
+			ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
+		)
+		require.NoError(t, err)
+		require.True(t, result.Success, result.Error)
+		session := &fakeProjectTurnSession{
+			log:           log,
+			finishReceipt: projectReportManifest(t, msg.ID),
+			finishChanged: true,
+		}
+
+		_, _, err = f.service.finishIMProjectTurn(ctx, session, msg, "done")
+		require.NoError(t, err)
+		require.True(t, session.finished)
+		require.False(t, session.aborted)
+	})
+
+	t.Run("tampered non-runtime authority proof still fails closed", func(t *testing.T) {
+		f := newResendFixture(t)
+		ctx, _, msg, _, log := projectDeliveryContext(t, f)
+		msg.ExecutionContext.ResultSourceProof = &types.ResultSourceProof{
+			Version:   types.ResultSourceProofVersion,
+			Complete:  true,
+			Authority: types.SourceProofAuthorityUser,
+		}
 		result, err := octobusiness.NewFileDeliveryTool().Execute(
 			ctx, json.RawMessage(`{"name":"draft.txt","content":"hello"}`),
 		)
@@ -1599,7 +1624,7 @@ func TestFinishIMProjectTurnIncompleteResumeProof(t *testing.T) {
 		require.Empty(t, f.transport.sent)
 	})
 
-	t.Run("mutation turn receives ResumeSourcesErr and fails closed in finish", func(t *testing.T) {
+	t.Run("mutation turn receives finish revocation error and fails closed", func(t *testing.T) {
 		f := newResendFixture(t)
 		ctx, _, msg, _, log := projectOutputContextFor(t, f, "请帮我检查并说明情况")
 		ctx = projectNativeContext(ctx)
@@ -1661,7 +1686,7 @@ func TestFinishIMProjectTurnIncompleteResumeProof(t *testing.T) {
 		require.False(t, session.aborted)
 	})
 
-	t.Run("staged output turn still fails closed when ProjectSourceProof is incomplete", func(t *testing.T) {
+	t.Run("staged output turn succeeds when ProjectSourceProof has Complete=false without revoked sources", func(t *testing.T) {
 		f := newResendFixture(t)
 		ctx, _, msg, _, log := projectDeliveryContext(t, f)
 		ctx, srcProof := withIMSourceProof(ctx, func(context.Context, types.References, string) error {
@@ -1678,13 +1703,16 @@ func TestFinishIMProjectTurnIncompleteResumeProof(t *testing.T) {
 		)
 		require.NoError(t, err)
 		require.True(t, result.Success, result.Error)
-		session := &fakeProjectTurnSession{log: log, noChange: true}
+		session := &fakeProjectTurnSession{
+			log:           log,
+			finishReceipt: projectReportManifest(t, msg.ID),
+			finishChanged: true,
+		}
 
 		_, _, err = f.service.finishIMProjectTurn(ctx, session, msg, "done")
-		require.ErrorIs(t, err, ErrScopeDenied)
-		require.True(t, session.aborted)
-		require.False(t, session.finished)
-		require.Empty(t, f.transport.sent)
+		require.NoError(t, err)
+		require.True(t, session.finished)
+		require.False(t, session.aborted)
 	})
 }
 

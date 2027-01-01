@@ -911,8 +911,14 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 	if team != nil && team.hasMembers() && !teamFailed && err == nil && strings.TrimSpace(answer) != "NO_REPLY" {
 		if plan == nil {
 			reply.Content = team.checkedAnswerAt(ctx, req.octoBinding, reply.Content, nil)
-		} else if plan.review(ctx, reply) != nil {
-			return
+		} else if reviewErr := plan.review(ctx, reply); reviewErr != nil {
+			if errors.Is(reviewErr, errTeamPlanNotReady) && ctx.Err() == nil && team.authorize(ctx) == nil {
+				logger.Warnf(ctx, "[IM] team plan not ready at review; preserving text reply without goal claim")
+				reply.Content = team.checkedAnswerAt(ctx, req.octoBinding, reply.Content, nil)
+				plan = nil
+			} else {
+				return
+			}
 		}
 		if !TeamProgressVisible(progress) || !team.policy.ProgressCard {
 			reply.Content += "\n\n如需追问，请发送「继续追问 " + team.id + " 问题」。"
@@ -1232,14 +1238,16 @@ func imTaskContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func authorizeIMSources(ctx context.Context) error {
-	if event.CheckCompletionEvidence(ctx) != nil {
+	if err := event.CheckCompletionEvidence(ctx); err != nil {
+		logger.Warnf(ctx, "[IM] authorizeIMSources denied stage=completion_evidence: %v", err)
 		return ErrScopeDenied
 	}
 	var sources *externalSources
 	if st := imTurnStateFromContext(ctx); st != nil {
 		sources = st.externalSources
 	}
-	if sources.authorize(ctx) != nil {
+	if err := sources.authorize(ctx); err != nil {
+		logger.Warnf(ctx, "[IM] authorizeIMSources denied stage=external_sources: %v", err)
 		return ErrScopeDenied
 	}
 	return nil
@@ -2443,7 +2451,8 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		}
 	}
 	answer = s.finalizeIMArtifacts(ctx, finalMsg, answer, !wasFallback && ctx.Err() == nil)
-	if event.CheckCompletionEvidence(ctx) != nil {
+	if err := event.CheckCompletionEvidence(ctx); err != nil {
+		logger.Warnf(ctx, "[IM] completion evidence denied stage=post_finalize_artifacts: %v", err)
 		return "", s.failIMReply(ctx, finalMsg, ErrScopeDenied)
 	}
 
@@ -2457,7 +2466,8 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 	markIMRunEnd(finalMsg, ctx.Err())
 	outCtx := imOutboundContext(ctx)
 	textArtifacts := s.persistIMDeliveredText(outCtx, finalMsg)
-	if event.CheckCompletionEvidence(outCtx) != nil {
+	if err := event.CheckCompletionEvidence(outCtx); err != nil {
+		logger.Warnf(ctx, "[IM] completion evidence denied stage=post_persist_text: %v", err)
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 		return "", s.failIMReply(ctx, finalMsg, ErrScopeDenied)
 	}
@@ -2467,7 +2477,8 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		logger.Warnf(ctx, "[IM] Failed to update assistant message reason_code=%s", imLogReason(err))
 		s.cleanupIMDeliveredText(ctx, finalMsg, textArtifacts)
 	} else {
-		if event.CheckCompletionEvidence(outCtx) != nil {
+		if err := event.CheckCompletionEvidence(outCtx); err != nil {
+			logger.Warnf(ctx, "[IM] completion evidence denied stage=post_update_message: %v", err)
 			s.withholdIMCompletion(outCtx)
 			return "", ErrScopeDenied
 		}

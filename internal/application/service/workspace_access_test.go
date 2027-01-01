@@ -369,3 +369,39 @@ func TestWorkspaceIMSourceSurvivesUnrelatedReleaseAndFailsClosedOnRevocation(t *
 	require.NoError(t, db.Exec("DELETE FROM octo_open_knowledge_files WHERE tenant_id=7").Error)
 	require.False(t, actor.allowsSource(ctx, db, ref))
 }
+
+func TestWorkspaceIMLiveSourceSurvivesBackgroundSyncAndBlocksRevocation(t *testing.T) {
+	db, _, _, _ := workspaceAccessFixture(t)
+	require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.Knowledge{}))
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "kb", TenantID: 7, Name: "KB"}).Error)
+	require.NoError(t, db.Create(&types.Knowledge{
+		ID: "doc", TenantID: 7, KnowledgeBaseID: "kb", Title: "Guide",
+		Type: "file", ParseStatus: "completed", EnableStatus: "enabled",
+	}).Error)
+	ref := types.KnowledgeOriginalRef{
+		TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc", ResourceID: "old-res-1",
+		PolicyRevision: types.IMOriginalsLiveMode, SourceRevision: "old-rev-1",
+		SourceSHA256: workspaceDigest([]byte("old version bytes")),
+	}
+	actor := workspaceActor{
+		scope: WorkspaceScope{TenantID: 7, Channel: "im"},
+		pin:   SandboxPin{TenantID: 7, ConfigID: "cfg"},
+		agent: &types.CustomAgent{TenantID: 7, ID: "agent"},
+	}
+	ctx := types.WithIMKnowledgeScope(context.Background(), []string{"kb"})
+	ctx = types.WithIMOriginals(ctx, types.IMOriginalsLiveMode)
+
+	// Background sync refreshed the document's bytes/resource without touching
+	// authorization or publication: live IM workspace source stays valid.
+	require.True(t, actor.allowsSource(ctx, db, ref))
+
+	// Real revocations still fail closed immediately.
+	require.False(t, actor.allowsSource(types.WithIMKnowledgeScope(ctx, []string{"other"}), db, ref))
+	require.False(t, actor.allowsSource(types.WithIMOriginalScope(ctx, types.IMOriginalsLiveMode, []string{"other"}), db, ref))
+	require.NoError(t, db.Model(&types.Knowledge{}).Where("id = ?", "doc").Update("enable_status", "disabled").Error)
+	require.False(t, actor.allowsSource(ctx, db, ref))
+	require.NoError(t, db.Model(&types.Knowledge{}).Where("id = ?", "doc").Update("enable_status", "enabled").Error)
+	require.True(t, actor.allowsSource(ctx, db, ref))
+	require.NoError(t, db.Where("id = ?", "doc").Delete(&types.Knowledge{}).Error)
+	require.False(t, actor.allowsSource(ctx, db, ref))
+}

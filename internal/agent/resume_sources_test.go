@@ -451,7 +451,7 @@ func TestHistorySourcesEnterFollowupTurnProof(t *testing.T) {
 		"malformed historical proof must not produce Complete=true")
 }
 
-func TestBuildProjectSourceProofAlignsCoveredReadToolsWhilePreservingFailClosed(t *testing.T) {
+func TestBuildProjectSourceProofCollectsBestEffortSourcesAcrossToolsAndChildren(t *testing.T) {
 	docSource := types.ResumeSource{
 		Kind:             types.ResumeSourceKindDocument,
 		KnowledgeBaseID:  "kb-a",
@@ -467,62 +467,89 @@ func TestBuildProjectSourceProofAlignsCoveredReadToolsWhilePreservingFailClosed(
 		ResourceRef:     "resource://kb-a/file-1",
 		Digest:          strings.Repeat("b", 64),
 	}
+	childChunkSource := types.ResumeSource{
+		Kind:            types.ResumeSourceKindChunk,
+		KnowledgeBaseID: "kb-a",
+		KnowledgeID:     "doc-2",
+		ChunkID:         "chunk-2",
+		ContentRevision: 3,
+		Digest:          strings.Repeat("c", 64),
+	}
 
-	coveredTools := []string{
+	allTools := []string{
 		agenttools.ToolSearchKnowledge,
 		agenttools.ToolReadDocument,
 		agenttools.ToolListDocuments,
 		agenttools.ToolQueryKnowledgeGraph,
 		agenttools.ToolWikiSearch,
 		agenttools.ToolWikiReadPage,
-	}
-	for _, toolName := range coveredTools {
-		t.Run("covered-"+toolName, func(t *testing.T) {
-			records := []types.StepSourceEvidence{
-				{Step: 0, Call: 0, ToolName: toolName, Complete: false},
-				{Step: 0, Call: 1, ToolName: "octo_knowledge_documents", Complete: true, Sources: []types.ResumeSource{docSource}},
-				{Step: 0, Call: 2, ToolName: agenttools.ToolReadFile, Complete: true, Sources: []types.ResumeSource{resSource}},
-			}
-			// Strict resume proof stays incomplete for RunSnapshot / child replay.
-			strictProof := buildResultSourceProof(records, nil, nil)
-			require.False(t, strictProof.Complete)
-			require.Empty(t, strictProof.Sources)
-
-			// Project proof stays complete and preserves all resource/document
-			// sources so downstream project validation can still reject drafts.
-			projectProof := buildProjectSourceProof(records, nil, nil)
-			require.True(t, projectProof.Complete)
-			require.Equal(t, []types.ResumeSource{docSource, resSource}, projectProof.Sources)
-		})
-	}
-
-	uncoveredTools := []string{
 		"octo_knowledge_documents",
 		agenttools.ToolWikiReadIssue,
 		agenttools.ToolSourceBrowse,
 		agenttools.ToolGitHubReleaseLookup,
 		agenttools.ToolReadFile,
 	}
-	for _, toolName := range uncoveredTools {
-		t.Run("fail-closed-"+toolName, func(t *testing.T) {
+	for _, toolName := range allTools {
+		t.Run("incomplete-tool-"+toolName, func(t *testing.T) {
 			records := []types.StepSourceEvidence{
 				{Step: 0, Call: 0, ToolName: toolName, Complete: false},
+				{Step: 0, Call: 1, ToolName: "octo_knowledge_documents", Complete: true, Sources: []types.ResumeSource{docSource}},
+				{Step: 0, Call: 2, ToolName: agenttools.ToolReadFile, Complete: true, Sources: []types.ResumeSource{resSource}},
 			}
+			// Strict resume proof stays incomplete for RunSnapshot wait-resume replay.
+			strictProof := buildResultSourceProof(records, nil, nil)
+			require.False(t, strictProof.Complete)
+			require.Empty(t, strictProof.Sources)
+
+			// Project proof stays complete and preserves all recorded sources so
+			// downstream KB/document visibility checks still reject drafts/revoked KBs.
 			projectProof := buildProjectSourceProof(records, nil, nil)
-			require.False(t, projectProof.Complete)
-			require.Empty(t, projectProof.Sources)
+			require.True(t, projectProof.Complete)
+			require.Equal(t, []types.ResumeSource{docSource, resSource}, projectProof.Sources)
 		})
 	}
 
-	t.Run("incomplete child delivery still fails closed", func(t *testing.T) {
-		badDelivery := CollaborationDelivery{
-			Events: []collaboration.Event{{
-				Sequence: 1, From: "child", RunID: "child-run", Kind: "message", Content: "unproven finding",
-			}},
+	t.Run("multi-agent children with Complete=false preserve project proof and extract child sources", func(t *testing.T) {
+		childPayloadWithSources, err := json.Marshal(map[string]any{
+			"session_id": "child-sess-1",
+			"result": map[string]any{
+				"answer": "company summary",
+				"source_proof": map[string]any{
+					"version":   types.ResultSourceProofVersion,
+					"complete":  false,
+					"authority": types.SourceProofAuthorityRuntime,
+					"sources":   []types.ResumeSource{childChunkSource},
+				},
+			},
+		})
+		require.NoError(t, err)
+		childPayloadWikiOnly, err := json.Marshal(map[string]any{
+			"session_id": "child-sess-2",
+			"result": map[string]any{
+				"answer": "wiki-only summary",
+				"source_proof": map[string]any{
+					"version":   types.ResultSourceProofVersion,
+					"complete":  false,
+					"authority": types.SourceProofAuthorityRuntime,
+				},
+			},
+		})
+		require.NoError(t, err)
+		delivery := CollaborationDelivery{
+			Events: []collaboration.Event{
+				{Sequence: 1, From: "deck_company", RunID: "run-1", Kind: "succeeded", Content: string(childPayloadWithSources)},
+				{Sequence: 2, From: "deck_social", RunID: "run-2", Kind: "succeeded", Content: string(childPayloadWikiOnly)},
+				{Sequence: 3, From: "deck_media", RunID: "run-3", Kind: "message", Content: "unproven finding"},
+			},
 		}
-		projectProof := buildProjectSourceProof(nil, []CollaborationDelivery{badDelivery}, nil)
-		require.False(t, projectProof.Complete)
-		require.Empty(t, projectProof.Sources)
+		// Strict RunSnapshot proof still marks incomplete on unproven child events.
+		strictProof := buildResultSourceProof(nil, []CollaborationDelivery{delivery}, nil)
+		require.False(t, strictProof.Complete)
+
+		// IM ProjectSourceProof stays complete and retains extracted child sources.
+		projectProof := buildProjectSourceProof(nil, []CollaborationDelivery{delivery}, nil)
+		require.True(t, projectProof.Complete)
+		require.Equal(t, []types.ResumeSource{childChunkSource}, projectProof.Sources)
 	})
 }
 
