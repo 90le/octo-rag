@@ -340,6 +340,8 @@ func (e *AgentEngine) executeToolCallsParallel(
 	var mu sync.Mutex
 	g, gCtx := errgroup.WithContext(ctx)
 	g.SetLimit(8)
+	batchConcurrent := 0
+	hadParallelBatch := false
 
 	for i, tc := range response.ToolCalls {
 		i, tc := i, tc // capture loop vars
@@ -347,9 +349,16 @@ func (e *AgentEngine) executeToolCallsParallel(
 			// Drain preceding reads before a mutation, and finish the mutation
 			// before starting later reads. Preserve model order across barriers.
 			_ = g.Wait()
+			if batchConcurrent >= 2 {
+				hadParallelBatch = true
+			}
+			batchConcurrent = 0
 			results[i] = e.runToolCall(ctx, tc, i, iteration, round, sessionID, assistantMessageID)
 			if s := suspensionOf(results[i]); s != nil {
 				// Everything before the barrier has finished; keep it.
+				if hadParallelBatch {
+					e.harness.recordParallelRound()
+				}
 				e.appendToolOutcomes(ctx, step, results[:i], iteration, sessionID)
 				return s
 			}
@@ -358,6 +367,7 @@ func (e *AgentEngine) executeToolCallsParallel(
 			g.SetLimit(8)
 			continue
 		}
+		batchConcurrent++
 		readCtx := gCtx
 		g.Go(func() error {
 			// The registry recovers panics inside tool execution; this guards
@@ -383,6 +393,12 @@ func (e *AgentEngine) executeToolCallsParallel(
 	}
 
 	_ = g.Wait()
+	if batchConcurrent >= 2 {
+		hadParallelBatch = true
+	}
+	if hadParallelBatch {
+		e.harness.recordParallelRound()
+	}
 
 	e.appendToolOutcomes(ctx, step, results, iteration, sessionID)
 	return nil
@@ -512,7 +528,10 @@ func (e *AgentEngine) runToolCallAnswered(
 
 	var args map[string]any
 	argsStr := tc.Function.Arguments
+	repairedJSON := false
+	dsmlSanitized := false
 	if err := json.Unmarshal([]byte(argsStr), &args); err != nil {
+		repairedJSON = true
 		repaired, truncated := agenttools.RepairJSONDetail(argsStr)
 		if repairErr := json.Unmarshal([]byte(repaired), &args); repairErr != nil {
 			logger.Errorf(ctx, "%s Failed to parse arguments (repair failed): %v", toolTag, err)
@@ -575,6 +594,7 @@ func (e *AgentEngine) runToolCallAnswered(
 	}
 
 	if sanitizedRaw, changed := sanitizeDSMLToolArguments(tc.Function.Arguments); changed {
+		dsmlSanitized = true
 		if tc.ModelArguments == "" {
 			tc.ModelArguments = tc.Function.Arguments
 		}
@@ -720,14 +740,25 @@ func (e *AgentEngine) runToolCallAnswered(
 	}
 	duration := time.Since(toolCallStartTime).Milliseconds()
 
+	rawModelArgs := ""
+	if !repairedJSON && !dsmlSanitized && len(tc.UnresolvedHandles) == 0 {
+		candidate := tc.ModelArguments
+		if candidate == "" {
+			candidate = tc.Function.Arguments
+		}
+		if strings.TrimSpace(candidate) != "" && json.Valid([]byte(candidate)) {
+			rawModelArgs = candidate
+		}
+	}
 	toolCall := types.ToolCall{
-		Target:           target,
-		ID:               tc.ID,
-		Name:             tc.Function.Name,
-		Args:             args,
-		Result:           result,
-		Duration:         duration,
-		ProviderMetadata: tc.ProviderMetadata,
+		Target:            target,
+		ID:                tc.ID,
+		Name:              tc.Function.Name,
+		Args:              args,
+		RawModelArguments: rawModelArgs,
+		Result:            result,
+		Duration:          duration,
+		ProviderMetadata:  tc.ProviderMetadata,
 	}
 
 	if err != nil {

@@ -76,6 +76,7 @@ func (e *AgentEngine) streamEncodedLLM(
 
 	reportModelContextLeaks(ctx, "Agent", e.modelContext, messages)
 	prefixFingerprint := chat.PromptPrefixFingerprint(messages, opts)
+	e.harness.observePrefixFingerprint(ctx, prefixFingerprint)
 	llmCtx = types.WithLLMCallMetadata(llmCtx, "agent_round", prefixFingerprint)
 	// ChatStream may wait for connection setup and response headers before
 	// returning a channel. Count that silence toward the same idle budget.
