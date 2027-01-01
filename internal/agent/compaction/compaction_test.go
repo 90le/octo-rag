@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	agenttoken "github.com/Tencent/WeKnora/internal/agent/token"
@@ -16,24 +17,37 @@ import (
 
 // stubChat records what the summarizer was asked and returns a canned reply.
 type stubChat struct {
+	mu           sync.Mutex
 	response     string
 	finishReason string
 	err          error
 	calls        int
 	prompts      []string
+	opts         []*chat.ChatOptions
 }
 
 func (s *stubChat) Chat(
-	_ context.Context, messages []chat.Message, _ *chat.ChatOptions,
+	_ context.Context, messages []chat.Message, opts *chat.ChatOptions,
 ) (*types.ChatResponse, error) {
+	s.mu.Lock()
 	s.calls++
 	if len(messages) > 1 {
 		s.prompts = append(s.prompts, messages[len(messages)-1].Content)
 	}
-	if s.err != nil {
-		return nil, s.err
+	if opts != nil {
+		cp := *opts
+		s.opts = append(s.opts, &cp)
+	} else {
+		s.opts = append(s.opts, nil)
 	}
-	return &types.ChatResponse{Content: s.response, FinishReason: s.finishReason}, nil
+	respText := s.response
+	finishReason := s.finishReason
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return &types.ChatResponse{Content: respText, FinishReason: finishReason}, nil
 }
 
 // ChatStream answers like Chat, as a stream: compaction summarizes through it.
