@@ -385,11 +385,17 @@ func TestIMProjectTurnStageOutputDelivery(t *testing.T) {
 		require.ErrorIs(t, err, ErrWorkspaceManifest, bad)
 	}
 
-	// 5. Rejects shared sandbox / revoked delivery / unauthorized grant.
+	// 5. Rejects shared sandbox, revoked delivery, and failed grant revalidation.
 	_, _, err = turn.StageOutputDelivery(types.WithSharedSandboxSessionID(ctx, a.session), "deck.html")
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
-	f.authorized = false
-	_, _, err = turn.StageOutputDelivery(ctx, "deck.html")
+	liveGrant, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	revokedGrant := liveGrant
+	revokedGrant.Revalidate = func(context.Context) error { return types.ErrIMSandboxDenied }
+	_, _, err = turn.StageOutputDelivery(types.WithIMSandboxGrant(ctx, revokedGrant), "deck.html")
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
-	f.authorized = true
+	noDeliveryGrant := liveGrant
+	noDeliveryGrant.AllowFileDelivery = false
+	_, _, err = turn.StageOutputDelivery(types.WithIMSandboxGrant(ctx, noDeliveryGrant), "deck.html")
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 }
