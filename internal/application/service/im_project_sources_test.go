@@ -210,13 +210,10 @@ func TestIMProjectWikiSourceProofCovered(t *testing.T) {
 		WikiSlug: "guide", WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"),
 	}
 	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyWiki))
+	// Audit JSON truncation (Truncated=true) must not break workspace provenance
+	// while retained sources remain authorized and published; status=failed still rejects.
 	quality.Sources[0].SourceDocs = types.CanonicalWikiSourceDocs([]string{"doc-1"})
 	quality.Truncated = true
-	raw, err = json.Marshal(quality)
-	require.NoError(t, err)
-	_, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
-	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
-	quality.Truncated = false
 	raw, err = json.Marshal(quality)
 	require.NoError(t, err)
 	refs, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
@@ -224,6 +221,34 @@ func TestIMProjectWikiSourceProofCovered(t *testing.T) {
 	require.Len(t, refs, 1)
 	require.Equal(t, types.WorkspaceSourceDocument, refs[0].Kind)
 	require.Equal(t, "doc-1", refs[0].KnowledgeID)
+
+	quality.Status = "failed"
+	raw, err = json.Marshal(quality)
+	require.NoError(t, err)
+	_, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+
+	// Published Wiki page with a dangling historical source_ref (deleted doc)
+	// falls back to tracking the published Wiki page itself instead of failing,
+	// and still rejects immediately if the Wiki page is unpublished.
+	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").
+		UpdateColumn("source_refs", types.StringArray{"deleted-historical-doc"}).Error)
+	quality.Status = "retrieved"
+	quality.Truncated = false
+	quality.Sources[0].SourceDocs = types.CanonicalWikiSourceDocs([]string{"deleted-historical-doc"})
+	raw, err = json.Marshal(quality)
+	require.NoError(t, err)
+	refs, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, types.WorkspaceSourceWiki, refs[0].Kind)
+	require.NoError(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, refs[0]))
+
+	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").
+		UpdateColumn("status", types.WikiPageStatusDraft).Error)
+	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, refs[0]), ErrWorkspaceSourceProvenance)
+	_, err = workspaceSourceRefsFromEvidence(f.ctx, f.db, f.scope, nil, string(raw))
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
 }
 
 func TestIMProjectResumeDocumentProofRejectsChangeAfterValidation(t *testing.T) {
@@ -571,8 +596,16 @@ func TestIMProjectWikiRebuildRetainsOriginalDocuments(t *testing.T) {
 		}
 	}
 	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, doc1Ref), ErrWorkspaceUnavailable)
+	// Deleting historical doc-1 while wiki-1 remains published keeps live doc-2
+	// rather than blocking the published Wiki page; unpublishing wiki-1 fails closed.
+	afterDelete, err := convert()
+	require.NoError(t, err)
+	require.Len(t, afterDelete, 1)
+	require.Equal(t, "doc-2", afterDelete[0].KnowledgeID)
+	require.NoError(t, page.UpdateColumn("status", types.WikiPageStatusDraft).Error)
 	_, err = convert()
-	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+	require.NoError(t, page.UpdateColumn("status", types.WikiPageStatusPublished).Error)
 	bad := types.WorkspaceSourceRef{
 		Kind: types.WorkspaceSourceWiki, TenantID: 7, KnowledgeBaseID: "kb",
 		WikiSlug: "guide", WikiVersion: 2, Digest: types.WikiContentDigest("wiki body"),
@@ -774,11 +807,27 @@ func TestIMProjectSourceReparse(t *testing.T) {
 		ValidateResumeSources: validate,
 	})
 	turn := &IMProjectTurn{scope: f.scope, manager: &IMProjectTurnManager{db: f.db, files: f.files}}
-	for _, raw := range []string{`{"truncated":true}`, `{"truncated":true,"sources":[{"library":"kb","chunk_id":"chunk-1"}]}`} {
-		incomplete := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{References: types.References{ref}, QualityJSON: raw})
-		_, err := turn.projectProvenance(incomplete)
-		require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+	// Audit truncation alone must not block project provenance when references
+	// and retained sources are authorized; status=failed still blocks.
+	for _, truncRaw := range []string{`{"truncated":true}`, `{"truncated":true,"sources":[{"library":"kb","chunk_id":"chunk-1"}]}`} {
+		truncated := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{References: types.References{ref}, QualityJSON: truncRaw})
+		prov, provErr := turn.projectProvenance(truncated)
+		require.NoError(t, provErr)
+		require.Len(t, prov.SourceRefs, 1)
 	}
+	failedQuality := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{References: types.References{ref}, QualityJSON: `{"status":"failed"}`})
+	_, err := turn.projectProvenance(failedQuality)
+	require.ErrorIs(t, err, ErrWorkspaceSourceProvenance)
+	// Rich chunk metadata (MatchedImages/SubChunkID) without CitationSources
+	// resolves via its authorized parent document instead of failing closed.
+	richRef := *ref
+	richRef.MatchedImages = []types.MatchedImage{{URL: "https://example.com/img.png"}}
+	richRef.SubChunkID = []string{"sub-1"}
+	richCtx := WithIMProjectSourceEvidence(f.ctx, IMProjectSourceEvidence{References: types.References{&richRef}})
+	richProv, richErr := turn.projectProvenance(richCtx)
+	require.NoError(t, richErr)
+	require.Len(t, richProv.SourceRefs, 1)
+	require.Equal(t, types.WorkspaceSourceDocument, richProv.SourceRefs[0].Kind)
 	before, err := turn.projectProvenance(ctx)
 	require.NoError(t, err)
 	require.Len(t, before.SourceRefs, 1)

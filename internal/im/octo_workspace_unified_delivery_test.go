@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"testing"
 
@@ -156,6 +157,90 @@ func TestUnifiedDeliveryDenials(t *testing.T) {
 	require.NotContains(t, result.Error, "Web")
 	require.Empty(t, imTurnStateFromContext(ctx).projectOutputStage.workspace)
 	require.Empty(t, f.transport.sent)
+}
+
+type outputStagingDeliveryFixture struct {
+	*unifiedDeliveryFixture
+	outputs map[string][]byte
+	staged  []string
+	err     error
+}
+
+func (o *outputStagingDeliveryFixture) StageOutputDelivery(_ context.Context, outputRel string) (string, []byte, error) {
+	if o.err != nil {
+		return "", nil, o.err
+	}
+	data, ok := o.outputs[outputRel]
+	if !ok {
+		return "", nil, appservice.ErrWorkspaceUnavailable
+	}
+	target := path.Base(outputRel)
+	o.staged = append(o.staged, outputRel+"->"+target)
+	o.current = data
+	return target, data, nil
+}
+
+func TestUnifiedDeliveryStagesOutputDirectoryFile(t *testing.T) {
+	for _, rawPath := range []string{"/workspace/output/deck.html", "output/deck.html", "/workspace/output/sub/deck.html"} {
+		t.Run(rawPath, func(t *testing.T) {
+			ctx, f, baseTurn, msg, tool := unifiedDeliveryContext(t)
+			turn := &outputStagingDeliveryFixture{
+				unifiedDeliveryFixture: baseTurn,
+				outputs: map[string][]byte{
+					"deck.html":     []byte("<html><body>slide 1</body></html>"),
+					"sub/deck.html": []byte("<html><body>slide 1</body></html>"),
+				},
+			}
+			// Rebind tool workspace to the output-capable turn fixture.
+			st := imTurnStateFromContext(ctx)
+			ctx = f.service.withWorkspaceDelivery(ctx, turn, msg.ID)
+			tools := octobusiness.SessionArtifactTools(ctx)
+			require.Len(t, tools, 1)
+			tool = tools[0]
+
+			args, err := json.Marshal(map[string]string{"workspace_path": rawPath})
+			require.NoError(t, err)
+			result, err := tool.Execute(ctx, args)
+			require.NoError(t, err)
+			require.True(t, result.Success, result.Error)
+			require.Contains(t, result.Output, "deck.html")
+			require.Len(t, turn.staged, 1)
+			require.Len(t, st.projectOutputStage.workspace, 1)
+			require.Equal(t, "deck.html", st.projectOutputStage.workspace[0].rel)
+			require.Equal(t, "/workspace/deck.html", st.projectOutputStage.workspace[0].file.SourcePath)
+
+			// Same-turn conflict evicts the superseded v1 selection and blocks auto fallback.
+			turn.err = appservice.ErrWorkspaceConflict
+			conflictRes, conflictErr := tool.Execute(ctx, args)
+			require.NoError(t, conflictErr)
+			require.False(t, conflictRes.Success)
+			require.Empty(t, st.projectOutputStage.workspace)
+			require.True(t, st.projectOutputStage.blockedAuto["deck.html"])
+
+			// Re-stage cleanly, then verify invalid-revision cancellation evicts /workspace/output/ selection.
+			turn.err = nil
+			reRes, reErr := tool.Execute(ctx, args)
+			require.NoError(t, reErr)
+			require.True(t, reRes.Success, reRes.Error)
+			require.Len(t, st.projectOutputStage.workspace, 1)
+			cancelRes, cancelErr := tool.Execute(ctx, json.RawMessage(`{"workspace_path":"/workspace/output/deck.html","workspace_revision":""}`))
+			require.NoError(t, cancelErr)
+			require.False(t, cancelRes.Success)
+			require.Empty(t, st.projectOutputStage.workspace)
+			require.True(t, st.projectOutputStage.blockedAuto["deck.html"])
+
+			// Reject output/tmp, traversal, and explicit workspace_revision on /workspace/output/ paths.
+			for _, bad := range []string{
+				`{"workspace_path":"/workspace/output/tmp/draft.html"}`,
+				`{"workspace_path":"/workspace/output/../secret.txt"}`,
+				`{"workspace_path":"/workspace/output/deck.html","workspace_revision":"rev-1"}`,
+			} {
+				badRes, badErr := tool.Execute(ctx, json.RawMessage(bad))
+				require.NoError(t, badErr)
+				require.False(t, badRes.Success, bad)
+			}
+		})
+	}
 }
 
 func TestUnifiedDeliveryNoSendOnConflict(t *testing.T) {

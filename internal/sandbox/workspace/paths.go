@@ -207,3 +207,26 @@ func IMWorkspaceRelativeIn(value string, legacy bool) (string, error) {
 	}
 	return CleanProjectRelativePathIn(Layout{ProjectDir: ProjectDir}, rel)
 }
+
+// IMOutputRelative accepts one deliverable path under /workspace/output/ (or
+// output/) while rejecting traversal, empty names, git metadata, and output/tmp/.
+func IMOutputRelative(value string) (string, error) {
+	var rel string
+	switch {
+	case strings.HasPrefix(value, OutputDir+"/"):
+		rel = strings.TrimPrefix(value, OutputDir+"/")
+	case strings.HasPrefix(value, "output/"):
+		rel = strings.TrimPrefix(value, "output/")
+	default:
+		return "", fmt.Errorf("sandbox: path is not under /workspace/output/")
+	}
+	cleaned, err := CleanProjectRelativePathIn(Layout{ProjectDir: OutputDir}, rel)
+	if err != nil {
+		return "", err
+	}
+	first, _, _ := strings.Cut(cleaned, "/")
+	if strings.EqualFold(first, "tmp") {
+		return "", fmt.Errorf("sandbox: temporary output path cannot be delivered")
+	}
+	return cleaned, nil
+}

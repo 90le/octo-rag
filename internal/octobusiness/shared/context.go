@@ -518,6 +518,26 @@ func compactQualityTurn(turn *QualityTurn, graphRead []QualitySource) {
 	}
 	turn.Sources = append(append([]QualitySource(nil), chunks...), proof...)
 	raw, _ := json.Marshal(turn)
+	if len(raw) > QualityTurnMaxBytes {
+		stripped := false
+		for i := range proof {
+			if proof[i].WikiSlug != "" && proof[i].SourceDocs != "" {
+				proof[i].SourceDocs = ""
+				stripped = true
+			}
+		}
+		if stripped {
+			deduped := make([]QualitySource, 0, len(proof))
+			for _, item := range proof {
+				if !slices.Contains(deduped, item) {
+					deduped = append(deduped, item)
+				}
+			}
+			proof = deduped
+			turn.Sources = append(append([]QualitySource(nil), chunks...), proof...)
+			raw, _ = json.Marshal(turn)
+		}
+	}
 	for len(raw) > QualityTurnMaxBytes && len(chunks) > 0 {
 		chunks = chunks[:len(chunks)-1]
 		turn.Sources = append(append([]QualitySource(nil), chunks...), proof...)
