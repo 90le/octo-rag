@@ -56,6 +56,9 @@ type IncomingMessage struct {
 	octoIdentityGeneration string
 	// Set on the private intake copy after native slash-command validation.
 	octoOutputCommand string
+	// Set on the private intake copy when resolveOctoIdentitySession lazily
+	// rotated an idle-expired Octo session mapping.
+	octoSessionIdleRotatedTTL time.Duration
 	// Platform identifies which IM platform the message comes from.
 	Platform Platform
 	// MessageType is "text" (default) or "file".

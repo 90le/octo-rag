@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -20,6 +21,7 @@ import (
 func (s *Service) resolveOctoIdentitySession(
 	ctx context.Context, msg *IncomingMessage, tenantID uint64, agentID, channelID string,
 ) (*ChannelSession, error) {
+	msg.octoSessionIdleRotatedTTL = 0
 	expected, err := validOctoOwnerIdentity(msg.octoIdentity)
 	if err != nil {
 		return nil, ErrScopeDenied
@@ -37,6 +39,7 @@ func (s *Service) resolveOctoIdentitySession(
 		return nil, ErrScopeDenied
 	}
 	var result *ChannelSession
+	var rotatedIdleTTL time.Duration
 	selectOrCreate := func(created *types.Session) error {
 		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var channel struct {
@@ -56,6 +59,7 @@ func (s *Service) resolveOctoIdentitySession(
 				current != expected || !octoOwnerGenerationMatches(channel.OwnerIdentityGeneration, msg.octoIdentityGeneration) {
 				return ErrScopeDenied
 			}
+			idleTTL := octoSessionIdleTTLFromCredentials(channel.Credentials)
 			lookup := func(thread string) (*ChannelSession, error) {
 				var mapping ChannelSession
 				err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(
@@ -73,38 +77,49 @@ func (s *Service) resolveOctoIdentitySession(
 				// distinguishes them, so only upgrade that exact legacy row.
 				mapping, err = lookup("")
 			}
+			idleExpired := false
 			if err == nil {
 				upgradingLegacy := octoMetadataStableIdentity(mapping.Metadata) == ""
 				legacyProven := octoLegacyNativeOwnershipProven(
 					tx, mapping, msg, tenantID, agentID, channelID, expected, threadID,
 				)
 				if metadata, matched := matchOctoSessionMetadata(mapping, stableIdentity, msg.executionScope, legacyProven); matched {
-					if !jsonEqual(mapping.Metadata, metadata) || mapping.ThreadID != threadID {
-						update := tx.Model(&ChannelSession{}).Where(
-							"id = ? AND tenant_id = ? AND im_channel_id = ? AND deleted_at IS NULL",
-							mapping.ID, tenantID, channelID,
-						).Updates(map[string]any{"metadata": metadata, "thread_id": threadID})
-						if update.Error != nil && !upgradingLegacy {
-							return update.Error
+					if idleTTL > 0 && s.isOctoMappingIdleExpired(ctx, tx, msg, tenantID, channelID, mapping, idleTTL) {
+						idleExpired = true
+					} else {
+						if !jsonEqual(mapping.Metadata, metadata) || mapping.ThreadID != threadID {
+							update := tx.Model(&ChannelSession{}).Where(
+								"id = ? AND tenant_id = ? AND im_channel_id = ? AND deleted_at IS NULL",
+								mapping.ID, tenantID, channelID,
+							).Updates(map[string]any{"metadata": metadata, "thread_id": threadID})
+							if update.Error != nil && !upgradingLegacy {
+								return update.Error
+							}
+							if update.Error == nil && update.RowsAffected != 1 && !upgradingLegacy {
+								return ErrScopeDenied
+							}
+							// Explicit tests may make the optional metadata upgrade
+							// unwritable. The exact legacy scope was already
+							// verified, so keep it usable for this turn with the
+							// normalized copy without claiming it was persisted.
+							if update.Error != nil || update.RowsAffected != 1 {
+								logger.Warnf(ctx, "[IM] Octo mapping metadata upgrade was not persisted")
+							}
+							mapping.Metadata = metadata
+							mapping.ThreadID = threadID
 						}
-						if update.Error == nil && update.RowsAffected != 1 && !upgradingLegacy {
-							return ErrScopeDenied
-						}
-						// Explicit tests may make the optional metadata upgrade
-						// unwritable. The exact legacy scope was already
-						// verified, so keep it usable for this turn with the
-						// normalized copy without claiming it was persisted.
-						if update.Error != nil || update.RowsAffected != 1 {
-							logger.Warnf(ctx, "[IM] Octo mapping metadata upgrade was not persisted")
-						}
-						mapping.Metadata = metadata
-						mapping.ThreadID = threadID
+						result = mapping
+						return nil
 					}
-					result = mapping
-					return nil
 				}
 			}
 			if err == nil {
+				if idleExpired && created == nil {
+					// Defer soft-deleting the expired mapping until the replacement
+					// session has been created so the rotation commits atomically
+					// and CreateSession failures never strand the old mapping.
+					return nil
+				}
 				if err = tx.Delete(mapping).Error; err != nil {
 					return err
 				}
@@ -121,6 +136,9 @@ func (s *Service) resolveOctoIdentitySession(
 			}
 			if err := tx.Create(mapping).Error; err != nil {
 				return err
+			}
+			if idleExpired {
+				rotatedIdleTTL = idleTTL
 			}
 			result = mapping
 			return nil
@@ -150,6 +168,9 @@ func (s *Service) resolveOctoIdentitySession(
 	}
 	if result == nil {
 		return nil, ErrScopeDenied
+	}
+	if rotatedIdleTTL > 0 && result.SessionID == created.ID {
+		msg.octoSessionIdleRotatedTTL = rotatedIdleTTL
 	}
 	return result, nil
 }
