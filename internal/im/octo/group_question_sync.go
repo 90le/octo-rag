@@ -176,7 +176,7 @@ func (a *Adapter) runGroupQuestionSync(
 				needStartupCatchup = true
 			}
 		}
-		if a.loadRecentDMPeersFromRedis(ctx) > 0 && restoredPeers == 0 {
+		if restoredPeers == 0 && a.loadRecentDMPeersFromRedis(ctx) > 0 {
 			restoredPeers = 1
 			needStartupCatchup = true
 		}

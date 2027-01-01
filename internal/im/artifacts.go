@@ -815,18 +815,18 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 		t.req.channel.OutputMode == "full" && t.req.teamFollowup == nil &&
 		t.req.scope != nil && t.req.scope.AllowFileDelivery {
 		if _, supportsRichMedia := t.req.adapter.(richMediaReplySender); supportsRichMedia {
-			if staged, names, ok := s.stageRichMediaImages(callCtx, t, artifacts, single); ok {
+			if staged, ok := s.stageRichMediaImages(callCtx, artifacts, single); ok {
 				st.richMedia.images = staged
-				st.richMedia.sentNames = names
 				st.richMedia.authorize = func(checkCtx context.Context) error {
 					if err := t.authorize(checkCtx); err != nil {
 						return err
 					}
 					return t.collector.ValidateIM(checkCtx, t.snapshot, false)
 				}
-				answer = sanitizeArtifactClaims(answer, imDeliveryOnly)
-				answer = renderDeliveredArtifactNames(answer, names)
-				return renderIMArtifactAnswer(answer, nil, false)
+				// Never claim file delivery before the platform confirms it.
+				// Any fallback or permission downgrade receives this safe
+				// unconfirmed text without premature delivery claims.
+				return unconfirmed()
 			}
 		}
 	}
@@ -940,19 +940,17 @@ func (s *Service) finishIMArtifactTurn(ctx context.Context, msg *types.Message, 
 
 func (s *Service) stageRichMediaImages(
 	callCtx context.Context,
-	t *imArtifactTurn,
 	artifacts types.MessageArtifacts,
 	single []byte,
-) ([]RichMediaAttachment, []string, bool) {
+) ([]RichMediaAttachment, bool) {
 	if len(artifacts) == 0 || len(artifacts) > maxRichMediaInlineImages {
-		return nil, nil, false
+		return nil, false
 	}
 	maxBytes := min(int64(maxRichMediaInlineImageBytes), effectiveIMAttachmentBytes(callCtx))
 	images := make([]RichMediaAttachment, 0, len(artifacts))
-	names := make([]string, 0, len(artifacts))
-	for i, artifact := range artifacts {
+	for _, artifact := range artifacts {
 		if !isSupportedRichMediaImageExt(artifact.FileName) {
-			return nil, nil, false
+			return nil, false
 		}
 		var data []byte
 		if len(artifacts) == 1 && single != nil {
@@ -961,11 +959,11 @@ func (s *Service) stageRichMediaImages(
 			var err error
 			data, err = s.readIMArtifact(callCtx, artifact)
 			if err != nil {
-				return nil, nil, false
+				return nil, false
 			}
 		}
 		if len(data) == 0 || int64(len(data)) > maxBytes {
-			return nil, nil, false
+			return nil, false
 		}
 		contentType := mime.TypeByExtension(strings.ToLower(path.Ext(artifact.FileName)))
 		if contentType == "" {
@@ -976,10 +974,8 @@ func (s *Service) stageRichMediaImages(
 			Data:        data,
 			ContentType: contentType,
 		})
-		names = append(names, artifact.FileName)
-		_ = i
 	}
-	return images, names, true
+	return images, true
 }
 
 func (s *Service) buildIMArtifactBundleZip(

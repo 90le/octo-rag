@@ -296,7 +296,12 @@ func (a *Adapter) SendRichMediaReply(
 	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
 	if err := journal.start(ctx, turn, owner); err != nil {
 		if errors.Is(err, errFileDeliveryUncertain) || errors.Is(err, errFileDeliveryFenced) {
-			return a.fileFailure(ctx, in, "delivery_uncertain", nil)
+			// Turn journal is uncertain or superseded: never re-upload or resend files,
+			// but still deliver the main text reply with an honest status notice.
+			return a.SendReply(ctx, in, &im.ReplyMessage{
+				Content: appendRichMediaFallbackSummary(text, nil, nil, richMediaAttachmentNames(images)),
+				IsFinal: true,
+			})
 		}
 		return a.fallbackRichMediaSeparate(ctx, in, text, images)
 	}
@@ -333,7 +338,36 @@ func (a *Adapter) SendRichMediaReply(
 		return journal.finish(writeCtx, turn, owner, fileKey, state, platformID, code)
 	}
 
+	closeUploadedNotSent := func(entries []uploadedRichImage, code string) {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		for i := range entries {
+			if !entries[i].sending {
+				if err := journal.markSending(writeCtx, turn, owner, entries[i].fileKey); err != nil {
+					_ = finishEntry(entries[i].fileKey, "unknown", "", code)
+					continue
+				}
+				entries[i].sending = true
+			}
+			_ = finishEntry(entries[i].fileKey, "not_sent", "", code)
+		}
+	}
+
+	handleAuthFailure := func(checkCtx context.Context, entries []uploadedRichImage, authErr error) error {
+		closeUploadedNotSent(entries, "scope_denied")
+		if errors.Is(authErr, im.ErrScopeDenied) || event.CheckCompletionEvidence(checkCtx) != nil {
+			if a.db != nil {
+				if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+					return errors.Join(a.fileFailure(ctx, in, "scope_denied", authErr), withholdErr)
+				}
+			}
+			return a.fileFailure(ctx, in, "scope_denied", authErr)
+		}
+		return authErr
+	}
+
 	uploaded := make([]uploadedRichImage, 0, len(images))
+	var sentDisplay, failedNames, unknownNames []string
 	hadAlreadySent := false
 	for i, img := range images {
 		contentHash := sha256.Sum256(img.Data)
@@ -358,12 +392,20 @@ func (a *Adapter) SendRichMediaReply(
 		})
 		if resErr != nil {
 			if errors.Is(resErr, errFileDeliveryUncertain) || errors.Is(resErr, errFileDeliveryFenced) {
-				return a.fileFailure(ctx, in, "delivery_uncertain", nil)
+				unknownNames = append(unknownNames, img.Name)
+				return a.fallbackUploadedAndRemaining(
+					ctx, in, kind, target, text, uploaded, images[i+1:],
+					sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+				)
 			}
-			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, images[i:], finishEntry, authorizeLive)
+			return a.fallbackUploadedAndRemaining(
+				ctx, in, kind, target, text, uploaded, images[i:],
+				sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+			)
 		}
 		if alreadySent {
 			hadAlreadySent = true
+			sentDisplay = append(sentDisplay, img.Name)
 			continue
 		}
 
@@ -376,7 +418,7 @@ func (a *Adapter) SendRichMediaReply(
 		presignCtx := withNewWriteBoundary(ctx)
 		if err := authorizeLive(presignCtx); err != nil {
 			_ = finishEntry(fileKey, "failed", "", "scope_denied")
-			return a.fileFailure(ctx, in, "scope_denied", err)
+			return handleAuthFailure(presignCtx, uploaded, err)
 		}
 		presignErr := a.api.request(withForceFresh(presignCtx), http.MethodGet, "/v1/bot/upload/presigned?"+query.Encode(), nil, &signed)
 		if presignErr != nil {
@@ -385,7 +427,10 @@ func (a *Adapter) SendRichMediaReply(
 				code = "file_type_unsupported"
 			}
 			_ = finishEntry(fileKey, "failed", "", code)
-			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, images[i:], finishEntry, authorizeLive)
+			return a.fallbackUploadedAndRemaining(
+				ctx, in, kind, target, text, uploaded, images[i:],
+				sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+			)
 		}
 		if signed.Method != http.MethodPut || signed.MaxFileSize != int64(len(img.Data)) ||
 			!validFileURL(signed.UploadURL, true) || !validFileURL(signed.DownloadURL, false) ||
@@ -393,18 +438,25 @@ func (a *Adapter) SendRichMediaReply(
 			len(signed.ContentDisposition) > 4096 ||
 			!validSignedFileHeader(signed.ContentType) || !validSignedFileHeader(signed.ContentDisposition) {
 			_ = finishEntry(fileKey, "failed", "", "presign_invalid")
-			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, images[i:], finishEntry, authorizeLive)
+			return a.fallbackUploadedAndRemaining(
+				ctx, in, kind, target, text, uploaded, images[i:],
+				sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+			)
 		}
 
 		prePutCtx := withNewWriteBoundary(ctx)
 		if err := authorizeLive(prePutCtx); err != nil {
 			_ = finishEntry(fileKey, "failed", "", "scope_denied")
-			return a.fileFailure(ctx, in, "scope_denied", err)
+			return handleAuthFailure(prePutCtx, uploaded, err)
 		}
 		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, signed.UploadURL, bytes.NewReader(img.Data))
 		if err != nil {
 			_ = finishEntry(fileKey, "failed", "", "upload_request_invalid")
-			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, images[i:], finishEntry, authorizeLive)
+			failedNames = append(failedNames, img.Name)
+			return a.fallbackUploadedAndRemaining(
+				ctx, in, kind, target, text, uploaded, images[i+1:],
+				sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+			)
 		}
 		putReq.ContentLength = int64(len(img.Data))
 		putReq.Header.Set("Content-Type", signed.ContentType)
@@ -417,22 +469,37 @@ func (a *Adapter) SendRichMediaReply(
 		storageClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 		if err = journal.markUploading(ctx, turn, owner, fileKey); err != nil {
-			if errors.Is(err, errFileDeliveryFenced) {
-				return a.fileFailure(ctx, in, "delivery_uncertain", nil)
+			if errors.Is(err, errFileDeliveryFenced) || errors.Is(err, errFileDeliveryUncertain) {
+				_ = finishEntry(fileKey, "failed", "", "delivery_uncertain")
+				unknownNames = append(unknownNames, img.Name)
+			} else {
+				_ = finishEntry(fileKey, "failed", "", "journal_unavailable")
+				failedNames = append(failedNames, img.Name)
 			}
-			return a.fileFailure(ctx, in, "journal_unavailable", nil)
+			return a.fallbackUploadedAndRemaining(
+				ctx, in, kind, target, text, uploaded, images[i+1:],
+				sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+			)
 		}
 		resp, putErr := storageClient.Do(putReq)
 		if putErr != nil {
 			_ = finishEntry(fileKey, "unknown", "", "upload_unavailable")
-			return a.fileFailure(ctx, in, "upload_unavailable", nil)
+			unknownNames = append(unknownNames, img.Name)
+			return a.fallbackUploadedAndRemaining(
+				ctx, in, kind, target, text, uploaded, images[i+1:],
+				sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+			)
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			code := "upload_http_" + strconv.Itoa(resp.StatusCode)
 			_ = finishEntry(fileKey, "unknown", "", code)
-			return a.fileFailure(ctx, in, code, nil)
+			unknownNames = append(unknownNames, img.Name)
+			return a.fallbackUploadedAndRemaining(
+				ctx, in, kind, target, text, uploaded, images[i+1:],
+				sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+			)
 		}
 
 		uploaded = append(uploaded, uploadedRichImage{
@@ -447,7 +514,10 @@ func (a *Adapter) SendRichMediaReply(
 	}
 
 	if hadAlreadySent || len(uploaded) == 0 {
-		return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, nil, finishEntry, authorizeLive)
+		return a.fallbackUploadedAndRemaining(
+			ctx, in, kind, target, text, uploaded, nil,
+			sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+		)
 	}
 
 	realRichImages := make([]richMediaImage, 0, len(uploaded))
@@ -468,34 +538,60 @@ func (a *Adapter) SendRichMediaReply(
 	if buildErr != nil || len(realPlan.SkippedImages) > 0 || len(realPlan.Messages) != 1 || realPlan.Messages[0].Type != 14 {
 		// Real CDN URLs pushed the serialized payload over 9 KiB: fall back
 		// seamlessly using the already-uploaded images (no re-upload).
-		return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, nil, finishEntry, authorizeLive)
+		return a.fallbackUploadedAndRemaining(
+			ctx, in, kind, target, text, uploaded, nil,
+			sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+		)
 	}
 
 	for i := range uploaded {
 		if err := journal.markSending(ctx, turn, owner, uploaded[i].fileKey); err != nil {
 			if errors.Is(err, errFileDeliveryFenced) {
-				return a.fileFailure(ctx, in, "delivery_uncertain", nil)
+				for j := range uploaded {
+					_ = finishEntry(uploaded[j].fileKey, "unknown", "", "delivery_uncertain")
+					unknownNames = append(unknownNames, uploaded[j].name)
+				}
+				return a.SendReply(ctx, in, &im.ReplyMessage{
+					Content: appendRichMediaFallbackSummary(text, sentDisplay, failedNames, unknownNames),
+					IsFinal: true,
+				})
 			}
-			return a.fileFailure(ctx, in, "journal_unavailable", nil)
+			_ = finishEntry(uploaded[i].fileKey, "unknown", "", "journal_unavailable")
+			unknownNames = append(unknownNames, uploaded[i].name)
+			remainingUploaded := append(append([]uploadedRichImage(nil), uploaded[:i]...), uploaded[i+1:]...)
+			return a.fallbackUploadedAndRemaining(
+				ctx, in, kind, target, text, remainingUploaded, nil,
+				sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+			)
 		}
 		uploaded[i].sending = true
 	}
 
 	preSendCtx := withNewWriteBoundary(ctx)
 	if err := authorizeLive(preSendCtx); err != nil {
-		for _, u := range uploaded {
-			_ = finishEntry(u.fileKey, "not_sent", "", "scope_denied")
+		return handleAuthFailure(preSendCtx, uploaded, err)
+	}
+
+	// Register active delivery and transition inbox processing -> reply_pending
+	// BEFORE calling /v1/bot/sendMessage, aligning with SendReply (adapter.go).
+	endActive := a.beginActiveDelivery(in.MessageID)
+	defer endActive()
+	if a.db != nil {
+		quality := octobusiness.EncodedQualityTurn(ctx)
+		send, prepErr := a.preparePlannedReply(ctx, in, saved, text, quality, 0, "")
+		if prepErr != nil || !send {
+			closeUploadedNotSent(uploaded, "reply_prepare_failed")
+			if prepErr != nil && saved.State == "processing" &&
+				(errors.Is(prepErr, im.ErrScopeDenied) || event.CheckCompletionEvidence(ctx) != nil) {
+				if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+					return errors.Join(prepErr, withholdErr)
+				}
+			}
+			return prepErr
 		}
-		if a.db != nil {
-			_ = a.failRevokedInbox(ctx, in.MessageID)
-		}
-		return a.fileFailure(ctx, in, "scope_denied", err)
 	}
 
 	richClientMsgNo := uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.MessageID+":richmedia:"+strings.Join(fileKeys, ","))).String()
-	endActive := a.beginActiveDelivery(in.MessageID)
-	defer endActive()
-
 	var result struct {
 		ID json.RawMessage `json:"message_id"`
 	}
@@ -512,15 +608,26 @@ func (a *Adapter) SendRichMediaReply(
 	)
 	if sendErr != nil {
 		// Definite platform rejection of type:14 (e.g. HTTP 400/415/422):
-		// nothing was delivered, so fall back seamlessly to type:2 + type:1.
+		// nothing was delivered, so revert the unacknowledged reply_pending
+		// reservation back to processing and fall back seamlessly to type:2 + type:1.
 		if replyFailureCode(sendErr) == replySendRejected {
-			return a.fallbackUploadedAndRemaining(ctx, in, kind, target, text, uploaded, nil, finishEntry, authorizeLive)
+			if a.db != nil {
+				if revertErr := a.revertRejectedRichMediaInbox(ctx, in.MessageID, saved); revertErr != nil {
+					closeUploadedNotSent(uploaded, replySendRejected)
+					a.recordReplyFailure(ctx, in.MessageID, replySendRejected)
+					return revertErr
+				}
+			}
+			return a.fallbackUploadedAndRemaining(
+				ctx, in, kind, target, text, uploaded, nil,
+				sentDisplay, failedNames, unknownNames, finishEntry, authorizeLive,
+			)
 		}
 		for _, u := range uploaded {
 			_ = finishEntry(u.fileKey, "unknown", "", "send_failed")
 		}
 		if a.db != nil {
-			a.recordReplyFailure(ctx, in.MessageID, "send_failed")
+			a.markRichMediaReplyUncertain(ctx, in.MessageID, "send_failed")
 		}
 		return a.fileFailure(ctx, in, "send_failed", sendErr)
 	}
@@ -530,22 +637,19 @@ func (a *Adapter) SendRichMediaReply(
 			_ = finishEntry(u.fileKey, "unknown", "", "send_not_acknowledged")
 		}
 		if a.db != nil {
-			a.recordReplyFailure(ctx, in.MessageID, "delivery_not_acknowledged")
+			a.markRichMediaReplyUncertain(ctx, in.MessageID, "delivery_not_acknowledged")
 		}
 		return a.fileFailure(ctx, in, "send_not_acknowledged", nil)
 	}
 
+	var journalErr error
 	for _, u := range uploaded {
-		if err := finishEntry(u.fileKey, "sent", platformID, "rich_media"); err != nil {
-			return a.fileFailure(ctx, in, "journal_result_unavailable", nil)
+		if err := finishEntry(u.fileKey, "sent", platformID, "rich_media"); err != nil && journalErr == nil {
+			journalErr = a.fileFailure(ctx, in, "journal_result_unavailable", err)
 		}
 	}
 
 	if a.db != nil {
-		quality := octobusiness.EncodedQualityTurn(ctx)
-		if _, prepErr := a.preparePlannedReply(ctx, in, saved, text, quality, 0, ""); prepErr != nil {
-			return prepErr
-		}
 		if ackErr := a.markPlatformAcknowledged(ctx, in.MessageID, text); ackErr != nil {
 			a.wakeDeliveryRetry(in.MessageID, 1)
 			return ackErr
@@ -581,7 +685,94 @@ func (a *Adapter) SendRichMediaReply(
 			go a.sendConfirmationCards(ctx, &copyMsg)
 		}
 	}
+	return journalErr
+}
+
+// revertRejectedRichMediaInbox restores an unacknowledged type:14 reply_pending
+// reservation back to processing after a definite 4xx platform rejection so the
+// fallback SendReply can cleanly re-enter processing -> reply_pending -> delivered.
+func (a *Adapter) revertRejectedRichMediaInbox(ctx context.Context, messageID string, saved Inbox) error {
+	if a == nil || a.db == nil {
+		return nil
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	res := a.inboxQuery(writeCtx, messageID).
+		Where("state = ? AND ack_digest = ? AND attempts = ?", "reply_pending", "", saved.Attempts+1).
+		Updates(map[string]any{
+			"state":            "processing",
+			"reply":            saved.Reply,
+			"input":            saved.Input,
+			"error_code":       saved.ErrorCode,
+			"reply_plan_state": saved.ReplyPlanState,
+			"attempts":         saved.Attempts,
+			"updated_at":       time.Now(),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return errors.New("octo rich media inbox revert conflict")
+	}
 	return nil
+}
+
+// markRichMediaReplyUncertain closes an unacknowledged type:14 send whose
+// delivery outcome is unknown (5xx/timeout/empty platform ID). Because type:14
+// uses a distinct client_msg_no from plain SendReply, recovery must never
+// resend the text as a second type:1 message.
+func (a *Adapter) markRichMediaReplyUncertain(ctx context.Context, id, code string) {
+	if a == nil || a.db == nil {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = a.inboxQuery(writeCtx, id).
+		Where("state = ? AND ack_digest = ?", "reply_pending", "").
+		Updates(map[string]any{
+			"state":            "failed",
+			"error_code":       code,
+			"reply_plan_state": replyPlanStateUncertain,
+			"updated_at":       time.Now(),
+		}).Error
+	a.clearDeliveryRetry(id)
+}
+
+func richMediaAttachmentNames(images []im.RichMediaAttachment) []string {
+	names := make([]string, 0, len(images))
+	for _, img := range images {
+		names = append(names, img.Name)
+	}
+	return names
+}
+
+func richMediaFileDeliveryOutcome(err error) string {
+	var outcome interface{ DeliveryOutcome() string }
+	if errors.As(err, &outcome) && outcome.DeliveryOutcome() == "failed" {
+		return "failed"
+	}
+	return "unknown"
+}
+
+func appendRichMediaFallbackSummary(text string, sentDisplay, failed, unknown []string) string {
+	out := text
+	if len(sentDisplay) > 0 {
+		out += "\n\n已发送文件：" + strings.Join(sentDisplay, "、") + "。"
+		for _, display := range sentDisplay {
+			if strings.Contains(display, "（包含 ") &&
+				strings.HasSuffix(strings.ToLower(strings.SplitN(display, "（", 2)[0]), ".zip") {
+				out += "\n请下载 ZIP 压缩包并解压后查看其中的文件。"
+				break
+			}
+		}
+	}
+	if len(failed) > 0 {
+		out += "\n\n文件发送失败：" + strings.Join(failed, "、") + "。"
+	}
+	if len(unknown) > 0 {
+		out += "\n\n文件发送状态未知，请先检查会话再重试：" + strings.Join(unknown, "、") + "。"
+	}
+	return out
 }
 
 func (a *Adapter) fallbackRichMediaSeparate(
@@ -590,21 +781,30 @@ func (a *Adapter) fallbackRichMediaSeparate(
 	text string,
 	images []im.RichMediaAttachment,
 ) error {
-	var firstErr error
+	var sentDisplay, failed, unknown []string
 	for _, img := range images {
-		if _, err := a.SendGeneratedFileWithResult(ctx, in, img.Name, img.Data, img.ContentType); err != nil {
+		deliveredName, err := a.SendGeneratedFileWithResult(ctx, in, img.Name, img.Data, img.ContentType)
+		if err != nil {
 			if errors.Is(err, im.ErrScopeDenied) {
 				return err
 			}
-			if firstErr == nil {
-				firstErr = err
+			if richMediaFileDeliveryOutcome(err) == "failed" {
+				failed = append(failed, img.Name)
+			} else {
+				unknown = append(unknown, img.Name)
 			}
+			continue
+		}
+		if deliveredName != "" && deliveredName != img.Name {
+			sentDisplay = append(sentDisplay, deliveredName+"（包含 "+img.Name+"）")
+		} else {
+			sentDisplay = append(sentDisplay, img.Name)
 		}
 	}
-	if err := a.SendReply(ctx, in, &im.ReplyMessage{Content: text, IsFinal: true}); err != nil {
-		return err
-	}
-	return firstErr
+	return a.SendReply(ctx, in, &im.ReplyMessage{
+		Content: appendRichMediaFallbackSummary(text, sentDisplay, failed, unknown),
+		IsFinal: true,
+	})
 }
 
 func (a *Adapter) fallbackUploadedAndRemaining(
@@ -615,6 +815,9 @@ func (a *Adapter) fallbackUploadedAndRemaining(
 	text string,
 	uploaded []uploadedRichImage,
 	remaining []im.RichMediaAttachment,
+	sentDisplay []string,
+	failed []string,
+	unknown []string,
 	finishEntry func(fileKey, state, platformID, code string) error,
 	authorizeLive func(context.Context) error,
 ) error {
@@ -626,20 +829,42 @@ func (a *Adapter) fallbackUploadedAndRemaining(
 	}
 	turn := fileTurn{tenant: a.tenantID, channel: a.channelID, source: in.MessageID}
 
-	var firstErr error
-	for _, u := range uploaded {
+	closeRemainingUploaded := func(from int, code string) {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		for j := from; j < len(uploaded); j++ {
+			if !uploaded[j].sending && journal != nil {
+				if err := journal.markSending(writeCtx, turn, owner, uploaded[j].fileKey); err != nil {
+					_ = finishEntry(uploaded[j].fileKey, "unknown", "", code)
+					continue
+				}
+				uploaded[j].sending = true
+			}
+			_ = finishEntry(uploaded[j].fileKey, "not_sent", "", code)
+		}
+	}
+
+	for i, u := range uploaded {
 		if !u.sending && journal != nil {
 			if err := journal.markSending(ctx, turn, owner, u.fileKey); err != nil {
-				if firstErr == nil {
-					firstErr = a.fileFailure(ctx, in, "delivery_uncertain", err)
-				}
+				_ = finishEntry(u.fileKey, "unknown", "", "delivery_uncertain")
+				unknown = append(unknown, u.name)
 				continue
 			}
+			uploaded[i].sending = true
 		}
 		fbCtx := withNewWriteBoundary(ctx)
 		if err := authorizeLive(fbCtx); err != nil {
-			_ = finishEntry(u.fileKey, "not_sent", "", "scope_denied")
-			return a.fileFailure(ctx, in, "scope_denied", err)
+			closeRemainingUploaded(i, "scope_denied")
+			if errors.Is(err, im.ErrScopeDenied) || event.CheckCompletionEvidence(fbCtx) != nil {
+				if a.db != nil {
+					if withholdErr := a.failRevokedInbox(ctx, in.MessageID); withholdErr != nil {
+						return errors.Join(a.fileFailure(ctx, in, "scope_denied", err), withholdErr)
+					}
+				}
+				return a.fileFailure(ctx, in, "scope_denied", err)
+			}
+			return err
 		}
 		payload := buildOutboundArtifactPayload(in, u.downloadURL, u.name, u.data)
 		var result struct {
@@ -651,36 +876,49 @@ func (a *Adapter) fallbackUploadedAndRemaining(
 			"client_msg_no": u.clientMsgNo,
 			"payload":       payload,
 		}, &result); err != nil {
-			_ = finishEntry(u.fileKey, "unknown", "", "send_failed")
-			if firstErr == nil {
-				firstErr = a.fileFailure(ctx, in, "send_failed", err)
+			if replyFailureCode(err) == replySendRejected {
+				_ = finishEntry(u.fileKey, "not_sent", "", replySendRejected)
+				failed = append(failed, u.name)
+			} else {
+				_ = finishEntry(u.fileKey, "unknown", "", "send_failed")
+				unknown = append(unknown, u.name)
 			}
 			continue
 		}
 		platformID := wire.ReadID(result.ID)
 		if platformID == "" {
 			_ = finishEntry(u.fileKey, "unknown", "", "send_not_acknowledged")
-			if firstErr == nil {
-				firstErr = a.fileFailure(ctx, in, "send_not_acknowledged", nil)
-			}
+			unknown = append(unknown, u.name)
 			continue
 		}
-		if err := finishEntry(u.fileKey, "sent", platformID, ""); err != nil && firstErr == nil {
-			firstErr = a.fileFailure(ctx, in, "journal_result_unavailable", err)
+		if err := finishEntry(u.fileKey, "sent", platformID, ""); err != nil {
+			_ = a.fileFailure(ctx, in, "journal_result_unavailable", err)
+			unknown = append(unknown, u.name)
+			continue
 		}
+		sentDisplay = append(sentDisplay, u.name)
 	}
 	for _, img := range remaining {
-		if _, err := a.SendGeneratedFileWithResult(ctx, in, img.Name, img.Data, img.ContentType); err != nil {
+		deliveredName, err := a.SendGeneratedFileWithResult(ctx, in, img.Name, img.Data, img.ContentType)
+		if err != nil {
 			if errors.Is(err, im.ErrScopeDenied) {
 				return err
 			}
-			if firstErr == nil {
-				firstErr = err
+			if richMediaFileDeliveryOutcome(err) == "failed" {
+				failed = append(failed, img.Name)
+			} else {
+				unknown = append(unknown, img.Name)
 			}
+			continue
+		}
+		if deliveredName != "" && deliveredName != img.Name {
+			sentDisplay = append(sentDisplay, deliveredName+"（包含 "+img.Name+"）")
+		} else {
+			sentDisplay = append(sentDisplay, img.Name)
 		}
 	}
-	if err := a.SendReply(ctx, in, &im.ReplyMessage{Content: text, IsFinal: true}); err != nil {
-		return err
-	}
-	return firstErr
+	return a.SendReply(ctx, in, &im.ReplyMessage{
+		Content: appendRichMediaFallbackSummary(text, sentDisplay, failed, unknown),
+		IsFinal: true,
+	})
 }

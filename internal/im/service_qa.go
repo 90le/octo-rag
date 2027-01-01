@@ -999,6 +999,8 @@ func (s *Service) executeQARequestCore(req *qaRequest, sandboxTurn *context.Cont
 								recordTeamFile(ctx)
 							}
 						}
+					} else {
+						reply.Content += "\n\n文件发送未完成：当前会话的授权已变化。"
 					}
 				}
 			}

@@ -16,7 +16,7 @@ func TestQAQueueStopWithTimeoutDrainsInFlightTask(t *testing.T) {
 	release := make(chan struct{})
 	var completed atomic.Bool
 
-	q := newQAQueue(2, 10, 3, 0, func(req *qaRequest) {
+	q := newQAQueue(2, 10, 3, 0, func(_ *qaRequest) {
 		close(started)
 		<-release
 		completed.Store(true)
@@ -41,16 +41,21 @@ func TestQAQueueStopWithTimeoutDrainsInFlightTask(t *testing.T) {
 		doneStop <- q.StopWithTimeout(2 * time.Second)
 	}()
 
-	// Queue must immediately reject new admissions once StopWithTimeout starts.
+	// Wait until StopWithTimeout has marked the queue closed, then verify
+	// new admissions are rejected immediately.
 	require.Eventually(t, func() bool {
-		_, enqErr := q.Enqueue(&qaRequest{
-			ctx:     ctx,
-			cancel:  cancel,
-			msg:     &IncomingMessage{UserID: "u2"},
-			userKey: "ch1:u2:",
-		})
-		return enqErr != nil
+		q.mu.Lock()
+		closed := q.closed
+		q.mu.Unlock()
+		return closed
 	}, time.Second, 5*time.Millisecond)
+	_, enqErr := q.Enqueue(&qaRequest{
+		ctx:     ctx,
+		cancel:  cancel,
+		msg:     &IncomingMessage{UserID: "u2"},
+		userKey: "ch1:u2:",
+	})
+	require.Error(t, enqErr)
 
 	// In-flight task completes cleanly before drain timeout.
 	close(release)
@@ -129,7 +134,7 @@ func TestServiceStopDrainsQAQueueBeforeCancellingRunCtxAndLeader(t *testing.T) {
 		stopCh:        make(chan struct{}),
 		drainTimeout:  2 * time.Second,
 	}
-	s.qaQueue = newQAQueue(2, 10, 3, 0, func(req *qaRequest) {
+	s.qaQueue = newQAQueue(2, 10, 3, 0, func(_ *qaRequest) {
 		close(taskStarted)
 		<-allowFinish
 		require.False(t, runCtxCancelled.Load(), "runCtx must stay alive during graceful QA drain")

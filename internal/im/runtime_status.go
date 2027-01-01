@@ -35,12 +35,18 @@ type ChannelRuntimeStatus struct {
 	RecentEvents    []ChannelRuntimeEvent      `json:"recent_events,omitempty"`
 	Diagnostics     *ChannelRuntimeDiagnostics `json:"diagnostics,omitempty"`
 }
-type (
-	RuntimeStatusProvider      interface{ RuntimeStatus() ChannelRuntimeStatus }
-	RuntimeDiagnosticsProvider interface {
-		ChannelRuntimeDiagnostics() *ChannelRuntimeDiagnostics
-	}
-)
+
+// RuntimeStatusProvider is an optional adapter interface reporting live
+// transport connectivity state without revealing credentials or payloads.
+type RuntimeStatusProvider interface {
+	RuntimeStatus() ChannelRuntimeStatus
+}
+
+// RuntimeDiagnosticsProvider is an optional adapter interface reporting
+// read-only transport and queue diagnostics for workspace administrators.
+type RuntimeDiagnosticsProvider interface {
+	ChannelRuntimeDiagnostics() *ChannelRuntimeDiagnostics
+}
 
 func cloneRuntimeStatusWithoutDiagnostics(status *ChannelRuntimeStatus) *ChannelRuntimeStatus {
 	if status == nil {

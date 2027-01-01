@@ -30,7 +30,6 @@ type richMediaReplySender interface {
 
 type imRichMediaPending struct {
 	images    []RichMediaAttachment
-	sentNames []string
 	authorize func(context.Context) error
 	delivered bool
 }
