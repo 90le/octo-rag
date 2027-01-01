@@ -46,44 +46,46 @@ type AgentEngine struct {
 	sharedEvidenceRevoked atomic.Bool
 	authorityRevoked      atomic.Bool
 
-	sharedEvidenceGuard  func(context.Context, []collaboration.EvidenceVersion) bool
-	evidenceBinding      *collaboration.Binding
-	wikiEvidenceRecorder func(context.Context, []types.WikiReadEvidence)
-	docEvidenceRecorder  func(context.Context, []types.DocumentReadEvidence)
-	contextGuard         func(context.Context) error
-	contextFailure       error
-	contextGeneration    atomic.Uint64
-	standaloneMeter      collaboration.StandaloneMeter
-	modelFallbacks       []TeamFallback
-	modelBudget          *collaboration.ModelBudget
-	modelBudgetEntry     bool
-	modelCalls           int
-	collaboration        *collaboration.Binding
-	childRunHandles      *modelcontext.HandleTable
-	config               *types.AgentConfig
-	toolRegistry         *agenttools.ToolRegistry
-	chatModel            chat.Chat
-	eventBus             *event.EventBus
-	knowledgeBasesInfo   []*KnowledgeBaseInfo    // Detailed knowledge base information for prompt
-	selectedDocs         []*SelectedDocumentInfo // User-selected documents (via @ mention)
-	pinnedMCPServices    []*PinnedMCPServiceInfo // User @mentioned MCP services for this turn
-	pinnedSkills         []*PinnedSkillInfo      // User @mentioned skills for this turn
-	questionOrigin       *QuestionOriginInfo     // Source of a picked suggested question, if any
-	pageContext          *PageContextInfo        // Page the user has open, if any
-	assistantName        string                  // Workspace name for the assistant, if renamed
-	sessionID            string                  // Session ID for logging and event emission
-	systemPromptTemplate string                  // System prompt template (optional, uses default if empty)
-	memoryPrompt         string                  // Long-term memory envelope appended to the system prompt
-	runNote              string                  // How this run was started; see SetRunNote
-	skillsManager        *skills.Manager         // Skills manager for Progressive Disclosure (optional)
-	appConfig            *appconfig.Config       // Application config for prompt template resolution (optional)
-	imageDescriber       ImageDescriberFunc      // VLM function for describing images in tool results (optional)
-	imageDescribeSlots   chan struct{}           // Bounds VLM calls across parallel tool calls
-	tokenEstimator       *agenttoken.Estimator   // Token estimator for context window management, calibrated
-	rawEstimator         *agenttoken.Estimator   // Same tokenizer at scale 1, for measuring the calibration
-	compactor            *compaction.Compactor   // Summarizes older history to fit the context window (nil = disabled)
-	lastUsage            types.TokenUsage        // Token usage from the most recent LLM call
-	lastSentMsgCount     int                     // Number of messages sent in the most recent LLM call
+	sharedEvidenceGuard    func(context.Context, []collaboration.EvidenceVersion) bool
+	evidenceBinding        *collaboration.Binding
+	wikiEvidenceRecorder   func(context.Context, []types.WikiReadEvidence)
+	docEvidenceRecorder    func(context.Context, []types.DocumentReadEvidence)
+	contextGuard           func(context.Context) error
+	contextFailure         error
+	contextGeneration      atomic.Uint64
+	standaloneMeter        collaboration.StandaloneMeter
+	modelFallbacks         []TeamFallback
+	modelBudget            *collaboration.ModelBudget
+	modelBudgetEntry       bool
+	modelCalls             int
+	collaboration          *collaboration.Binding
+	childRunHandles        *modelcontext.HandleTable
+	config                 *types.AgentConfig
+	toolRegistry           *agenttools.ToolRegistry
+	chatModel              chat.Chat
+	fastChatModel          chat.Chat // Optional fast model for independent auxiliary calls (compaction, lightweight workers)
+	fastModelContextWindow int       // Context window of fastChatModel (0 = unknown/unbounded)
+	eventBus               *event.EventBus
+	knowledgeBasesInfo     []*KnowledgeBaseInfo    // Detailed knowledge base information for prompt
+	selectedDocs           []*SelectedDocumentInfo // User-selected documents (via @ mention)
+	pinnedMCPServices      []*PinnedMCPServiceInfo // User @mentioned MCP services for this turn
+	pinnedSkills           []*PinnedSkillInfo      // User @mentioned skills for this turn
+	questionOrigin         *QuestionOriginInfo     // Source of a picked suggested question, if any
+	pageContext            *PageContextInfo        // Page the user has open, if any
+	assistantName          string                  // Workspace name for the assistant, if renamed
+	sessionID              string                  // Session ID for logging and event emission
+	systemPromptTemplate   string                  // System prompt template (optional, uses default if empty)
+	memoryPrompt           string                  // Long-term memory envelope appended to the system prompt
+	runNote                string                  // How this run was started; see SetRunNote
+	skillsManager          *skills.Manager         // Skills manager for Progressive Disclosure (optional)
+	appConfig              *appconfig.Config       // Application config for prompt template resolution (optional)
+	imageDescriber         ImageDescriberFunc      // VLM function for describing images in tool results (optional)
+	imageDescribeSlots     chan struct{}           // Bounds VLM calls across parallel tool calls
+	tokenEstimator         *agenttoken.Estimator   // Token estimator for context window management, calibrated
+	rawEstimator           *agenttoken.Estimator   // Same tokenizer at scale 1, for measuring the calibration
+	compactor              *compaction.Compactor   // Summarizes older history to fit the context window (nil = disabled)
+	lastUsage              types.TokenUsage        // Token usage from the most recent LLM call
+	lastSentMsgCount       int                     // Number of messages sent in the most recent LLM call
 	// overflowRecovered records that this turn already spent its one
 	// compact-and-retry on a context overflow. A second attempt would mean
 	// history size was never the problem, and looping on it burns the round
@@ -93,6 +95,9 @@ type AgentEngine struct {
 	// reported it could free nothing. Below that count the answer has not
 	// changed, so there is no reason to spend another summarization call.
 	compactionExhaustedAt int
+	// lastPrunedMsgCount records the message count after the latest L1 batch
+	// micro-prune so consecutive rounds remain append-only and preserve cache.
+	lastPrunedMsgCount int
 	// checkpointSink, when set, persists compactions that end on a stored
 	// turn so later turns start from them. Nil keeps compaction turn-local.
 	checkpointSink types.ContextCheckpointSink
@@ -126,6 +131,7 @@ type AgentEngine struct {
 	progress turnProgress
 	// Hold speculative parent prose until delegated work has been reviewed.
 	holdCollaborationAnswer bool
+	harness                 harnessMetrics
 }
 
 // maxSteerOverruns caps loop-end injects past MaxIterations. One extra round
@@ -194,6 +200,18 @@ func (e *AgentEngine) resetCompactor() {
 // user picked for this turn; nil clears it.
 func (e *AgentEngine) SetQuestionOrigin(origin *QuestionOriginInfo) {
 	e.questionOrigin = origin
+}
+
+// SetFastChatModel attaches an optional faster chat model for independent
+// auxiliary calls (such as history compaction) that do not share the main loop's
+// KV prefix cache. Calls still respect live authority rechecks and model budgets;
+// oversized prompts automatically fall back to the primary chatModel.
+func (e *AgentEngine) SetFastChatModel(model chat.Chat, contextWindow int) {
+	if e == nil {
+		return
+	}
+	e.fastChatModel = model
+	e.fastModelContextWindow = contextWindow
 }
 
 // SetPageContext records the WeKnora page the user has open for this turn;
@@ -433,6 +451,8 @@ func (e *AgentEngine) Execute(
 	// preserving the contract already created by an ingress that normalized its
 	// message text (for example, an addressed Octo group message).
 	ctx = answerevidence.WithContract(ctx, query)
+	executeStart := time.Now()
+	e.harness.reset()
 	logger.Infof(ctx, "[Agent] Starting execution: session=%s, message=%s, query_len=%d, context_msgs=%d",
 		sessionID, messageID, len(query), len(llmContext))
 	// Ensure tools are cleaned up after execution
@@ -528,31 +548,46 @@ func (e *AgentEngine) Execute(
 	})
 
 	_, err := e.executeLoop(ctx, state, query, messages, tools, sessionID, messageID)
+	metrics := e.harness.snapshot(state, time.Since(executeStart))
 	if err != nil {
 		logger.Errorf(ctx, "[Agent] Execution failed: error_type=%T", err)
-		finishAgentSpan(agentSpan, state, err)
+		finishAgentSpan(agentSpan, state, metrics, err)
 		return nil, err
 	}
 	if ctx.Err() == nil && state.Suspended == nil && strings.TrimSpace(state.FinalAnswer) == "" {
 		state.FinalAnswer = stalledAnswerFallback
 	}
 
-	logger.Infof(ctx, "[Agent] Completed: %d rounds, %d steps, complete=%v",
-		state.CurrentRound, len(state.RoundSteps), state.IsComplete)
+	logger.Infof(ctx, "[Agent] Completed: %d rounds, %d steps, complete=%v, total=%dms, llm=%dms, tools=%dms, compaction=%dms(%d), parallel_rounds=%d/%d, prefix_changes=%d, avg_cache_hit=%.1f%%",
+		state.CurrentRound, len(state.RoundSteps), state.IsComplete,
+		metrics.TotalDurationMs, metrics.LLMDurationMs, metrics.ToolDurationMs,
+		metrics.CompactionDurationMs, metrics.CompactionCount,
+		metrics.ParallelToolRounds, metrics.ToolRounds,
+		metrics.PrefixChanges, metrics.AvgCacheHitRate)
 	common.PipelineInfo(ctx, "Agent", "execute_complete", map[string]interface{}{
-		"session_id": sessionID,
-		"rounds":     state.CurrentRound,
-		"steps":      len(state.RoundSteps),
-		"complete":   state.IsComplete,
+		"session_id":             sessionID,
+		"rounds":                 state.CurrentRound,
+		"steps":                  len(state.RoundSteps),
+		"complete":               state.IsComplete,
+		"total_duration_ms":      metrics.TotalDurationMs,
+		"llm_duration_ms":        metrics.LLMDurationMs,
+		"tool_duration_ms":       metrics.ToolDurationMs,
+		"compaction_duration_ms": metrics.CompactionDurationMs,
+		"compaction_count":       metrics.CompactionCount,
+		"tool_rounds":            metrics.ToolRounds,
+		"parallel_tool_rounds":   metrics.ParallelToolRounds,
+		"prefix_changes":         metrics.PrefixChanges,
+		"cache_drift_events":     metrics.CacheDriftEvents,
+		"avg_cache_hit_rate":     metrics.AvgCacheHitRate,
 	})
-	finishAgentSpan(agentSpan, state, nil)
+	finishAgentSpan(agentSpan, state, metrics, nil)
 	return state, nil
 }
 
 // finishAgentSpan records the final outcome of an agent execution onto the
 // top-level Langfuse span. Extracted so the same payload is used for both
 // success and error return paths in Execute().
-func finishAgentSpan(span *langfuse.Span, state *types.AgentState, err error) {
+func finishAgentSpan(span *langfuse.Span, state *types.AgentState, metrics harnessMetricsSnapshot, err error) {
 	if span == nil {
 		return
 	}
@@ -561,18 +596,35 @@ func finishAgentSpan(span *langfuse.Span, state *types.AgentState, err error) {
 		totalToolCalls += len(step.ToolCalls)
 	}
 	output := map[string]interface{}{
-		"rounds":           state.CurrentRound,
-		"steps":            len(state.RoundSteps),
-		"tool_calls":       totalToolCalls,
-		"complete":         state.IsComplete,
-		"final_answer_len": len(state.FinalAnswer),
-		"final_answer":     truncateRunes(state.FinalAnswer, langfuseQueryPreview),
+		"rounds":                 state.CurrentRound,
+		"steps":                  len(state.RoundSteps),
+		"tool_calls":             totalToolCalls,
+		"complete":               state.IsComplete,
+		"final_answer_len":       len(state.FinalAnswer),
+		"final_answer":           truncateRunes(state.FinalAnswer, langfuseQueryPreview),
+		"total_duration_ms":      metrics.TotalDurationMs,
+		"llm_duration_ms":        metrics.LLMDurationMs,
+		"tool_duration_ms":       metrics.ToolDurationMs,
+		"compaction_duration_ms": metrics.CompactionDurationMs,
+		"compaction_count":       metrics.CompactionCount,
+		"tool_rounds":            metrics.ToolRounds,
+		"parallel_tool_rounds":   metrics.ParallelToolRounds,
+		"prefix_changes":         metrics.PrefixChanges,
+		"cache_drift_events":     metrics.CacheDriftEvents,
+		"avg_cache_hit_rate":     metrics.AvgCacheHitRate,
 	}
 	span.Finish(output, map[string]interface{}{
-		"rounds":     state.CurrentRound,
-		"steps":      len(state.RoundSteps),
-		"tool_calls": totalToolCalls,
-		"complete":   state.IsComplete,
+		"rounds":                 state.CurrentRound,
+		"steps":                  len(state.RoundSteps),
+		"tool_calls":             totalToolCalls,
+		"complete":               state.IsComplete,
+		"total_duration_ms":      metrics.TotalDurationMs,
+		"llm_duration_ms":        metrics.LLMDurationMs,
+		"tool_duration_ms":       metrics.ToolDurationMs,
+		"compaction_duration_ms": metrics.CompactionDurationMs,
+		"parallel_tool_rounds":   metrics.ParallelToolRounds,
+		"prefix_changes":         metrics.PrefixChanges,
+		"avg_cache_hit_rate":     metrics.AvgCacheHitRate,
 	}, err)
 }
 
@@ -849,6 +901,11 @@ loop:
 			refreshedMCP := e.toolRegistry.RefreshMCPTools(ctx)
 			refreshedEvidence := e.toolRegistry.RefreshDelegateEvidence()
 			if refreshedMCP || refreshedEvidence || tools == nil {
+				if refreshedEvidence {
+					e.harness.markPrefixChangeReason("delegate_evidence_exposed")
+				} else if refreshedMCP {
+					e.harness.markPrefixChangeReason("mcp_tools_refreshed")
+				}
 				tools = e.buildToolsForLLM()
 			}
 		}
@@ -1061,8 +1118,10 @@ func (e *AgentEngine) runReActIteration(
 	if guards.truncatedToolRetryPending {
 		attemptCtx = context.WithValue(ctx, businessRetryKey{}, true)
 	}
+	llmStart := time.Now()
 	resp, err := e.callLLMWithRetry(attemptCtx, messagesPtr, tools, state, query, state.CurrentRound, sessionID,
 		guards.truncatedToolRetryPending || guards.progressWrapUpPending, runtimeNotice)
+	e.harness.recordLLMDuration(time.Since(llmStart))
 	if err != nil {
 		if guards.progressWrapUpPending && ctx.Err() == nil {
 			guards.progressWrapUpPending = false
@@ -1100,6 +1159,7 @@ func (e *AgentEngine) runReActIteration(
 			round, resp.FinishReason, resp.Usage.CompletionTokens, e.getCompletionTokenBudget())
 		*messagesPtr = e.forceCompaction(ctx, *messagesPtr, round)
 		e.lastSentMsgCount = len(*messagesPtr)
+		retryLLMStart := time.Now()
 		resp, err = e.callLLMWithRetry(
 			context.WithValue(ctx, businessRetryKey{}, true),
 			messagesPtr,
@@ -1110,6 +1170,7 @@ func (e *AgentEngine) runReActIteration(
 			sessionID,
 			false, runtimeNotice,
 		)
+		e.harness.recordLLMDuration(time.Since(retryLLMStart))
 		if err != nil {
 			retErr = err
 			return iterOutcomeNext, err
@@ -1125,6 +1186,7 @@ func (e *AgentEngine) runReActIteration(
 	if response.Usage.TotalTokens > 0 {
 		e.lastUsage = response.Usage
 		state.TurnUsage.Accumulate(response.Usage)
+		e.harness.observeCacheHitRate(ctx, round, response.Usage)
 		logger.Infof(ctx, "[Agent][Round-%d] Usage: prompt=%d, completion=%d, total=%d, "+
 			"cache_read=%d, cache_write=%d, cache_hit_rate=%.1f%%, cache_status=%s",
 			round, response.Usage.PromptTokens,
@@ -1773,7 +1835,9 @@ func (e *AgentEngine) runRoundTools(
 	sessionID, assistantMessageID string,
 ) bool {
 	e.beginRound(*step, response.ToolCalls)
+	toolStart := time.Now()
 	suspended := e.executeToolCalls(ctx, response, step, state.CurrentRound, sessionID, assistantMessageID)
+	e.harness.recordToolRound(time.Since(toolStart))
 	e.endRound()
 	step.BackgroundSeenIDs = e.takeBackgroundSeen()
 	if suspended == nil {

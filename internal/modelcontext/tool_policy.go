@@ -418,7 +418,17 @@ func rewriteJSONStringValues(raw string, rewrite func(key, value string) string)
 	if json.Unmarshal([]byte(raw), &value) != nil {
 		return raw
 	}
-	value = walkJSONValue("", value, rewrite)
+	changed := false
+	value = walkJSONValue("", value, func(key, val string) string {
+		out := rewrite(key, val)
+		if out != val {
+			changed = true
+		}
+		return out
+	})
+	if !changed {
+		return raw
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return raw

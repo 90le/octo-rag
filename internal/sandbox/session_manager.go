@@ -122,9 +122,22 @@ type SessionBoundManager struct {
 	activeType SandboxType
 
 	configID string
+	// preparedMu guards preparedDirs, caching container+user+dirs tuples whose
+	// workspace directories have been verified on non-IM Web turns. Invalidated
+	// whenever a shell command executes or a container is dropped.
+	preparedMu   sync.RWMutex
+	preparedDirs map[string]struct{}
 	// mu guards Cleanup's idempotency flag.
 	mu     sync.RWMutex
 	closed bool
+}
+
+const maxPreparedDirCacheEntries = 2048
+
+var errRecursiveListUnsupported = errors.New("sandbox: recursive file listing unsupported")
+
+type recursiveFileLister interface {
+	ListFilesRecursive(ctx context.Context, handle RemoteSandboxHandle, dirPath string) ([]RemoteDirEntry, error)
 }
 
 // SessionBoundManagerConfig bundles the wired dependencies. Test helpers and
@@ -434,12 +447,66 @@ func (m *SessionBoundManager) ensureSessionWorkspaceDirs(
 	return m.prepareSessionDirs(ctx, handle, DefaultSandboxExecUser, SessionInputRoot, outputDir)
 }
 
+func (m *SessionBoundManager) preparedDirKey(sandboxID, user string, dirs []string) string {
+	return sandboxID + "\x00" + user + "\x00" + strings.Join(dirs, "\x00")
+}
+
+func (m *SessionBoundManager) isDirSetPrepared(sandboxID, user string, dirs []string) bool {
+	if m == nil || sandboxID == "" || len(dirs) == 0 {
+		return false
+	}
+	key := m.preparedDirKey(sandboxID, user, dirs)
+	m.preparedMu.RLock()
+	_, ok := m.preparedDirs[key]
+	m.preparedMu.RUnlock()
+	return ok
+}
+
+func (m *SessionBoundManager) markDirSetPrepared(sandboxID, user string, dirs []string) {
+	if m == nil || sandboxID == "" || len(dirs) == 0 {
+		return
+	}
+	key := m.preparedDirKey(sandboxID, user, dirs)
+	m.preparedMu.Lock()
+	if m.preparedDirs == nil {
+		m.preparedDirs = make(map[string]struct{})
+	} else if len(m.preparedDirs) >= maxPreparedDirCacheEntries {
+		clear(m.preparedDirs)
+	}
+	m.preparedDirs[key] = struct{}{}
+	m.preparedMu.Unlock()
+}
+
+func (m *SessionBoundManager) invalidatePreparedDirs(sandboxID string) {
+	if m == nil || sandboxID == "" {
+		return
+	}
+	prefix := sandboxID + "\x00"
+	m.preparedMu.Lock()
+	for k := range m.preparedDirs {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.preparedDirs, k)
+		}
+	}
+	m.preparedMu.Unlock()
+}
+
+func (m *SessionBoundManager) invalidateTurnHandle(ctx context.Context, key SessionSandboxKey, sandboxID string) {
+	if cache := turnSandboxCacheFromContext(ctx); cache != nil {
+		cache.delete(m, key)
+	}
+	m.invalidatePreparedDirs(sandboxID)
+}
+
 // prepareSessionDirs never renames or deletes existing data to "repair" access.
 // A bad image or an inaccessible directory needs an explicit diagnosis, not an
 // apparently empty replacement directory and missing attachments/artifacts.
 func (m *SessionBoundManager) prepareSessionDirs(
 	ctx context.Context, handle RemoteSandboxHandle, user string, dirs ...string,
 ) (prepErr error) {
+	if !types.HasIMKnowledgeScope(ctx) && handle != nil && m.isDirSetPrepared(handle.ID(), user, dirs) {
+		return nil
+	}
 	ctx, span := startSandboxSpan(ctx, "sandbox.ensure_workspace",
 		map[string]interface{}{"directories": dirs, "user": user}, sandboxHandleMeta(handle))
 	defer func() { span.Finish(nil, nil, prepErr) }()
@@ -467,6 +534,9 @@ func (m *SessionBoundManager) prepareSessionDirs(
 			"the sandbox image/template must provide /workspace owned by %s. "+
 			"Switching tools or retrying the same operation will not change filesystem permissions",
 			user, strings.Join(dirs, ", "), detail, DefaultSandboxExecUser)
+	}
+	if !types.HasIMKnowledgeScope(ctx) && handle != nil {
+		m.markDirSetPrepared(handle.ID(), user, dirs)
 	}
 	return nil
 }
@@ -677,6 +747,7 @@ func (m *SessionBoundManager) WriteSessionInputFile(
 		// mkdir. The binding still points at that container, so drop it and
 		// provision once more. A missing path inside a live container does
 		// not take this branch.
+		m.invalidateTurnHandle(ctx, sc.key, handle.ID())
 		if dropErr := m.dropBoundSandbox(ctx, sc.key, handle.ID()); dropErr != nil {
 			return err
 		}
@@ -711,6 +782,7 @@ func sessionBindingLost(err error) bool {
 }
 
 func (m *SessionBoundManager) dropBoundSandbox(ctx context.Context, key SessionSandboxKey, sandboxID string) error {
+	m.invalidatePreparedDirs(sandboxID)
 	binding, err := m.bindings.Get(ctx, key)
 	if err != nil || binding == nil || binding.SandboxID != sandboxID || binding.Provider != m.client.Provider() {
 		return err
@@ -769,27 +841,42 @@ func (m *SessionBoundManager) WriteSessionWorkspaceFiles(
 		items = append(items, item{path: clean, content: file.Content})
 		parents[path.Dir(clean)] = struct{}{}
 	}
-	handle, err := m.resolveScope(ctx, sc)
-	if err != nil {
-		return err
-	}
-	if err := m.ensureSessionWorkspaceDirs(ctx, handle, SessionOutputRoot); err != nil {
-		return err
-	}
-	for parent := range parents {
-		if err := ignoreExistingDir(m.client.MakeDir(ctx, handle, parent)); err != nil {
-			return fmt.Errorf("sandbox: create workspace directory: %w", err)
-		}
-	}
-	for _, file := range items {
-		if err := ctx.Err(); err != nil {
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		handle, err := m.resolveScope(ctx, sc)
+		if err != nil {
 			return err
 		}
-		if err := m.client.WriteFile(ctx, handle, file.path, file.content); err != nil {
-			return fmt.Errorf("sandbox: write session file %s: %w", file.path, err)
+		writeErr := m.ensureSessionWorkspaceDirs(ctx, handle, SessionOutputRoot)
+		if writeErr == nil {
+			for parent := range parents {
+				if err := ignoreExistingDir(m.client.MakeDir(ctx, handle, parent)); err != nil {
+					writeErr = fmt.Errorf("sandbox: create workspace directory: %w", err)
+					break
+				}
+			}
+		}
+		if writeErr == nil {
+			for _, file := range items {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := m.client.WriteFile(ctx, handle, file.path, file.content); err != nil {
+					writeErr = fmt.Errorf("sandbox: write session file %s: %w", file.path, err)
+					break
+				}
+			}
+		}
+		if writeErr == nil || attempt == 1 || types.HasIMKnowledgeScope(ctx) || !sessionBindingLost(writeErr) {
+			return writeErr
+		}
+		lastErr = writeErr
+		m.invalidateTurnHandle(ctx, sc.key, handle.ID())
+		if dropErr := m.dropBoundSandbox(ctx, sc.key, handle.ID()); dropErr != nil {
+			return lastErr
 		}
 	}
-	return nil
+	return lastErr
 }
 
 // RemoveSessionInputPath deletes a staged attachment. It is a no-op when the
@@ -1150,75 +1237,93 @@ func (m *SessionBoundManager) execShellCommandWithOutputSnapshot(
 		return nil, nil, err
 	}
 
-	var handle RemoteSandboxHandle
-	if opts.ExpectedSandboxID != "" {
-		exists, checkErr := m.checker.SessionExists(ctx, sc.key)
-		if checkErr != nil {
-			return nil, nil, checkErr
-		}
-		if !exists {
-			return nil, nil, ErrSandboxSessionDeleted
-		}
-		var found bool
-		// Maintenance must recheck the binding even inside a file-operation scope.
-		handle, found, err = m.lookupSessionHandleForKey(ctx, sc.key, opts.ExpectedSandboxID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !found || handle.ID() != opts.ExpectedSandboxID {
-			return nil, nil, ErrBoundSandboxChanged
-		}
-	} else {
-		handle, err = m.resolveScope(ctx, sc)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	var snapshot *ShellOutputSnapshot
-	if outputDir != "" {
-		if before, err := m.snapshotOutputFiles(ctx, handle, outputDir); err == nil {
-			snapshot = &ShellOutputSnapshot{Before: before}
-		}
-	}
 	user := DefaultSandboxExecUser
 	if opts.AsRoot {
 		user = "root"
 	}
-	if !opts.SkipWorkspacePrep {
-		if opts.AsRoot {
-			// Installation owns the skill directory and does not depend on a
-			// writable session workspace (which is cleaned before snapshotting).
-			if err := m.prepareSessionDirs(ctx, handle, user, workDir); err != nil {
+	env := m.browserEnvForSession(ctx, opts.Env, sc.key.SessionID, sc.layout)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		var handle RemoteSandboxHandle
+		if opts.ExpectedSandboxID != "" {
+			exists, checkErr := m.checker.SessionExists(ctx, sc.key)
+			if checkErr != nil {
+				return nil, nil, checkErr
+			}
+			if !exists {
+				return nil, nil, ErrSandboxSessionDeleted
+			}
+			var found bool
+			// Maintenance must recheck the binding even inside a file-operation scope.
+			handle, found, err = m.lookupSessionHandleForKey(ctx, sc.key, opts.ExpectedSandboxID)
+			if err != nil {
 				return nil, nil, err
 			}
-		} else if err := m.prepareSessionDirs(
-			ctx, handle, user, SessionInputRoot, SessionOutputRoot, workDir,
-		); err != nil {
-			return nil, nil, err
-		}
-	}
-	env := opts.Env
-	env = m.browserEnvForSession(ctx, env, sc.key.SessionID, sc.layout)
-
-	start := time.Now()
-	execResult, execErr := m.client.Exec(ctx, handle, RemoteExecRequest{
-		Command:  command,
-		OnOutput: commandOutputCallback(ctx, opts.OnOutput),
-		Shell:    true,
-		Env:      env,
-		WorkDir:  workDir,
-		User:     user,
-		Timeout:  timeout,
-	})
-	duration := time.Since(start)
-	if snapshot != nil {
-		if after, err := m.snapshotOutputFiles(ctx, handle, outputDir); err == nil {
-			snapshot.After = after
+			if !found || handle.ID() != opts.ExpectedSandboxID {
+				return nil, nil, ErrBoundSandboxChanged
+			}
 		} else {
-			snapshot = nil
+			handle, err = m.resolveScope(ctx, sc)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
+		var snapshot *ShellOutputSnapshot
+		if outputDir != "" {
+			if before, snapErr := m.snapshotOutputFiles(ctx, handle, outputDir); snapErr == nil {
+				snapshot = &ShellOutputSnapshot{Before: before}
+			}
+		}
+		if !opts.SkipWorkspacePrep {
+			var prepErr error
+			if opts.AsRoot {
+				// Installation owns the skill directory and does not depend on a
+				// writable session workspace (which is cleaned before snapshotting).
+				prepErr = m.prepareSessionDirs(ctx, handle, user, workDir)
+			} else {
+				prepErr = m.prepareSessionDirs(ctx, handle, user, SessionInputRoot, SessionOutputRoot, workDir)
+			}
+			if prepErr != nil {
+				if attempt == 0 && opts.ExpectedSandboxID == "" && !types.HasIMKnowledgeScope(ctx) && sessionBindingLost(prepErr) {
+					m.invalidateTurnHandle(ctx, sc.key, handle.ID())
+					if dropErr := m.dropBoundSandbox(ctx, sc.key, handle.ID()); dropErr == nil {
+						continue
+					}
+				}
+				return nil, nil, prepErr
+			}
+		}
+
+		start := time.Now()
+		execResult, execErr := m.client.Exec(ctx, handle, RemoteExecRequest{
+			Command:  command,
+			OnOutput: commandOutputCallback(ctx, opts.OnOutput),
+			Shell:    true,
+			Env:      env,
+			WorkDir:  workDir,
+			User:     user,
+			Timeout:  timeout,
+		})
+		duration := time.Since(start)
+		// Any shell command may remove or replace workspace directories, so
+		// invalidate the dir-prep cache for this container after exec.
+		m.invalidatePreparedDirs(handle.ID())
+		if execErr != nil && attempt == 0 && opts.ExpectedSandboxID == "" && !types.HasIMKnowledgeScope(ctx) && sessionBindingLost(execErr) {
+			m.invalidateTurnHandle(ctx, sc.key, handle.ID())
+			if dropErr := m.dropBoundSandbox(ctx, sc.key, handle.ID()); dropErr == nil {
+				continue
+			}
+		}
+		if snapshot != nil {
+			if after, snapErr := m.snapshotOutputFiles(ctx, handle, outputDir); snapErr == nil {
+				snapshot.After = after
+			} else {
+				snapshot = nil
+			}
+		}
+		return remoteExecuteResult(execResult, execErr, duration), snapshot, nil
 	}
-	return remoteExecuteResult(execResult, execErr, duration), snapshot, nil
+	return nil, nil, errors.New("sandbox: failed to execute shell command after rebinding")
 }
 
 // SessionShellExecutor advertises the shell-execution capability while the
@@ -1394,6 +1499,9 @@ func (m *SessionBoundManager) BeginSessionTurn(ctx context.Context, sessionID st
 	noop := func() {}
 	if m == nil {
 		return ctx, noop, nil
+	}
+	if !types.HasIMKnowledgeScope(ctx) {
+		ctx = withTurnSandboxCache(ctx)
 	}
 	leaser, ok := m.bindings.(sessionTurnLeaseStore)
 	if !ok {
@@ -1652,6 +1760,11 @@ func (m *SessionBoundManager) lookupSessionHandle(
 		}
 		return m.lookupSessionHandleForKey(ctx, key, expected)
 	}
+	if turnCache := turnSandboxCacheFromContext(ctx); turnCache != nil {
+		if handle := turnCache.get(m, key); handle != nil {
+			return handle, true, nil
+		}
+	}
 	// Serialise scope lookups so even concurrent reads connect only once.
 	// The scope is owned by one operation, not by this long-lived manager.
 	if scope, ok := ctx.Value(sessionFileOperationKey{}).(*sessionFileOperation); ok {
@@ -1664,10 +1777,19 @@ func (m *SessionBoundManager) lookupSessionHandle(
 		handle, found, err := m.lookupSessionHandleForKey(ctx, key, "")
 		if err == nil && found {
 			scope.handles[cacheKey] = handle
+			if turnCache := turnSandboxCacheFromContext(ctx); turnCache != nil {
+				turnCache.set(m, key, handle)
+			}
 		}
 		return handle, found, err
 	}
-	return m.lookupSessionHandleForKey(ctx, key, "")
+	handle, found, err := m.lookupSessionHandleForKey(ctx, key, "")
+	if err == nil && found {
+		if turnCache := turnSandboxCacheFromContext(ctx); turnCache != nil {
+			turnCache.set(m, key, handle)
+		}
+	}
+	return handle, found, err
 }
 
 func (m *SessionBoundManager) lookupSessionHandleForKey(
@@ -1722,6 +1844,26 @@ func (m *SessionBoundManager) snapshotOutputFiles(
 func (m *SessionBoundManager) walkSessionFiles(
 	ctx context.Context, handle RemoteSandboxHandle, dir string, skipDir func(string) bool,
 ) ([]RemoteDirEntry, error) {
+	if skipDir == nil {
+		if lister, ok := m.client.(recursiveFileLister); ok {
+			entries, err := lister.ListFilesRecursive(ctx, handle, dir)
+			if err == nil {
+				files := make([]RemoteDirEntry, 0, len(entries))
+				for _, entry := range entries {
+					if entry.Type == RemoteEntryFile {
+						files = append(files, entry)
+					}
+				}
+				return files, nil
+			}
+			if IsRemoteNotFound(err) {
+				return nil, nil
+			}
+			if !errors.Is(err, errRecursiveListUnsupported) {
+				return nil, err
+			}
+		}
+	}
 	stack := []string{dir}
 	var files []RemoteDirEntry
 	for len(stack) > 0 {
@@ -1773,7 +1915,18 @@ func (m *SessionBoundManager) resolveScope(ctx context.Context, sc sessionScope)
 	if types.HasIMKnowledgeScope(ctx) {
 		return m.resolveInspectedIMScope(ctx, sc)
 	}
-	return m.lifecycle.Resolve(ctx, sc.key)
+	if turnCache := turnSandboxCacheFromContext(ctx); turnCache != nil {
+		if handle := turnCache.get(m, sc.key); handle != nil {
+			return handle, nil
+		}
+	}
+	handle, err := m.lifecycle.Resolve(ctx, sc.key)
+	if err == nil && handle != nil {
+		if turnCache := turnSandboxCacheFromContext(ctx); turnCache != nil {
+			turnCache.set(m, sc.key, handle)
+		}
+	}
+	return handle, err
 }
 
 // IM commands have isolated workspaces and never receive browser metadata.

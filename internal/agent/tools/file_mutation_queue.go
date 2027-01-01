@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -40,15 +39,49 @@ import (
 // drops a cached file A. That costs one re-download in a case that barely
 // happens (paging a file while writing another) and buys a counter that needs
 // no bookkeeping and cannot grow.
-var sandboxFileMutationEpoch atomic.Uint64
+// maxSessionMutationEpochs bounds the per-session epoch map size. When exceeded,
+// globalEpoch is incremented and the map resets so every session's effective
+// epoch strictly increases with zero collision or unbounded growth.
+const maxSessionMutationEpochs = 4096
 
-// sandboxMutationEpoch reads the current value, for a cache to record and
-// later compare against.
-func sandboxMutationEpoch() uint64 { return sandboxFileMutationEpoch.Load() }
+type sessionMutationEpochTracker struct {
+	mu       sync.RWMutex
+	global   uint64
+	sessions map[string]uint64
+}
 
-// noteSandboxMutation invalidates read_file's workspace download cache.
-// Shell commands have no path list, so any started command counts as a write.
-func noteSandboxMutation() { sandboxFileMutationEpoch.Add(1) }
+var sandboxMutationEpochs = &sessionMutationEpochTracker{
+	sessions: make(map[string]uint64),
+}
+
+// sandboxMutationEpoch reads the current mutation epoch for sessionID so
+// read_file caches only invalidate on mutations to the same session (or global
+// session-less mutations).
+func sandboxMutationEpoch(sessionID string) uint64 {
+	sandboxMutationEpochs.mu.RLock()
+	epoch := sandboxMutationEpochs.global
+	if sessionID != "" {
+		epoch += sandboxMutationEpochs.sessions[sessionID]
+	}
+	sandboxMutationEpochs.mu.RUnlock()
+	return epoch
+}
+
+// noteSandboxMutation invalidates read_file's workspace download cache for the
+// given session. Empty sessionID advances the global epoch for all sessions.
+func noteSandboxMutation(sessionID string) {
+	sandboxMutationEpochs.mu.Lock()
+	if sessionID == "" {
+		sandboxMutationEpochs.global++
+	} else {
+		if _, exists := sandboxMutationEpochs.sessions[sessionID]; !exists && len(sandboxMutationEpochs.sessions) >= maxSessionMutationEpochs {
+			sandboxMutationEpochs.global++
+			clear(sandboxMutationEpochs.sessions)
+		}
+		sandboxMutationEpochs.sessions[sessionID]++
+	}
+	sandboxMutationEpochs.mu.Unlock()
+}
 
 type fileMutationQueue struct {
 	mu    sync.Mutex
@@ -117,7 +150,7 @@ func (q *fileMutationQueue) lockSession(ctx context.Context, sessionID, filePath
 		return nil
 	}
 	return func() {
-		noteSandboxMutation()
+		noteSandboxMutation(sessionID)
 		release()
 	}
 }

@@ -467,6 +467,20 @@ func (s *agentService) CreateAgentEngine(
 		}
 	}
 
+	// Optional fast chat model for independent auxiliary calls (e.g. context compaction).
+	if fastID := strings.TrimSpace(config.FastModelID); fastID != "" && fastID != chatModel.GetModelID() {
+		if fastModel, err := s.modelService.GetChatModel(ctx, fastID); err == nil && fastModel != nil {
+			fastCtxWindow := 0
+			if info, infoErr := s.modelService.GetModelByID(ctx, fastID); infoErr == nil && info != nil {
+				fastCtxWindow = info.Parameters.ContextWindow
+			}
+			engine.SetFastChatModel(fastModel, fastCtxWindow)
+			logger.Infof(ctx, "Fast auxiliary chat model attached (model: %s, context_window: %d)", fastID, fastCtxWindow)
+		} else if err != nil {
+			logger.Warnf(ctx, "Failed to load fast chat model %s; falling back to primary model: %v", fastID, err)
+		}
+	}
+
 	// TenantSkills is the sandbox image. SkillDirs is a host skill tree used
 	// by tests (and any caller that still points at a host directory); the
 	// QA path no longer fills it.
