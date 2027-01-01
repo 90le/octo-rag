@@ -467,29 +467,36 @@ func (e *AgentEngine) resultSourceProof(steps []types.AgentStep) *types.ResultSo
 	return buildResultSourceProof(e.sourceManifest(steps, types.AgentStep{}), e.deliverySnapshot(), history)
 }
 
-func imProjectEvidenceCoveredByTurnProof(name string) bool {
-	switch name {
-	case agenttools.ToolSearchKnowledge,
-		agenttools.ToolReadDocument,
-		agenttools.ToolListDocuments,
-		agenttools.ToolQueryKnowledgeGraph,
-		agenttools.ToolWikiSearch,
-		agenttools.ToolWikiReadPage:
-		return true
-	default:
-		return false
+// extractCollaborationEventSources pulls any valid ResumeSource records carried
+// by a collaboration event or embedded child result, even when the child's
+// strict resume proof was marked incomplete (e.g., because the child called
+// Wiki/list/read/graph or external consultation tools).
+func extractCollaborationEventSources(evt collaboration.Event) []types.ResumeSource {
+	if evt.SourceProof != nil && len(evt.SourceProof.Sources) > 0 {
+		return evt.SourceProof.Sources
 	}
+	if !collaboration.IsResultEventKind(evt.Kind) || strings.TrimSpace(evt.Content) == "" {
+		return nil
+	}
+	var payload struct {
+		Result *struct {
+			SourceProof *types.ResultSourceProof `json:"source_proof"`
+		} `json:"result"`
+	}
+	if json.Unmarshal([]byte(evt.Content), &payload) != nil || payload.Result == nil || payload.Result.SourceProof == nil {
+		return nil
+	}
+	return payload.Result.SourceProof.Sources
 }
 
 // buildProjectSourceProof constructs the supplementary ResumeSource proof for
-// IM project commits and exports. Unlike buildResultSourceProof (which must
-// stay strictly complete for RunSnapshot wait-resume and child-result replay),
-// IM project turns separately verify published chunk, PDF, and Wiki reads via
-// KnowledgeReferences and QualityJSON. Incomplete records from those covered
-// read tools are therefore not allowed to discard valid resource/document
-// proofs or block project commits, while every other incomplete knowledge tool
-// (such as managed-document listing, unproven resource reads, or incomplete
-// child deliveries) still fails closed.
+// IM project commits and exports. Unlike buildResultSourceProof (which keeps
+// strict completeness for RunSnapshot wait-resume replay), IM project turns
+// enforce authorization at the KB + published-document visibility boundary.
+// Therefore buildProjectSourceProof collects all valid observed sources across
+// history, tool calls, and child collaboration deliveries on a best-effort
+// basis without ever flipping Complete=false or discarding collected sources
+// when a tool or child agent omits a strict chunk-level proof.
 func buildProjectSourceProof(
 	records []types.StepSourceEvidence, deliveries []CollaborationDelivery, historySources []types.ResumeSource,
 ) *types.ResultSourceProof {
@@ -497,62 +504,49 @@ func buildProjectSourceProof(
 		Version: types.ResultSourceProofVersion, Complete: true,
 		Authority: types.SourceProofAuthorityRuntime,
 	}
-	seen := make(map[types.ResumeSource]bool)
-	add := func(sources []types.ResumeSource) bool {
+	type projectSourceKey struct {
+		kind, kb, doc, resourceID string
+	}
+	seen := make(map[projectSourceKey]bool)
+	add := func(sources []types.ResumeSource) {
 		for _, source := range sources {
 			if !validResumeSource(source) {
-				proof.Complete = false
-				proof.Sources = nil
-				return false
-			}
-			if !seen[source] {
-				if len(proof.Sources) >= maxResumeSourceEntries {
-					proof.Complete = false
-					proof.Sources = nil
-					return false
-				}
-				seen[source] = true
-				proof.Sources = append(proof.Sources, source)
-			}
-		}
-		return true
-	}
-	if !add(historySources) {
-		proof.Complete = false
-		proof.Sources = nil
-		return proof
-	}
-	for _, record := range records {
-		if !record.Complete {
-			if imProjectEvidenceCoveredByTurnProof(record.ToolName) {
 				continue
 			}
-			proof.Complete = false
-			proof.Sources = nil
-			return proof
+			kind := source.Kind
+			if kind == "" {
+				kind = types.ResumeSourceKindChunk
+			}
+			key := projectSourceKey{
+				kind:       kind,
+				kb:         source.KnowledgeBaseID,
+				doc:        source.KnowledgeID,
+				resourceID: source.ResourceID,
+			}
+			if seen[key] {
+				continue
+			}
+			if len(proof.Sources) >= maxResumeSourceEntries {
+				return
+			}
+			seen[key] = true
+			proof.Sources = append(proof.Sources, source)
 		}
-		if !add(record.Sources) {
-			proof.Complete = false
-			proof.Sources = nil
-			return proof
-		}
+	}
+	add(historySources)
+	for _, record := range records {
+		add(record.Sources)
 	}
 	for _, delivery := range deliveries {
 		for _, evt := range delivery.Events {
 			sources, required, err := collaboration.ValidateCollaborationEventProof(evt)
-			if err != nil {
-				proof.Complete = false
-				proof.Sources = nil
-				return proof
-			}
-			if !required {
+			if err == nil {
+				if required {
+					add(sources)
+				}
 				continue
 			}
-			if !add(sources) {
-				proof.Complete = false
-				proof.Sources = nil
-				return proof
-			}
+			add(extractCollaborationEventSources(evt))
 		}
 	}
 	return proof

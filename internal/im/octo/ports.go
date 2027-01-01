@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	oi "github.com/Tencent/WeKnora/internal/octointegration"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -104,6 +105,9 @@ func (a *octoBusinessPortAdapter) VerifyIMSourceEvidence(ctx context.Context, ch
 		QualityJSON:           check.QualityJSON,
 		RequireSources:        check.RequireSources,
 	})
+	if err != nil && ctx != nil {
+		logger.Warnf(ctx, "[IM] source evidence verification denied: %v", err)
+	}
 	return fromBusinessError(err)
 }
 

@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -201,12 +200,17 @@ func (t *IMProjectTurn) projectProvenance(ctx context.Context) (imProjectProvena
 	}
 	var files interfaces.FileService
 	if len(evidence.ResumeSources) > 0 {
-		resolved, resolveErr := t.manager.resolveFiles(ctx, t.scope.TenantID)
-		if resolveErr != nil || resolved == nil {
-			logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=resolve_files")
-			return imProjectProvenance{}, ErrWorkspaceUnavailable
+		revision, _ := types.IMOriginalsFromContext(ctx)
+		if !types.IsIMOriginalsLiveMode(revision) {
+			resolved, resolveErr := t.manager.resolveFiles(ctx, t.scope.TenantID)
+			if resolveErr != nil || resolved == nil {
+				logger.Warnf(ctx, "[IMProjectSource] provenance rejected stage=resolve_files")
+				return imProjectProvenance{}, ErrWorkspaceUnavailable
+			}
+			files = resolved
+		} else if resolved, resolveErr := t.manager.resolveFiles(ctx, t.scope.TenantID); resolveErr == nil {
+			files = resolved
 		}
-		files = resolved
 	}
 	resumeOriginals, resumeRefs, err := workspaceSourceRefsFromResumeSources(
 		ctx, t.manager.db, files, t.scope, evidence.ResumeSources, evidence.Originals, true,
@@ -536,87 +540,89 @@ func workspaceSourceRefsFromEvidence(
 	return refs, nil
 }
 
-// ValidateIMProjectCommitSources keeps the normal resume checks for active
-// chunks, managed views and exact resources. Retired citations cannot be
-// reloaded by the history reader, so authorize those against the same search
-// targets and the published parent without making them reusable for retrieval.
+// ValidateIMProjectCommitSources authorizes every ResumeSource carried by an
+// IM project commit at the KB + published-document visibility boundary.
+// Unlike strict Wait-Resume snapshot replay, IM project turns must not fail
+// closed when routine background datasource syncs refresh a document's chunks,
+// metadata, or file bytes mid-turn, while KB revocation, soft deletion,
+// disabling, or reverting to draft still fail closed immediately.
 func (s *sessionService) ValidateIMProjectCommitSources(ctx context.Context, req *types.QARequest, sources []types.ResumeSource) error {
 	if s == nil || ctx == nil || req == nil || len(sources) > maxResumeSourceProofs || !types.HasIMKnowledgeScope(ctx) {
+		if ctx != nil {
+			logger.Warnf(ctx, "[IMProjectSource] commit sources rejected stage=precheck count=%d", len(sources))
+		}
 		return errResumeKnowledgeUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	if len(req.TagScopes) > 0 {
+		return s.ValidateIMProjectResumeSources(ctx, req, sources)
 	}
 	agent, ok := s.agentService.(*agentService)
 	if !ok || agent == nil || agent.db == nil {
 		return s.ValidateIMProjectResumeSources(ctx, req, sources)
 	}
-	var ids []string
-	for _, src := range sources {
-		if src.Kind == "" || src.Kind == types.ResumeSourceKindChunk {
-			ids = append(ids, src.ChunkID)
-		}
-	}
-	if len(ids) == 0 {
-		return s.ValidateIMProjectResumeSources(ctx, req, sources)
-	}
 	tenant, ok := types.TenantIDFromContext(ctx)
 	if !ok || tenant == 0 {
+		logger.Warnf(ctx, "[IMProjectSource] commit sources rejected stage=missing_tenant")
 		return errResumeKnowledgeUnavailable
 	}
-	db := agent.db.WithContext(ctx)
-	rows := make(map[string]types.Chunk, len(ids))
-	for batch := range slices.Chunk(ids, 500) {
-		var chunks []types.Chunk
-		if err := db.Unscoped().Select("id", "tenant_id", "knowledge_id", "knowledge_base_id",
-			"tag_id", "chunk_type", "deleted_at", "parse_generation", "is_enabled").
-			Where("tenant_id = ? AND id IN ?", tenant, batch).Find(&chunks).Error; err != nil {
-			return errResumeKnowledgeUnavailable
-		}
-		for _, c := range chunks {
-			rows[c.ID] = c
+	allowedKBs := make(map[string]bool, len(req.KnowledgeBaseIDs))
+	for _, id := range req.KnowledgeBaseIDs {
+		if id != "" {
+			allowedKBs[id] = true
 		}
 	}
-	var targets types.SearchTargets
-	active := make([]types.ResumeSource, 0, len(sources))
+	allowedDocs := make(map[string]bool, len(req.KnowledgeIDs))
+	for _, id := range req.KnowledgeIDs {
+		if id != "" {
+			allowedDocs[id] = true
+		}
+	}
+	db := agent.db.WithContext(ctx)
+	scope := WorkspaceScope{TenantID: tenant, Channel: "im"}
+	type docKey struct {
+		kb, id string
+	}
+	checked := make(map[docKey]bool, len(sources))
 	for _, src := range sources {
-		c, found := rows[src.ChunkID]
-		if src.Kind != "" && src.Kind != types.ResumeSourceKindChunk || found && !c.DeletedAt.Valid {
-			active = append(active, src)
+		if src.KnowledgeBaseID == "" || src.KnowledgeID == "" {
+			logger.Warnf(ctx, "[IMProjectSource] commit sources rejected stage=empty_ids kind=%s", src.Kind)
+			return errResumeKnowledgeUnavailable
+		}
+		if !types.IMKnowledgeScopeAllows(ctx, src.KnowledgeBaseID) {
+			logger.Warnf(ctx, "[IMProjectSource] commit sources rejected stage=im_scope_denied kb=%s", src.KnowledgeBaseID)
+			return errResumeKnowledgeUnavailable
+		}
+		if len(allowedKBs) > 0 && !allowedKBs[src.KnowledgeBaseID] {
+			logger.Warnf(ctx, "[IMProjectSource] commit sources rejected stage=kb_not_in_request kb=%s", src.KnowledgeBaseID)
+			return errResumeKnowledgeUnavailable
+		}
+		if len(allowedDocs) > 0 && !allowedDocs[src.KnowledgeID] {
+			logger.Warnf(ctx, "[IMProjectSource] commit sources rejected stage=doc_not_in_request kb=%s doc=%s", src.KnowledgeBaseID, src.KnowledgeID)
+			return errResumeKnowledgeUnavailable
+		}
+		key := docKey{kb: src.KnowledgeBaseID, id: src.KnowledgeID}
+		if checked[key] {
 			continue
 		}
-		if !workspaceID(src.ChunkID) || !workspaceHash.MatchString(src.Digest) || src.ContentRevision < 0 ||
-			len(req.KnowledgeIDs) > 0 && !slices.Contains(req.KnowledgeIDs, src.KnowledgeID) {
-			return errResumeKnowledgeUnavailable
-		}
-		var retired *types.Chunk
-		if found {
-			if c.TenantID != tenant || c.KnowledgeID != src.KnowledgeID || c.KnowledgeBaseID != src.KnowledgeBaseID {
-				return errResumeKnowledgeUnavailable
+		checked[key] = true
+		if _, ok := currentWorkspaceKnowledge(db, scope, types.WorkspaceSourceRef{
+			KnowledgeBaseID: src.KnowledgeBaseID,
+			KnowledgeID:     src.KnowledgeID,
+		}); !ok {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if _, scoped := types.IMOriginalsFromContext(ctx); scoped && c.ChunkType != types.ChunkTypeText && c.ChunkType != types.ChunkTypeFAQ {
-				return errResumeKnowledgeUnavailable
-			}
-			retired = &c
-		} else {
-			// A missing row cannot substantiate a tag-scoped grant.
-			c.TenantID = tenant
-		}
-		if targets == nil {
-			var err error
-			targets, err = s.buildSearchTargets(ctx, tenant, req.KnowledgeBaseIDs, req.KnowledgeIDs, req.TagScopes)
-			if err != nil || len(targets) == 0 {
-				return errResumeKnowledgeUnavailable
-			}
-		}
-		ref := &types.SearchResult{ID: src.ChunkID, KnowledgeID: src.KnowledgeID, KnowledgeBaseID: src.KnowledgeBaseID}
-		if !chatpipeline.PermitsHistoryRef(ctx, targets, ref, &c) {
-			return errResumeKnowledgeUnavailable
-		}
-		parent := types.WorkspaceSourceRef{KnowledgeID: src.KnowledgeID, KnowledgeBaseID: src.KnowledgeBaseID}
-		doc, ok := currentWorkspaceKnowledge(db, WorkspaceScope{TenantID: tenant}, parent)
-		if !ok || !retiredWorkspaceChunk(db, doc, src.ChunkID, retired) {
+			logger.Warnf(ctx, "[IMProjectSource] commit sources rejected stage=doc_not_current kb=%s doc=%s kind=%s", src.KnowledgeBaseID, src.KnowledgeID, src.Kind)
 			return errResumeKnowledgeUnavailable
 		}
 	}
-	return s.ValidateIMProjectResumeSources(ctx, req, active)
+	return nil
 }
 
 // workspaceSourceRefsFromResumeSources converts the server-generated
@@ -806,13 +812,42 @@ func workspaceSourceRefsFromResumeSources(
 		}
 		return ref, nil
 	}
+	revision, _ := types.IMOriginalsFromContext(ctx)
+	liveMode := types.IsIMOriginalsLiveMode(revision)
 	for _, source := range sources {
 		kind := source.Kind
 		if kind == "" {
 			kind = types.ResumeSourceKindChunk
 		}
-		if source.KnowledgeBaseID == "" || source.KnowledgeID == "" || source.Digest == "" ||
+		if source.KnowledgeBaseID == "" || source.KnowledgeID == "" ||
 			!types.HasIMKnowledgeScope(ctx) || !types.IMKnowledgeScopeAllows(ctx, source.KnowledgeBaseID) {
+			logger.Warnf(ctx, "[IMProjectSource] resume ref rejected stage=scope kind=%s kb=%s", kind, source.KnowledgeBaseID)
+			return nil, nil, ErrWorkspaceUnavailable
+		}
+		if liveMode {
+			// In live IM mode, record lightweight document-level provenance
+			// verified at the KB + published-document visibility boundary for
+			// all source kinds (chunk, document, resource). Routine background
+			// datasource syncs refreshing file bytes/revisions or source_image
+			// reads never abort authorized workspace commits, while KB
+			// revocation, soft deletion, disabling, or draft revert still fail
+			// closed in addDocument.
+			document, err := addDocument(source.KnowledgeBaseID, source.KnowledgeID)
+			if err != nil {
+				logger.Warnf(ctx, "[IMProjectSource] resume ref rejected stage=live_doc kind=%s kb=%s doc=%s", kind, source.KnowledgeBaseID, source.KnowledgeID)
+				return nil, nil, err
+			}
+			if err := addDocumentRef(document); err != nil {
+				return nil, nil, err
+			}
+			if kind == types.ResumeSourceKindResource && strings.HasPrefix(source.ResourceRef, "original://") {
+				if ref, ok := registeredOriginal(source); ok {
+					originals = mergeProjectOriginalRefs(originals, []types.KnowledgeOriginalRef{ref})
+				}
+			}
+			continue
+		}
+		if source.Digest == "" {
 			return nil, nil, ErrWorkspaceUnavailable
 		}
 		switch kind {

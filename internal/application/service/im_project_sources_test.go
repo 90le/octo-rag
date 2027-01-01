@@ -721,33 +721,47 @@ func newLiveProjectSourceFixture(t *testing.T) *imProjectSourceFixture {
 
 func TestIMProjectSourceLiveOriginal(t *testing.T) {
 	f := newLiveProjectSourceFixture(t)
-	resolve := func(ctx context.Context, src types.ResumeSource, registered []types.KnowledgeOriginalRef) ([]types.KnowledgeOriginalRef, error) {
-		refs, _, err := workspaceSourceRefsFromResumeSources(ctx, f.db, f.files, f.scope, []types.ResumeSource{src}, registered, true)
-		return refs, err
+	resolve := func(ctx context.Context, src types.ResumeSource, registered []types.KnowledgeOriginalRef) ([]types.KnowledgeOriginalRef, []types.WorkspaceSourceRef, error) {
+		return workspaceSourceRefsFromResumeSources(ctx, f.db, f.files, f.scope, []types.ResumeSource{src}, registered, true)
 	}
-	refs, err := resolve(f.ctx, f.sources[2], nil)
+	// In live mode, resource and original ResumeSources map to lightweight
+	// document-level provenance verified at the KB + published-document boundary.
+	origs, docRefs, err := resolve(f.ctx, f.sources[2], nil)
 	require.NoError(t, err)
-	require.Len(t, refs, 1)
-	require.Equal(t, types.IMOriginalsLiveMode, refs[0].PolicyRevision)
-	require.Equal(t, f.sources[3].DocumentRevision, refs[0].SourceRevision)
-	require.Equal(t, f.originalSHA, refs[0].SourceSHA256)
-	for _, registered := range [][]types.KnowledgeOriginalRef{nil, refs} {
-		got, err := resolve(f.ctx, f.sources[3], registered)
-		require.NoError(t, err)
-		require.Equal(t, refs, got)
-	}
+	require.Empty(t, origs)
+	require.Len(t, docRefs, 1)
+	require.Equal(t, types.WorkspaceSourceDocument, docRefs[0].Kind)
+	require.Equal(t, "kb", docRefs[0].KnowledgeBaseID)
+	require.Equal(t, "doc-1", docRefs[0].KnowledgeID)
+
+	registered := []types.KnowledgeOriginalRef{{
+		TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "doc-1", ResourceID: "res-1",
+		PolicyRevision: types.IMOriginalsLiveMode, SourceRevision: f.sources[3].DocumentRevision,
+		SourceSHA256: f.originalSHA, SHA256: f.originalSHA, Size: int64(len(f.originalBody)),
+		Name: "source.pdf", Kind: "original",
+	}}
+	gotOrigs, gotDocs, err := resolve(f.ctx, f.sources[3], registered)
+	require.NoError(t, err)
+	require.Equal(t, registered, gotOrigs)
+	require.Equal(t, docRefs, gotDocs)
+
 	turn, err := f.store.BeginTurn(f.ctx, f.scope, workspaceRequest("", 1<<20), workingFence, nil)
 	require.NoError(t, err)
 	edit := workspaceEdit("sourced-file", "body")
-	edit.Path, edit.Sources = "sourced.txt", refs
+	edit.Path, edit.Sources, edit.SourceRefs = "sourced.txt", registered, docRefs
 	manifest, err := turn.Save(f.ctx, []WorkspaceDelta{edit})
 	require.NoError(t, err)
 	_, err = f.store.Read(f.ctx, f.scope, manifest.RevisionID)
 	require.NoError(t, err)
-	_, err = resolve(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), f.sources[3], refs)
+
+	// Out-of-scope KB, revoked original scope, and disabled document all fail closed.
+	_, _, err = resolve(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), f.sources[3], registered)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
-	require.NoError(t, f.db.Exec("UPDATE resource_bindings SET relation='attachment' WHERE id='binding-1'").Error)
-	_, err = resolve(f.ctx, f.sources[3], refs)
+	_, err = f.store.Read(types.WithIMOriginalScope(f.ctx, types.IMOriginalsLiveMode, []string{"other"}), f.scope, manifest.RevisionID)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+
+	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc-1").Update("enable_status", "disabled").Error)
+	_, _, err = resolve(f.ctx, f.sources[3], registered)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 	_, err = f.store.Read(f.ctx, f.scope, manifest.RevisionID)
 	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
@@ -959,4 +973,49 @@ func TestIMProjectSourceLightweightDocumentProvenanceAndLegacyWikiCompat(t *test
 	require.ErrorIs(t, VerifyWorkspaceSource(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), f.db, f.scope, legacyWiki), ErrWorkspaceSourceProvenance)
 	require.NoError(t, f.db.Model(&types.WikiPage{}).Where("slug = ?", "guide").UpdateColumn("status", types.WikiPageStatusDraft).Error)
 	require.ErrorIs(t, VerifyWorkspaceSource(f.ctx, f.db, f.scope, legacyWiki), ErrWorkspaceSourceProvenance)
+}
+
+func TestIMProjectCommitAndResumeSourcesLiveModeSurvivesSyncAndBlocksRevocation(t *testing.T) {
+	f := newLiveProjectSourceFixture(t)
+	sessions := projectSourceSession(f)
+	req := &types.QARequest{KnowledgeBaseIDs: []string{"kb"}}
+
+	// Simulate chunk, document, resource, and source_image ResumeSources from
+	// a long multi-agent turn during which a background datasource sync updated
+	// the chunk/document/file bytes while keeping the document published.
+	sources := []types.ResumeSource{
+		{
+			Kind: types.ResumeSourceKindChunk, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+			ChunkID: "chunk-1", ContentRevision: 1, Digest: strings.Repeat("1", 64),
+		},
+		{
+			Kind: types.ResumeSourceKindDocument, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+			DocumentRevision: "old-rev-before-sync", Digest: strings.Repeat("2", 64),
+		},
+		{
+			Kind: types.ResumeSourceKindResource, KnowledgeBaseID: "kb", KnowledgeID: "doc-1",
+			ResourceRef: "original://opaque", ResourceID: "res-1", ResourceKind: "source_image",
+			DocumentRevision: "old-rev-before-sync", Digest: strings.Repeat("3", 64),
+		},
+	}
+	// Mutate chunk index_status to pending and mutate file bytes on disk to
+	// simulate a mid-turn background sync.
+	require.NoError(t, f.db.Exec("UPDATE chunks SET index_status='pending', content_revision=9").Error)
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "sources", "source.pdf"), []byte("synced new bytes"), 0o600))
+
+	require.NoError(t, sessions.ValidateIMProjectCommitSources(f.ctx, req, sources))
+	_, refs, err := workspaceSourceRefsFromResumeSources(f.ctx, f.db, nil, f.scope, sources, nil, true)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.Equal(t, types.WorkspaceSourceDocument, refs[0].Kind)
+
+	// Real revocations still fail closed: KB out of scope, disabled doc, deleted doc.
+	require.Error(t, sessions.ValidateIMProjectCommitSources(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), req, sources))
+	_, _, err = workspaceSourceRefsFromResumeSources(types.WithIMKnowledgeScope(f.ctx, []string{"other"}), f.db, nil, f.scope, sources, nil, true)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET enable_status='disabled' WHERE id='doc-1'").Error)
+	require.Error(t, sessions.ValidateIMProjectCommitSources(f.ctx, req, sources))
+	_, _, err = workspaceSourceRefsFromResumeSources(f.ctx, f.db, nil, f.scope, sources, nil, true)
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
 }

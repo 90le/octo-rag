@@ -360,21 +360,32 @@ func withIMProjectProofCheck(ctx context.Context) context.Context {
 	return ctx
 }
 
+// imProjectResumeSourcesFromProof extracts server-observed ResumeSource
+// records from a turn's ResultSourceProof / ProjectSourceProof.
+// For IM project commits, authorization is enforced at the KB + published-doc
+// visibility boundary; incomplete proof flags (e.g. from child agents calling
+// Wiki/list/read/graph or external consultation tools) or >4096 entries must
+// never abort a completed authorized turn. Only invalid schema version or
+// tampered non-runtime authority is rejected.
 func imProjectResumeSourcesFromProof(proof *types.ResultSourceProof) ([]types.ResumeSource, error) {
 	if proof == nil {
 		return nil, nil
 	}
-	if proof.Version != types.ResultSourceProofVersion || !proof.Complete ||
-		proof.Authority != types.SourceProofAuthorityRuntime || len(proof.Sources) > 4096 {
+	if proof.Version != types.ResultSourceProofVersion ||
+		proof.Authority != types.SourceProofAuthorityRuntime {
 		return nil, ErrScopeDenied
 	}
-	return append([]types.ResumeSource(nil), proof.Sources...), nil
+	if len(proof.Sources) == 0 {
+		return nil, nil
+	}
+	limit := min(len(proof.Sources), 4096)
+	return append([]types.ResumeSource(nil), proof.Sources[:limit]...), nil
 }
 
 // imProjectResumeSourcesFromMessage reads only the server-generated
 // ResultSourceProof attached to the completed agent message. Model text and
-// client-supplied fields never enter this path. An incomplete or malformed
-// proof blocks the project commit instead of silently dropping provenance.
+// client-supplied fields never enter this path. Only invalid schema version or
+// tampered non-runtime authority is rejected.
 func imProjectResumeSourcesFromMessage(msg *types.Message) ([]types.ResumeSource, error) {
 	if msg == nil || msg.ExecutionContext.ResultSourceProof == nil {
 		return nil, nil
@@ -396,6 +407,9 @@ func (s *Service) validateIMProjectResumeSources(
 		return nil
 	}
 	if s == nil || s.sessionService == nil || ctx == nil || ctx.Err() != nil {
+		if ctx != nil {
+			logger.Warnf(ctx, "[IM] project resume sources denied stage=validate_precheck")
+		}
 		return ErrScopeDenied
 	}
 	st := imTurnStateFromContext(ctx)
@@ -404,6 +418,7 @@ func (s *Service) validateIMProjectResumeSources(
 		turn = st.artifactTurn
 	}
 	if turn == nil || turn.req == nil || turn.req.scope == nil {
+		logger.Warnf(ctx, "[IM] project resume sources denied stage=missing_turn_scope")
 		return ErrScopeDenied
 	}
 	scope := turn.req.scope
@@ -422,7 +437,8 @@ func (s *Service) validateIMProjectResumeSources(
 	if validator, ok := s.sessionService.(interface {
 		ValidateIMProjectCommitSources(context.Context, *types.QARequest, []types.ResumeSource) error
 	}); ok {
-		if validator.ValidateIMProjectCommitSources(ctx, req, sources) != nil {
+		if err := validator.ValidateIMProjectCommitSources(ctx, req, sources); err != nil {
+			logger.Warnf(ctx, "[IM] project resume sources denied stage=commit_sources count=%d: %v", len(sources), err)
 			return ErrScopeDenied
 		}
 		return nil
@@ -434,6 +450,7 @@ func (s *Service) validateIMProjectResumeSources(
 		ValidateIMProjectResumeSources(context.Context, *types.QARequest, []types.ResumeSource) error
 	}); ok {
 		if err := validator.ValidateIMProjectResumeSources(ctx, req, sources); err != nil {
+			logger.Warnf(ctx, "[IM] project resume sources denied stage=project_resume_sources count=%d: %v", len(sources), err)
 			return ErrScopeDenied
 		}
 		return nil
@@ -442,6 +459,7 @@ func (s *Service) validateIMProjectResumeSources(
 	// cannot distinguish drafts from published reference documents.
 	for _, source := range sources {
 		if source.Kind == types.ResumeSourceKindDocument {
+			logger.Warnf(ctx, "[IM] project resume sources denied stage=generic_validator_doc_unsupported")
 			return ErrScopeDenied
 		}
 	}
@@ -449,9 +467,11 @@ func (s *Service) validateIMProjectResumeSources(
 		ValidateResumeSources(context.Context, *types.QARequest, []types.ResumeSource) error
 	})
 	if !ok {
+		logger.Warnf(ctx, "[IM] project resume sources denied stage=no_resume_validator")
 		return ErrScopeDenied
 	}
 	if err := validator.ValidateResumeSources(ctx, req, sources); err != nil {
+		logger.Warnf(ctx, "[IM] project resume sources denied stage=generic_resume_sources count=%d: %v", len(sources), err)
 		return ErrScopeDenied
 	}
 	return nil
@@ -813,6 +833,7 @@ func (s *Service) finishIMProjectTurn(
 		return ctx, answer, nil
 	}
 	if err := checkIMProjectBoundary(ctx); err != nil {
+		logger.Warnf(ctx, "[IM] project turn denied stage=entry_boundary reason_code=%s", imLogReason(err))
 		s.abortIMProjectTurn(ctx, turn)
 		return ctx, "", err
 	}
@@ -826,13 +847,23 @@ func (s *Service) finishIMProjectTurn(
 	}
 	originals, err := types.RegisteredOriginalInputs(ctx)
 	if err != nil {
+		logger.Warnf(ctx, "[IM] project turn denied stage=registered_originals: %v", err)
 		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
 		return ctx, answer, ErrScopeDenied
 	}
 	plan, allowed, planErr := projectDeliveryPlan(ctx, msg)
 	if planErr != nil {
-		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
-		return ctx, imUnconfirmedArtifactAnswer(answer), ErrScopeDenied
+		if errors.Is(planErr, errTeamPlanNotReady) {
+			// A non-completed or still-draining collaboration group must not be
+			// misclassified as a permission revocation; skip automatic file
+			// delivery while preserving the completed text answer.
+			logger.Warnf(ctx, "[IM] project delivery plan not ready; preserving answer without attachment delivery: %v", planErr)
+			plan, allowed = nil, false
+		} else {
+			logger.Warnf(ctx, "[IM] project turn denied stage=delivery_plan: %v", planErr)
+			s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
+			return ctx, imUnconfirmedArtifactAnswer(answer), ErrScopeDenied
+		}
 	}
 	var stage *imProjectOutputStage
 	var deferredOutputs bool
@@ -899,9 +930,17 @@ func (s *Service) finishIMProjectTurn(
 	}
 	hasOutputs := len(selected) != 0 || len(texts) != 0 || len(files) != 0 || deferredOutputs
 	resumeSources, resumeErr := imProjectResumeSourcesForTurn(ctx, msg)
-	if hasOutputs && (resumeErr != nil || s.validateIMProjectResumeSources(ctx, resumeSources) != nil) {
-		s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
-		return ctx, answer, ErrScopeDenied
+	if hasOutputs {
+		if resumeErr != nil {
+			logger.Warnf(ctx, "[IM] project turn denied stage=resume_sources_extract: %v", resumeErr)
+			s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
+			return ctx, answer, ErrScopeDenied
+		}
+		if err := s.validateIMProjectResumeSources(ctx, resumeSources); err != nil {
+			logger.Warnf(ctx, "[IM] project turn denied stage=resume_sources_validate count=%d: %v", len(resumeSources), err)
+			s.abortIMProjectTurn(context.WithoutCancel(ctx), turn)
+			return ctx, answer, ErrScopeDenied
+		}
 	}
 	if hasOutputs || proof != nil || len(originals) > 0 || len(resumeSources) > 0 || resumeErr != nil {
 		refs, quality := proof.snapshot()
@@ -919,6 +958,7 @@ func (s *Service) finishIMProjectTurn(
 	if st := imTurnStateFromContext(ctx); canMirror && allowOutputs && stage != nil && st != nil && !st.prohibitPersistence && projectPlanCurrent(ctx, msg, plan) {
 		mirrored = mirrorIMProjectOutputs(ctx, turn, texts, files)
 		if mirrored == nil {
+			logger.Warnf(ctx, "[IM] project turn denied stage=mirror_outputs")
 			s.abortIMProjectTurn(ctx, turn)
 			return ctx, "", ErrScopeDenied
 		}
@@ -977,12 +1017,15 @@ func (s *Service) finishIMProjectTurn(
 		proofSet = turn.UnchangedProvenance()
 		if !proofSet.Valid() || msg == nil || s.projectTurns == nil ||
 			s.projectTurns.VerifyOutputRevision(ctx, revisionID, msg.ID, headOnly, headOnly, proofSet) != nil {
+			logger.Warnf(ctx, "[IM] project turn denied stage=unchanged_output_revision independent=%t head_only=%t valid=%t",
+				independent, headOnly, proofSet.Valid())
 			return ctx, imUnconfirmedArtifactAnswer(answer), ErrScopeDenied
 		}
 	}
 	autoDelivery := imProjectAutoDeliveryAllowed(ctx, stopUnconfirmed)
 	if !autoDelivery {
 		if err := checkIMProjectBoundary(ctx); err != nil {
+			logger.Warnf(ctx, "[IM] project turn denied stage=post_finish_boundary reason_code=%s", imLogReason(err))
 			return ctx, "", err
 		}
 	}
@@ -1006,6 +1049,7 @@ func (s *Service) finishIMProjectTurn(
 	})
 	if stage != nil && msg != nil {
 		if err := stage.verifySelections(ctx, turn); err != nil {
+			logger.Warnf(ctx, "[IM] project turn denied stage=verify_selections count=%d: %v", len(selected), err)
 			return ctx, "", err
 		}
 		if len(selected) > 0 && (revisionID == "" || (!autoDelivery && !stopUnconfirmed)) {
