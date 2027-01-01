@@ -32037,6 +32037,9 @@
                         "type": "string"
                     }
                 },
+                "lightweight": {
+                    "type": "boolean"
+                },
                 "model_id": {
                     "type": "string"
                 },

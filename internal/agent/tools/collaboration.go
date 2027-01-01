@@ -30,6 +30,21 @@ var CollaborationToolNames = []string{
 // never accept a model-supplied owner, tenant, permission or session identifier.
 type ResolveDelegatedAgent func(context.Context, string) (string, error)
 
+type lightweightWorkerKey struct{}
+
+// WithLightweightWorkerRequest marks a spawn resolution as requesting the
+// attenuated read-only lightweight Map-Reduce worker profile.
+func WithLightweightWorkerRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lightweightWorkerKey{}, true)
+}
+
+// IsLightweightWorkerRequest reports whether the current spawn resolution
+// requested the attenuated read-only lightweight Map-Reduce worker profile.
+func IsLightweightWorkerRequest(ctx context.Context) bool {
+	v, _ := ctx.Value(lightweightWorkerKey{}).(bool)
+	return v
+}
+
 // CollaborationTool executes a collaboration command within its runtime binding.
 type CollaborationTool struct {
 	BaseTool
@@ -90,7 +105,8 @@ func NewTeamCollaborationTools(
 				"\"depends_on\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512}," +
 				"\"description\":\"Required prerequisite step ids or task names. The step waits for every input and does not start after failure, cancellation, timeout or replacement.\"}," +
 				"\"review_of\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512}," +
-				"\"description\":\"Inputs this independent reviewer must wait for and review. Review and lead summary are separate stages.\"}",
+				"\"description\":\"Inputs this independent reviewer must wait for and review. Review and lead summary are separate stages.\"}," +
+				"\"lightweight\":{\"type\":\"boolean\",\"description\":\"Optional fast read-only Map-Reduce worker profile (zero-Docker, read-only tools, low reasoning, capped iterations). Requires omitting agent_id.\"}",
 			[]string{"task_name", "message"},
 		},
 		{
@@ -223,16 +239,17 @@ func (t *CollaborationTool) ExecutionTimeout() time.Duration { return 65 * time.
 // Execute validates arguments and dispatches the scoped collaboration operation.
 func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
 	var in struct {
-		AgentID   string   `json:"agent_id"`
-		Name      string   `json:"task_name"`
-		Message   string   `json:"message"`
-		Target    string   `json:"target"`
-		Expected  string   `json:"expected_run_id"`
-		Prefix    string   `json:"path_prefix"`
-		Timeout   *int     `json:"timeout_ms"`
-		StepID    string   `json:"step_id"`
-		DependsOn []string `json:"depends_on"`
-		ReviewOf  []string `json:"review_of"`
+		AgentID     string   `json:"agent_id"`
+		Name        string   `json:"task_name"`
+		Message     string   `json:"message"`
+		Target      string   `json:"target"`
+		Expected    string   `json:"expected_run_id"`
+		Prefix      string   `json:"path_prefix"`
+		Timeout     *int     `json:"timeout_ms"`
+		StepID      string   `json:"step_id"`
+		DependsOn   []string `json:"depends_on"`
+		ReviewOf    []string `json:"review_of"`
+		Lightweight bool     `json:"lightweight"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
@@ -245,7 +262,7 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 	b := t.binding
 	ctx = b.Context(ctx)
 	exec, _ := ToolExecFromContext(ctx)
-	if t.Name() != "spawn_agent" && (in.StepID != "" || len(in.DependsOn) > 0 || len(in.ReviewOf) > 0) {
+	if t.Name() != "spawn_agent" && (in.StepID != "" || len(in.DependsOn) > 0 || len(in.ReviewOf) > 0 || in.Lightweight) {
 		return MemberFailure("invalid", "none"), nil
 	}
 	var out any
@@ -260,6 +277,9 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 			return memberFailure("denied", "none", "当前会话未启用成员解析。"), nil
 		}
 		if len(t.roster) != 0 {
+			if in.Lightweight {
+				return memberFailure("invalid", "none", "固定团队名单不支持临时切换 lightweight 模式。"), nil
+			}
 			m, ok := t.roster[in.Name]
 			if !ok || (in.AgentID != "" && in.AgentID != m.AgentID) {
 				return memberFailure("invalid", "none", "请选择已配置的任务名，不要另传 agent_id。"), nil
@@ -267,8 +287,15 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 			in.AgentID = m.AgentID
 			in.Message = CollaborationAssignment(m, in.Message)
 		}
+		if in.Lightweight && in.AgentID != "" {
+			return memberFailure("invalid", "none", "lightweight 模式不能与 agent_id 同时使用。"), nil
+		}
+		resolveCtx := ctx
+		if in.Lightweight {
+			resolveCtx = WithLightweightWorkerRequest(ctx)
+		}
 		var snapshot string
-		snapshot, err = t.resolve(ctx, in.Name, in.AgentID)
+		snapshot, err = t.resolve(resolveCtx, in.Name, in.AgentID)
 		if err != nil {
 			break
 		}
@@ -284,7 +311,11 @@ func (t *CollaborationTool) Execute(ctx context.Context, args json.RawMessage) (
 				review := append([]string(nil), in.ReviewOf...)
 				slices.Sort(deps)
 				slices.Sort(review)
-				key = "plan:" + collaborationToolDigest(t.Name(), in.AgentID, in.Message, deps, review)
+				if in.Lightweight {
+					key = "plan:" + collaborationToolDigest(t.Name(), "lightweight", in.AgentID, in.Message, deps, review)
+				} else {
+					key = "plan:" + collaborationToolDigest(t.Name(), in.AgentID, in.Message, deps, review)
+				}
 			}
 		}
 		role := ""

@@ -255,6 +255,7 @@ func (m *memberDelegate) schema() json.RawMessage {
 		}
 		if m.local && !m.fixedRoster {
 			fields["agent_id"] = map[string]any{"type": "string", "maxLength": 64, "description": "internal: only"}
+			fields["lightweight"] = map[string]any{"type": "boolean", "description": "internal: fast read-only"}
 		}
 		if m.local {
 			fields["step_id"] = map[string]any{
@@ -303,14 +304,15 @@ type memberOperation struct {
 	Offset      *int   `json:"offset,omitempty"`
 	Action      string `json:"action,omitempty"`
 	Assignments []struct {
-		Ref       string   `json:"ref"`
-		AgentID   string   `json:"agent_id,omitempty"`
-		Question  string   `json:"question"`
-		Intent    string   `json:"intent,omitempty"`
-		Continue  bool     `json:"continue_topic,omitempty"`
-		StepID    string   `json:"step_id,omitempty"`
-		DependsOn []string `json:"depends_on,omitempty"`
-		ReviewOf  []string `json:"review_of,omitempty"`
+		Ref         string   `json:"ref"`
+		AgentID     string   `json:"agent_id,omitempty"`
+		Question    string   `json:"question"`
+		Intent      string   `json:"intent,omitempty"`
+		Continue    bool     `json:"continue_topic,omitempty"`
+		StepID      string   `json:"step_id,omitempty"`
+		DependsOn   []string `json:"depends_on,omitempty"`
+		ReviewOf    []string `json:"review_of,omitempty"`
+		Lightweight bool     `json:"lightweight,omitempty"`
 	} `json:"assignments,omitempty"`
 	Target      string   `json:"target,omitempty"`
 	Message     string   `json:"message,omitempty"`
@@ -565,8 +567,8 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 				if a.Intent != "" && a.Intent != "consult" {
 					return memberValidationFailure("assignments.intent", "internal task supports only consult or empty intent"), nil
 				}
-				if a.AgentID != "" || a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 {
-					return memberValidationFailure("assignments", "agent_id, step_id, depends_on, and review_of are not allowed on followup"), nil
+				if a.AgentID != "" || a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 || a.Lightweight {
+					return memberValidationFailure("assignments", "agent_id, step_id, depends_on, review_of, and lightweight are not allowed on followup"), nil
 				}
 				return call("followup_task", map[string]string{"target": name, "message": a.Question, "expected_run_id": op.Expected})
 			}
@@ -601,7 +603,16 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 				if m.fixedRoster && a.AgentID != "" {
 					return memberValidationFailure("assignments.agent_id", "not allowed with a fixed roster"), nil
 				}
+				if m.fixedRoster && a.Lightweight {
+					return memberValidationFailure("assignments.lightweight", "not allowed with a fixed roster"), nil
+				}
+				if a.Lightweight && a.AgentID != "" {
+					return memberValidationFailure("assignments.lightweight", "cannot be combined with agent_id"), nil
+				}
 				input := map[string]any{"task_name": name, "message": a.Question, "agent_id": a.AgentID}
+				if a.Lightweight {
+					input["lightweight"] = true
+				}
 				if a.StepID != "" {
 					input["step_id"] = a.StepID
 				}
@@ -628,8 +639,8 @@ func (m *memberDelegate) Execute(ctx context.Context, args json.RawMessage) (*ty
 			if a.AgentID != "" {
 				return memberFailure("wrong_route", "none", "assignments.agent_id: external member cannot use agent_id"), nil
 			}
-			if a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 {
-				return memberValidationFailure("assignments", "step_id, depends_on, and review_of are only allowed for internal tasks"), nil
+			if a.StepID != "" || len(a.DependsOn) > 0 || len(a.ReviewOf) > 0 || a.Lightweight {
+				return memberValidationFailure("assignments", "step_id, depends_on, review_of, and lightweight are only allowed for internal tasks"), nil
 			}
 			if strings.TrimSpace(a.Ref) == "" {
 				return memberValidationFailure("assignments.ref", "must not be empty"), nil
@@ -746,6 +757,12 @@ func (m *memberDelegate) spawnInternalBatch(ctx context.Context, op memberOperat
 		if m.fixedRoster && a.AgentID != "" {
 			return memberValidationFailure("assignments.agent_id", "not allowed with a fixed roster"), nil
 		}
+		if m.fixedRoster && a.Lightweight {
+			return memberValidationFailure("assignments.lightweight", "not allowed with a fixed roster"), nil
+		}
+		if a.Lightweight && a.AgentID != "" {
+			return memberValidationFailure("assignments.lightweight", "cannot be combined with agent_id"), nil
+		}
 		agentID := a.AgentID
 		query := a.Question
 		role := ""
@@ -758,7 +775,11 @@ func (m *memberDelegate) spawnInternalBatch(ctx context.Context, op memberOperat
 			query = CollaborationAssignment(member, a.Question)
 			role = member.Role
 		}
-		snapshot, err := w.resolve(ctx, name, agentID)
+		resolveCtx := ctx
+		if a.Lightweight {
+			resolveCtx = WithLightweightWorkerRequest(ctx)
+		}
+		snapshot, err := w.resolve(resolveCtx, name, agentID)
 		if err != nil {
 			res := MemberExecutionFailure(err)
 			if len(cards) > 0 && agentID != "" && res != nil && res.Data["code"] == "denied" && res.Data["dispatch"] == "none" {
@@ -778,7 +799,11 @@ func (m *memberDelegate) spawnInternalBatch(ctx context.Context, op memberOperat
 				review := append([]string(nil), a.ReviewOf...)
 				slices.Sort(deps)
 				slices.Sort(review)
-				key = "plan:" + collaborationToolDigest("spawn_agent", name, agentID, query, deps, review)
+				if a.Lightweight {
+					key = "plan:" + collaborationToolDigest("spawn_agent", "lightweight", name, agentID, query, deps, review)
+				} else {
+					key = "plan:" + collaborationToolDigest("spawn_agent", name, agentID, query, deps, review)
+				}
 			}
 		}
 		reqs = append(reqs, collaboration.SpawnRequest{

@@ -30,7 +30,9 @@ func filterInheritedMembers(
 		if resolve == nil {
 			return collaboration.ErrScope
 		}
-		raw, err := resolve(ctx, types.CollaborationMember{Name: m.Name, AgentID: m.AgentID})
+		var prev delegatedConfig
+		lightweight := json.Unmarshal([]byte(m.ConfigJSON), &prev) == nil && prev.Limits != nil && prev.Limits.Lightweight
+		raw, err := resolve(ctx, types.CollaborationMember{Name: m.Name, AgentID: m.AgentID, Lightweight: lightweight})
 		if err != nil || !canContinueDelegation(m.ConfigJSON, raw) {
 			stale[m.ID] = true
 		}
@@ -56,6 +58,11 @@ func canContinueDelegation(previous, next string) bool {
 		old.ActingVia != fresh.ActingVia || old.runMode() != fresh.runMode() ||
 		old.Access != fresh.Access || old.AssistantParent != fresh.AssistantParent ||
 		old.modelID() != fresh.modelID() {
+		return false
+	}
+	oldLightweight := old.Limits != nil && old.Limits.Lightweight
+	freshLightweight := fresh.Limits != nil && fresh.Limits.Lightweight
+	if oldLightweight != freshLightweight {
 		return false
 	}
 	if a, b := old.Inherited, fresh.Inherited; a != nil && b != nil {

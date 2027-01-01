@@ -102,6 +102,7 @@ type CollaborationMember struct {
 	Role             string                `json:"role,omitempty" yaml:"role,omitempty"`
 	AgentID          string                `json:"agent_id,omitempty" yaml:"agent_id,omitempty"`
 	ModelID          string                `json:"model_id,omitempty" yaml:"model_id,omitempty"`
+	Lightweight      bool                  `json:"lightweight,omitempty" yaml:"lightweight,omitempty"`
 	SkillNames       []string              `json:"skill_names" yaml:"skill_names"`
 	KnowledgeBaseIDs []string              `json:"knowledge_base_ids" yaml:"knowledge_base_ids"`
 	Pricing          *CollaborationPricing `json:"pricing,omitempty" yaml:"pricing,omitempty"`
@@ -169,6 +170,9 @@ func (c *CollaborationConfig) Validate() error {
 		if (m.AgentID != "" && !validMemberRef(m.AgentID, 64)) || (m.ModelID != "" && !validMemberRef(m.ModelID, 128)) ||
 			!validMemberRefs(m.SkillNames) || !validMemberRefs(m.KnowledgeBaseIDs) {
 			return fmt.Errorf("invalid collaboration resource at position %d", i+1)
+		}
+		if m.Lightweight && m.AgentID != "" {
+			return fmt.Errorf("lightweight collaboration member cannot specify agent_id at position %d", i+1)
 		}
 		if p := m.Pricing; p != nil {
 			if (p.Currency != "CNY" && p.Currency != "USD") ||
