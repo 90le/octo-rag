@@ -31,6 +31,7 @@ const (
 // ProgressDetailLevel controls rendering verbosity under normal and budget-constrained frames.
 type ProgressDetailLevel string
 
+// Supported progress detail levels for AdaptiveCard rendering.
 const (
 	ProgressDetailDetailed ProgressDetailLevel = "detailed"
 	ProgressDetailCompact  ProgressDetailLevel = "compact"
@@ -40,6 +41,7 @@ const (
 // ProgressExpansion controls initial visibility of collapsible sections.
 type ProgressExpansion string
 
+// Supported initial expansion states for collapsible progress sections.
 const (
 	ProgressExpansionCollapsed ProgressExpansion = "collapsed"
 	ProgressExpansionExpanded  ProgressExpansion = "expanded"
@@ -390,8 +392,8 @@ func SafeProgressFilename(raw string) string {
 	return SafeProgressText(base, 64)
 }
 
-// FormatDurationZh formats a duration into concise Chinese elapsed text.
-func FormatDurationZh(d time.Duration) string {
+// DurationZh formats a duration into concise Chinese elapsed text.
+func DurationZh(d time.Duration) string {
 	secs := max(0, int(d.Seconds()))
 	days := secs / 86400
 	hours := (secs / 3600) % 24
@@ -409,8 +411,8 @@ func FormatDurationZh(d time.Duration) string {
 	}
 }
 
-// FormatCompactMs formats milliseconds compactly (e.g. "420ms", "1.2s", "1 分 5 秒").
-func FormatCompactMs(ms int64) string {
+// CompactMs formats milliseconds compactly (e.g. "420ms", "1.2s", "1 分 5 秒").
+func CompactMs(ms int64) string {
 	if ms < 0 {
 		return ""
 	}
@@ -420,7 +422,7 @@ func FormatCompactMs(ms int64) string {
 	if ms < 60000 {
 		return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
 	}
-	return FormatDurationZh(time.Duration(ms) * time.Millisecond)
+	return DurationZh(time.Duration(ms) * time.Millisecond)
 }
 
 func formatCharCount(n int) string {
@@ -687,10 +689,10 @@ func renderProgressCardWithLimits(
 	}
 
 	// Build single-line summary bar (concise, only non-empty metrics).
-	elapsedText := "已用时 " + FormatDurationZh(input.Elapsed)
+	elapsedText := "已用时 " + DurationZh(input.Elapsed)
 	summaryParts := []string{elapsedText}
 	if detailLevel == ProgressDetailDetailed && input.TTFTMs > 0 {
-		summaryParts = append(summaryParts, "首字 "+FormatCompactMs(input.TTFTMs))
+		summaryParts = append(summaryParts, "首字 "+CompactMs(input.TTFTMs))
 	}
 	if detailLevel != ProgressDetailMinimal && step > 0 {
 		summaryParts = append(summaryParts, fmt.Sprintf("第 %d 步", step))
@@ -727,7 +729,7 @@ func renderProgressCardWithLimits(
 			if thinkingChars > 0 {
 				tSec := ""
 				if input.ThinkingSeconds > 0 {
-					tSec = "已思考 " + FormatDurationZh(time.Duration(input.ThinkingSeconds)*time.Second) + "，"
+					tSec = "已思考 " + DurationZh(time.Duration(input.ThinkingSeconds)*time.Second) + "，"
 				}
 				tStatus := "active"
 				if outputChars > 0 || activeTools > 0 {
@@ -803,9 +805,10 @@ func renderProgressCardWithLimits(
 		// when no tool, team, or file section exists yet.
 		if len(groups) == 0 {
 			rowStatus := "active"
-			if state == "completed" {
+			switch state {
+			case "completed":
 				rowStatus = "done"
-			} else if state == "error" {
+			case "error":
 				rowStatus = "failed"
 			}
 			groups = append(groups, progressPhaseGroup{
@@ -959,7 +962,7 @@ func buildTimelineActionItems(timeline []ProgressTimelineEntry, totalCalls, maxR
 			detail += "（重试后）"
 		}
 		if item.DurationMs > 0 {
-			detail += " (" + FormatCompactMs(item.DurationMs) + ")"
+			detail += " (" + CompactMs(item.DurationMs) + ")"
 		}
 		actions = append(actions, makeProgressActionItem(label, detail, item.Status))
 	}

@@ -989,7 +989,7 @@ func buildProgressEditBody(
 const groupProgressDelay = 1200 * time.Millisecond
 
 func formatProgressElapsed(elapsed time.Duration) string {
-	return "已用时 " + format.FormatDurationZh(elapsed)
+	return "已用时 " + format.DurationZh(elapsed)
 }
 
 func (p *progressCard) run(ctx context.Context) {
