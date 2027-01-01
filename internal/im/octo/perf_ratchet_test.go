@@ -598,7 +598,7 @@ func TestPerfRatchetMetadataCachesAndAdmissionTicket(t *testing.T) {
 		require.EqualValues(t, 4, f.cardProfileCall.Load())
 	})
 
-	t.Run("scope_md_10s_cache_and_invalidation", func(t *testing.T) {
+	t.Run("scope_md_60s_cache_and_invalidation", func(t *testing.T) {
 		f := newPerfRatchetFixture(t, false)
 		now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 		f.adapter.scopeDocs.now = func() time.Time { return now }
@@ -611,17 +611,22 @@ func TestPerfRatchetMetadataCachesAndAdmissionTicket(t *testing.T) {
 		docs2, err := f.adapter.ContextDocuments(t.Context(), scope)
 		require.NoError(t, err)
 		require.Len(t, docs2, 1)
-		require.EqualValues(t, 1, f.mdCalls.Load(), "second /md within 10s must hit cache")
+		require.EqualValues(t, 1, f.mdCalls.Load(), "second /md within 60s must hit cache")
 
 		f.adapter.InvalidateScopeDocumentCache("grp001", "")
 		_, err = f.adapter.ContextDocuments(t.Context(), scope)
 		require.NoError(t, err)
 		require.EqualValues(t, 2, f.mdCalls.Load(), "invalidation must force fresh /md fetch")
 
-		now = now.Add(10 * time.Second)
+		now = now.Add(30 * time.Second)
 		_, err = f.adapter.ContextDocuments(t.Context(), scope)
 		require.NoError(t, err)
-		require.EqualValues(t, 3, f.mdCalls.Load(), "10s TTL expiry must refresh /md")
+		require.EqualValues(t, 2, f.mdCalls.Load(), "/md must stay cached at 30s within 60s TTL")
+
+		now = now.Add(30 * time.Second)
+		_, err = f.adapter.ContextDocuments(t.Context(), scope)
+		require.NoError(t, err)
+		require.EqualValues(t, 3, f.mdCalls.Load(), "60s TTL expiry must refresh /md")
 	})
 
 	t.Run("admission_ticket_strictly_progress_tick_only_and_5s_ttl", func(t *testing.T) {

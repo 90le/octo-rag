@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,30 +19,52 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
+const (
+	maxTrackedToolCalls      = 64
+	maxDisplaySessionPending = 99
+)
+
+type progressToolCall struct {
+	callID     string
+	toolName   string
+	status     string // "active" | "done" | "failed"
+	durationMs int64
+}
+
 // Progress cards are independent of durable answer delivery. Only fixed labels
-// leave the process; raw thoughts, tool arguments and retrieval results do not.
+// and bounded telemetry counts leave the process; raw thoughts, tool arguments,
+// retrieval snippets, and internal hostnames never do.
 // Groups require an explicit native mention of this Bot.
 type progressCard struct {
-	adapter        *Adapter
-	message        *im.IncomingMessage
-	updates        chan struct{}
-	finish         chan im.ProcessingResult
-	done           chan struct{}
-	once           sync.Once
-	mu             sync.Mutex
-	history        []string
-	hideTools      bool
-	started        time.Time
-	team           *teamProgress
-	stoppedTeam    bool
-	output         im.OutputProgress
-	product        im.ProductWaitProgress
-	evidence       progressEvidence
-	sessionPending int
-	ticket         *admissionTicket
-	visible        atomic.Bool
-	displayMode    bool
-	seq            int64
+	adapter          *Adapter
+	message          *im.IncomingMessage
+	updates          chan struct{}
+	finish           chan im.ProcessingResult
+	done             chan struct{}
+	once             sync.Once
+	mu               sync.Mutex
+	history          []string
+	hideTools        bool
+	started          time.Time
+	team             *teamProgress
+	stoppedTeam      bool
+	output           im.OutputProgress
+	product          im.ProductWaitProgress
+	evidence         progressEvidence
+	sessionPending   int
+	step             int
+	thinkingChars    int
+	thinkingDuration time.Duration
+	outputChars      int
+	ttft             time.Duration
+	toolCalls        []progressToolCall
+	toolIndex        map[string]int
+	toolTotalCount   int
+	deliveredFiles   []string
+	ticket           *admissionTicket
+	visible          atomic.Bool
+	displayMode      bool
+	seq              int64
 }
 
 type cardTemplateRef struct {
@@ -51,12 +73,17 @@ type cardTemplateRef struct {
 }
 
 type progressProfile struct {
-	Enabled bool `json:"enabled"`
-	Limits  struct {
+	Enabled     bool     `json:"enabled"`
+	CardVersion string   `json:"card_version"`
+	Profiles    []string `json:"profiles"`
+	Elements    []string `json:"elements"`
+	Actions     []string `json:"actions"`
+	Limits      struct {
 		MaxPayloadBytes int `json:"max_payload_bytes"`
 	} `json:"limits"`
 	Config struct {
 		CardEnabled        bool             `json:"card_enabled"`
+		DisplayEnabled     bool             `json:"display_enabled"`
 		InteractionEnabled bool             `json:"interaction_enabled"`
 		ReasoningEnabled   bool             `json:"reasoning_enabled"`
 		ReasoningRef       *cardTemplateRef `json:"reasoning_template_ref"`
@@ -77,96 +104,60 @@ type progressProfile struct {
 	} `json:"templating"`
 }
 
+// resolveMode negotiates Compact AdaptiveCard 1.5 or flat Display AdaptiveCard 1.5
+// strictly from advertised server capabilities. Unsupported profiles fail closed.
+func (p progressProfile) resolveMode() CardRenderMode {
+	if !p.Enabled || !p.Config.CardEnabled || !p.Config.DisplayEnabled {
+		return ""
+	}
+	if p.CardVersion != format.CardVersion15 && p.CardVersion != "2.0" {
+		return ""
+	}
+	if !slices.Contains(p.Profiles, format.CardProfileOctoV1) {
+		return ""
+	}
+	if slices.Contains(p.Actions, "Action.ToggleVisibility") &&
+		hasAllStrings(p.Elements, "TextBlock", "Container", "ColumnSet", "Image") {
+		return CardModeCompact
+	}
+	return CardModeDisplay
+}
+
 func (p progressProfile) supported() bool {
-	ok, _ := p.supportsProgress(false)
-	return ok
+	return p.resolveMode() != ""
 }
 
-// A progress display must be able to handle every action the platform may
-// render. A team card can bind native stop, but never a blind business retry.
-func (p progressProfile) supportsProgress(team bool) (supported, stop bool) {
-	ref := p.Config.ReasoningRef
-	if !p.Enabled || !p.Config.CardEnabled || !p.Config.ReasoningEnabled || ref == nil ||
-		ref.ID != "ai.reasoning-process" || ref.Version != "0.4.1" ||
-		!p.Templating.Supported || p.Templating.Wire != "template-ref/v1" {
-		return false, false
+func (p progressProfile) maxPayloadBytes() int {
+	limit := p.Limits.MaxPayloadBytes
+	if limit <= 0 || limit > format.DefaultProgressMaxPayloadBytes {
+		return format.DefaultProgressMaxPayloadBytes
 	}
-	matches := 0
-	for _, template := range p.Templating.Templates {
-		if template.ID != ref.ID || template.Version != ref.Version {
-			continue
-		}
-		matches++
-		active, result, failure := false, false, false
-		for _, view := range template.Views {
-			if len(view.Actions) != 0 {
-				if !team || !p.Config.InteractionEnabled || view.Name != "active" ||
-					len(view.Actions) != 1 || view.Actions[0] != "reasoning_stop" {
-					return false, false
-				}
-				stop = true
-			}
-			switch view.Name {
-			case "active":
-				if active {
-					return false, false
-				}
-				active = view.WireProfile == "octo/v2" && hasStates(view.States, "reasoning", "answering")
-			case "result":
-				if result {
-					return false, false
-				}
-				result = view.WireProfile == "octo/v1" && hasStates(view.States, "completed", "stopped")
-			case "error":
-				if failure {
-					return false, false
-				}
-				failure = view.WireProfile == "octo/v2" && hasStates(view.States, "error")
-			default:
-				return false, false
-			}
-		}
-		if len(template.Views) != 3 || !active || !result || !failure {
-			return false, false
-		}
-	}
-	return matches == 1, stop
-}
-
-func (p progressProfile) fits(data map[string]any) bool {
-	return p.fitsPayload(map[string]any{
-		"type": 17, "template_ref": p.Config.ReasoningRef, "state": data["state"], "data": data,
-	})
+	return limit
 }
 
 func (p progressProfile) fitsPayload(payload map[string]any) bool {
-	limit := p.Limits.MaxPayloadBytes
-	if limit == 0 || limit > 16<<10 {
-		limit = 16 << 10
-	}
 	raw, err := json.Marshal(payload)
-	return err == nil && len(raw) <= limit
+	return err == nil && len(raw) <= p.maxPayloadBytes()
 }
 
-func hasStates(states []string, required ...string) bool {
+func hasAllStrings(list []string, required ...string) bool {
 	for _, want := range required {
-		found := false
-		for _, state := range states {
-			found = found || state == want
-		}
-		if !found {
+		if !slices.Contains(list, want) {
 			return false
 		}
 	}
 	return true
 }
 
+func hasStates(states []string, required ...string) bool {
+	return hasAllStrings(states, required...)
+}
+
 var (
 	_ im.ProcessingProgressNotifier = (*Adapter)(nil)
 	_ im.SessionQueueProgress       = (*progressCard)(nil)
+	_ im.ProgressDetailObserver     = (*progressCard)(nil)
 )
-
-const maxDisplaySessionPending = 99
 
 // ReportSessionPending updates only the bounded count of follow-up turns
 // waiting behind this turn in the same session's FIFO lane. Queued message
@@ -189,6 +180,170 @@ func (p *progressCard) ReportSessionPending(count int) {
 	p.sessionPending = count
 	p.notify()
 	p.mu.Unlock()
+}
+
+// ReportStep records the current monotonic agent iteration count.
+func (p *progressCard) ReportStep(step int) {
+	if p == nil || step <= 0 {
+		return
+	}
+	p.mu.Lock()
+	if step > p.step {
+		p.step = step
+		p.notify()
+	}
+	p.mu.Unlock()
+}
+
+// ReportThoughtStats records only rune counts and elapsed duration of model
+// thinking events. Raw thought text is never accepted or retained.
+func (p *progressCard) ReportThoughtStats(chars int, duration time.Duration) {
+	if p == nil {
+		return
+	}
+	if chars < 0 {
+		chars = 0
+	}
+	if duration < 0 {
+		duration = 0
+	}
+	p.mu.Lock()
+	changed := chars != p.thinkingChars
+	p.thinkingChars = chars
+	p.thinkingDuration = duration
+	if changed {
+		p.notify()
+	}
+	p.mu.Unlock()
+}
+
+// ReportToolStart records one started tool call using only its fixed public name.
+func (p *progressCard) ReportToolStart(callID, toolName string) {
+	if p == nil || !format.HasKnownProgressToolLabel(toolName) {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.hideTools || (p.team != nil && (!p.team.ShowTools || len(p.team.Tasks) > 0)) {
+		return
+	}
+	if callID != "" && p.toolIndex != nil {
+		if _, dup := p.toolIndex[callID]; dup {
+			return
+		}
+	}
+	if p.toolIndex == nil {
+		p.toolIndex = make(map[string]int)
+	}
+	if len(p.toolCalls) >= maxTrackedToolCalls {
+		p.toolCalls = append(p.toolCalls[:0], p.toolCalls[1:]...)
+		clear(p.toolIndex)
+		for i, c := range p.toolCalls {
+			if c.callID != "" {
+				p.toolIndex[c.callID] = i
+			}
+		}
+	}
+	idx := len(p.toolCalls)
+	p.toolCalls = append(p.toolCalls, progressToolCall{
+		callID:   callID,
+		toolName: toolName,
+		status:   "active",
+	})
+	if callID != "" {
+		p.toolIndex[callID] = idx
+	}
+	p.toolTotalCount++
+	p.notify()
+}
+
+// ReportToolFinish updates the status and elapsed duration of a tracked tool call.
+func (p *progressCard) ReportToolFinish(callID, toolName string, success bool, duration time.Duration) {
+	if p == nil || callID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.hideTools || (p.team != nil && (!p.team.ShowTools || len(p.team.Tasks) > 0)) {
+		return
+	}
+	if p.toolIndex == nil {
+		return
+	}
+	idx, ok := p.toolIndex[callID]
+	if !ok || idx < 0 || idx >= len(p.toolCalls) {
+		return
+	}
+	if toolName != "" && p.toolCalls[idx].toolName != toolName {
+		return
+	}
+	status := "done"
+	if !success {
+		status = "failed"
+	}
+	durMs := duration.Milliseconds()
+	if durMs < 0 {
+		durMs = 0
+	}
+	p.toolCalls[idx].status = status
+	p.toolCalls[idx].durationMs = durMs
+	p.notify()
+}
+
+// ReportOutputStats records cumulative streamed answer rune count and TTFT.
+// Raw answer text is never accepted or retained.
+func (p *progressCard) ReportOutputStats(chars int, ttft time.Duration) {
+	if p == nil {
+		return
+	}
+	if chars < 0 {
+		chars = 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.team != nil && len(p.team.Tasks) > 0 &&
+		!im.NewTeamProgressView(p.team.Tasks, im.OctoTeamPolicy{}).ChildrenEnded() {
+		return
+	}
+	changed := chars != p.outputChars || (p.ttft == 0 && ttft > 0)
+	p.outputChars = chars
+	if p.ttft == 0 && ttft > 0 {
+		p.ttft = ttft
+	}
+	if changed {
+		p.notify()
+	}
+}
+
+// ReportOutputRetract clears retracted preamble output statistics.
+func (p *progressCard) ReportOutputRetract() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.outputChars != 0 {
+		p.outputChars = 0
+		p.notify()
+	}
+	p.mu.Unlock()
+}
+
+// ReportDeliveredFile records a sanitized delivered/saved filename (max 8).
+func (p *progressCard) ReportDeliveredFile(name string) {
+	if p == nil {
+		return
+	}
+	safe := format.SafeProgressFilename(name)
+	if safe == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.deliveredFiles) >= format.MaxProgressDeliverableNames || slices.Contains(p.deliveredFiles, safe) {
+		return
+	}
+	p.deliveredFiles = append(p.deliveredFiles, safe)
+	p.notify()
 }
 
 // StartProcessingProgress creates a capability-gated card for an admitted message.
@@ -226,6 +381,7 @@ func (p *progressCard) Report(stage string) {
 	if stage == "answer:retract" {
 		if n := len(p.history); n > 0 && p.history[n-1] == "answer" {
 			p.history = p.history[:n-1]
+			p.outputChars = 0
 			p.notify()
 		}
 		return
@@ -239,7 +395,7 @@ func (p *progressCard) Report(stage string) {
 		!im.NewTeamProgressView(p.team.Tasks, im.OctoTeamPolicy{}).ChildrenEnded() {
 		return
 	}
-	if _, _, ok := publicStep(stage); !ok {
+	if !validPublicStage(stage) {
 		return
 	}
 	p.history = compactProgressStage(p.history, stage)
@@ -256,7 +412,7 @@ func (p *progressCard) notify() {
 // Keep one entry per invocation rather than displaying its start and finish as
 // separate steps. A second invocation of the same tool is not proof of a retry.
 func compactProgressStage(history []string, stage string) []string {
-	if _, _, ok := publicStep(stage); !ok {
+	if !validPublicStage(stage) {
 		return history
 	}
 	if len(history) > 0 {
@@ -339,6 +495,9 @@ func (p *progressCard) checkAuthorization(ctx context.Context, progress bool) bo
 			hideTools = true
 			p.mu.Lock()
 			p.hideTools = true
+			p.toolCalls = nil
+			p.toolIndex = nil
+			p.toolTotalCount = 0
 			if len(p.history) > 0 && p.history[len(p.history)-1] == "answer" {
 				p.history = []string{"answer"}
 			} else {
@@ -487,8 +646,7 @@ func (p *progressCard) saveProgressFrame(ctx context.Context, id string, closed,
 		}
 		if stopped {
 			// Persist the same minimal control receipt before the edit, so
-			// recovery cannot reconstruct the interrupted run from old fields,
-			// while retaining the team-card capability flag for interactive templates.
+			// recovery cannot reconstruct the interrupted run from old fields.
 			stored.Extra[progressStateKey] = "stopped"
 			if p.team != nil || p.stoppedTeam || stored.Extra[teamClaimKey] != "" || stored.Extra[teamProgressKey] != "" {
 				stored.Extra[progressTeamCardKey] = "1"
@@ -560,205 +718,278 @@ func (p *progressCard) saveProgressFrame(ctx context.Context, id string, closed,
 	return errors.New("progress metadata changed repeatedly")
 }
 
-// The labels below describe observed actions, never model text or inferred
-// results. A successful lookup need not have returned any matching records.
-type publicProgressStep struct {
-	task, action, done, hint string
+// validPublicStage restricts legacy Report(stage) strings to fixed public keys.
+var validStageBases = map[string]bool{
+	"earlier":        true,
+	"knowledge":      true,
+	"documents":      true,
+	"source":         true,
+	"configuration":  true,
+	"preview":        true,
+	"confirmation":   true,
+	"contacts":       true,
+	"issues":         true,
+	"report":         true,
+	"sandbox":        true,
+	"attachment":     true,
+	"shell":          true,
+	"shell_async":    true,
+	"workspace_edit": true,
+	"save":           true,
+	"relay":          true,
+	"steer":          true,
+	"answer":         true,
 }
 
-var progressSteps = map[string]publicProgressStep{
-	"earlier":        {"", "较早步骤", "已省略", "仅保留最近的处理记录"},
-	"knowledge":      {"检索资料", "检索知识库", "已检索当前可用的知识库", "仅查询当前会话可访问的资料"},
-	"documents":      {"核对原文", "核对文档原文", "已完成文档查询", "核对原文与问题的关联"},
-	"source":         {"查阅资料", "查阅授权资料", "已完成资料查询", "仅查询当前允许访问的来源"},
-	"configuration":  {"区域配置", "核对当前区域配置", "已完成配置查询", "核对本会话可用的配置"},
-	"preview":        {"知识变更", "准备知识变更预览", "已完成预览请求", "预览不代表变更已生效"},
-	"confirmation":   {"知识变更", "处理知识变更确认", "确认请求已返回", "变更结果以最新回执为准"},
-	"contacts":       {"资料负责人", "查找资料负责人", "已完成负责人查询", "仅查询授权范围内的负责人"},
-	"issues":         {"知识反馈", "处理知识反馈", "已完成反馈请求", "反馈状态以答复为准"},
-	"report":         {"知识报告", "生成知识报告", "报告生成请求已返回", "报告与附件的投递状态分别核实"},
-	"sandbox":        {"准备工作区", "准备独立工作区", "工作区已就绪", "为本次任务准备隔离环境"},
-	"attachment":     {"读取附件", "读取本轮附件", "附件读取步骤已结束", "仅处理本轮可用附件"},
-	"shell":          {"处理数据", "在工作区执行任务", "执行请求已返回", "执行结束后还需核实输出"},
-	"shell_async":    {"后台任务", "提交后台任务", "后台任务已提交", "提交成功不代表后台任务已完成"},
-	"workspace_edit": {"编辑工作区文件", "编辑工作区文件", "已完成工作区文件编辑", "仅在独立工作区中编辑文件，尚未外发"},
-	"save":           {"文件交付", "保存文件原件", "保存请求已返回", "文件保存与发送分别核实"},
-	"relay":          {"产品转询", "等待产品助手答复", "转询请求已返回", "仅采用与本轮提问相关的正式答复"},
-	"steer":          {"调整方向", "融合补充说明", "已融合补充说明", "已按最新补充重新整理答复"},
-	"answer":         {"整理答复", "整理答复", "答复已整理", "最终答复将在本会话中显示"},
-}
-
-func publicStep(stage string) (publicProgressStep, string, bool) {
+func validPublicStage(stage string) bool {
 	base, outcome, hasOutcome := strings.Cut(stage, ":")
-	step, ok := progressSteps[base]
+	if !validStageBases[base] {
+		return false
+	}
 	if !hasOutcome {
-		return step, "", ok
+		return true
 	}
 	switch outcome {
 	case "done", "failed", "retry", "retried":
-		return step, outcome, ok && base != "earlier"
+		return base != "earlier"
+	default:
+		return false
 	}
-	return publicProgressStep{}, "", false
 }
 
-func progressData(id, state string, history []string, waiting bool, elapsed time.Duration) map[string]any {
-	task, title, detail, tone := "处理进度", "已收到问题", "正在准备回答", "Accent"
-	active := state == "reasoning" || state == "answering"
+func timelineFromHistory(history []string) (entries []format.ProgressTimelineEntry, totalCalls int, activeTool string) {
 	var compact []string
 	for _, stage := range history {
 		compact = compactProgressStage(compact, stage)
 	}
-	phases := make([]any, 0, 6)
-	lastResult, failure := "", ""
-	for i, stage := range compact {
-		step, outcome, _ := publicStep(stage)
+	hasEarlier := false
+	for _, stage := range compact {
 		if stage == "earlier" {
-			phases = append(phases, map[string]any{"thought": "较早步骤已省略", "actions": []any{
-				progressAction(step.action, step.hint, "Accent"),
-			}})
+			hasEarlier = true
 			continue
 		}
-		if stage != "answer" || task == "处理进度" {
-			task = step.task
+		base, outcome, _ := strings.Cut(stage, ":")
+		if base == "answer" {
+			continue
 		}
-		if stage == "answer" && state == "completed" {
-			outcome = "done"
+		entry := format.ProgressTimelineEntry{
+			ToolName: base,
+			Label:    format.ProgressToolLabel(base),
+			Status:   "active",
 		}
-		label, stepTone := step.action+" · 已开始", "Accent"
 		switch outcome {
-		case "done", "retried":
-			label, stepTone = step.action+" · 已结束", "Good"
-			if outcome == "retried" {
-				label += "（重试后）"
-			}
-			title, detail, tone = step.done, step.hint, "Accent"
-			if stage != "answer" {
-				lastResult = step.done
-			}
+		case "done":
+			entry.Status = "done"
+		case "retried":
+			entry.Status = "done"
+			entry.Retried = true
 		case "failed":
-			label, stepTone = step.action+" · 未成功", "Attention"
-			failure = step.action + "未成功"
-			title, detail, tone = failure, "等待后续处理结果", "Warning"
-			step.hint = "此步骤没有确认成功"
+			entry.Status = "failed"
 		case "retry":
-			label = step.action + " · 重试"
-			title, detail, tone = "正在重试"+step.action, "无需重复提交问题", "Warning"
+			entry.Status = "active"
+			activeTool = entry.Label
 		default:
-			if active && i == len(compact)-1 {
-				label = step.action + " · 进行中"
-			}
-			title, detail, tone = "正在"+step.action, step.hint, "Accent"
-			if lastResult != "" {
-				detail = lastResult
-			}
+			entry.Status = "active"
+			activeTool = entry.Label
 		}
-		phases = append(phases, map[string]any{"thought": label, "actions": []any{
-			progressAction(step.action, step.hint, stepTone),
-		}})
+		entries = append(entries, entry)
 	}
-	if len(phases) == 0 {
-		phases = []any{map[string]any{"thought": "已收到问题", "actions": []any{
-			progressAction("接收问题", "已进入本会话的处理流程", "Good"),
-		}}}
+	totalCalls = len(entries)
+	if hasEarlier {
+		totalCalls++
 	}
-	switch state {
-	case "answering":
-		title = "正在整理答复"
-	case "completed":
-		title, detail, tone = "答复已发送", "请查看本会话中的回复", "Good"
-		if lastResult != "" {
-			detail = lastResult
-		}
-		if failure != "" {
-			title, detail, tone = "已回复，部分步骤未成功", failure, "Warning"
-		}
-		if waiting {
-			title, detail, tone = "等待发起人确认", "请查看确认卡，操作状态以最新回复为准", "Warning"
-		}
-	case "stopped":
-		title, detail, tone = "任务已停止", "已提交的操作请核对原回执", "Warning"
-	case "error":
-		title, detail, tone = "未能完成任务", "请先核对会话中的回复和附件", "Attention"
-		if failure != "" {
-			detail = failure
-		}
-	}
-	timer := formatProgressElapsed(elapsed)
-	summary := detail
-	if elapsed >= time.Second {
-		summary += " · " + timer
-	}
-	data := map[string]any{
-		"reasoningId": id, "state": state, "title": task, "statusLabel": title,
-		"timerText":  timer,
-		"statusTone": tone, "traceExpanded": false, "traceCollapsed": true,
-		"collapsedSummary": summary, "phases": phases,
-	}
-	if active {
-		data["progressText"] = detail
-	}
-	if state == "error" {
-		data["errorTitle"], data["errorMessage"] = "处理未完成", "请查看最终回复或稍后重试。"
-	}
-	return data
+	return entries, totalCalls, activeTool
 }
 
-// Use the same policy for ordinary and team completion frames. A workspace
-// draft has no interactive card, even when the channel supports cards.
-func (p *progressCard) completionFrame(ctx context.Context, id, state string, history []string) map[string]any {
-	if state == "stopped" {
-		// Live and recovered stops carry no steps, member names or output counts.
-		return progressData(id, "stopped", nil, false, 0)
+func (p *progressCard) pendingProposals(ctx context.Context, state string) (waiting, textCmd bool) {
+	if state != "completed" || p.adapter == nil || p.adapter.business == nil {
+		return false, false
 	}
 	var proposals []struct{ Payload []byte }
-	if state == "completed" && p.adapter.business != nil {
-		err := p.adapter.db.WithContext(ctx).Table("octo_knowledge_proposals").Select("payload").
-			Where("tenant_id = ? AND channel_id = ? AND source_message_id = ? AND user_id = ? "+
-				"AND status = ? AND expires_at > ?",
-				p.adapter.tenantID, p.adapter.channelID, p.message.MessageID, p.message.UserID, "pending", time.Now()).
-			Find(&proposals).Error
-		if err != nil {
-			proposals = nil
-		}
+	err := p.adapter.db.WithContext(ctx).Table("octo_knowledge_proposals").Select("payload").
+		Where("tenant_id = ? AND channel_id = ? AND source_message_id = ? AND user_id = ? "+
+			"AND status = ? AND expires_at > ?",
+			p.adapter.tenantID, p.adapter.channelID, p.message.MessageID, p.message.UserID, "pending", time.Now()).
+		Find(&proposals).Error
+	if err != nil || len(proposals) == 0 {
+		return false, false
 	}
-	data := p.frame(id, state, history, len(proposals) > 0)
+	allWorkspace := true
 	for _, proposal := range proposals {
 		var input struct {
 			WorkspacePath string `json:"workspace_path"`
 		}
 		if json.Unmarshal(proposal.Payload, &input) != nil || input.WorkspacePath == "" {
-			return data
+			allWorkspace = false
+			break
 		}
 	}
-	if len(proposals) > 0 {
-		summary, _ := data["collapsedSummary"].(string)
-		data["collapsedSummary"] = strings.Replace(summary, "请查看确认卡", "请按回复中的确认命令操作", 1)
+	return true, allWorkspace
+}
+
+func (p *progressCard) buildCardInput(
+	mode CardRenderMode,
+	id, state string,
+	history []string,
+	waiting, approvalTextCmd, pendingDelivery, timedOut, quiet bool,
+) format.ProgressCardInput {
+	if state == "stopped" {
+		// Live and recovered stops carry no steps, member names, or output counts.
+		return format.ProgressCardInput{
+			Mode:        mode,
+			ReasoningID: id,
+			State:       "stopped",
+		}
 	}
-	return data
+
+	elapsed := time.Duration(0)
+	if !p.started.IsZero() {
+		elapsed = time.Since(p.started)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.team != nil && !p.team.StartedAt.IsZero() {
+		if !p.team.FinishedAt.IsZero() {
+			elapsed = p.team.FinishedAt.Sub(p.team.StartedAt)
+		} else {
+			elapsed = time.Since(p.team.StartedAt)
+		}
+	}
+
+	input := format.ProgressCardInput{
+		Mode:            mode,
+		ReasoningID:     id,
+		State:           state,
+		Elapsed:         elapsed,
+		DetailLevel:     format.ProgressDetailDetailed,
+		Expansion:       format.ProgressExpansionCollapsed,
+		Step:            p.step,
+		ThinkingSeconds: max(0, int(p.thinkingDuration.Seconds())),
+		ThinkingChars:   p.thinkingChars,
+		OutputChars:     p.outputChars,
+		TTFTMs:          p.ttft.Milliseconds(),
+		PendingQueue:    p.sessionPending,
+		VisibleSources:  p.evidence.sources,
+		TeamReferences:  -1,
+		TeamAttachments: -1,
+		WaitingApproval: waiting,
+		ApprovalTextCmd: approvalTextCmd,
+		PendingDelivery: pendingDelivery,
+		TimedOut:        timedOut,
+		Quiet:           quiet,
+	}
+
+	// Populate tool timeline when tool display is allowed.
+	allowParentTools := !p.hideTools && (p.team == nil || (p.team.ShowTools && len(p.team.Tasks) == 0))
+	if allowParentTools {
+		if len(p.toolCalls) > 0 {
+			timeline := make([]format.ProgressTimelineEntry, 0, len(p.toolCalls))
+			for _, c := range p.toolCalls {
+				label := format.ProgressToolLabel(c.toolName)
+				timeline = append(timeline, format.ProgressTimelineEntry{
+					ToolName:   c.toolName,
+					Label:      label,
+					Status:     c.status,
+					DurationMs: c.durationMs,
+				})
+				if c.status == "active" {
+					input.ActiveToolLabel = label
+				}
+			}
+			input.Timeline = timeline
+			input.ToolCallCount = max(p.toolTotalCount, len(timeline))
+		} else if len(history) > 0 {
+			timeline, calls, activeLabel := timelineFromHistory(history)
+			input.Timeline = timeline
+			input.ToolCallCount = calls
+			input.ActiveToolLabel = activeLabel
+		}
+	}
+
+	// Populate unified multi-agent collaboration section when in team mode.
+	if p.team != nil {
+		group := p.message != nil && p.message.ChatType == im.ChatTypeGroup
+		p.team.applyToCardInput(&input, state, waiting, group)
+	}
+
+	// Apply external product relay wait state (without overriding approval or child wait).
+	applyProductWaitToInput(&input, p.product, waiting)
+
+	// Apply factual file delivery section and status priorities.
+	applyOutputToInput(&input, p.output, p.deliveredFiles, waiting)
+
+	// Pending delivery / timeout errors take precedence on error state.
+	if state == "error" {
+		if pendingDelivery {
+			input.StatusOverride = "投递待确认"
+			input.ToneOverride = "Warning"
+			input.Notice = "正在核对原答复的送达状态，请勿重复提交任务。"
+		} else if timedOut {
+			input.StatusOverride = "本次处理超时"
+			input.ToneOverride = "Attention"
+			input.Notice = "未确认本轮结果，请先核对会话中的回复和附件。"
+		}
+	}
+
+	return input
+}
+
+func (p *progressCard) renderCard(
+	mode CardRenderMode,
+	id, state string,
+	history []string,
+	waiting, approvalTextCmd, pendingDelivery, timedOut, quiet bool,
+	maxBytes, extraOverhead int,
+) (format.ProgressCardResult, bool) {
+	input := p.buildCardInput(mode, id, state, history, waiting, approvalTextCmd, pendingDelivery, timedOut, quiet)
+	return format.RenderProgressCardWithBudget(input, maxBytes, extraOverhead)
+}
+
+func clonePayloadMap(src map[string]any) map[string]any {
+	dst := make(map[string]any, len(src)+3)
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func buildProgressEditBody(
+	messageID, target string,
+	kind int,
+	payload map[string]any,
+	seq int64,
+	transient bool,
+) (map[string]any, error) {
+	editPayload := clonePayloadMap(payload)
+	editPayload["card_seq"] = seq
+	if transient {
+		editPayload["transient"] = true
+	}
+	encoded, err := json.Marshal(editPayload)
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{
+		"message_id":   messageID,
+		"channel_id":   target,
+		"channel_type": kind,
+		"content_edit": string(encoded),
+		"card_seq":     seq,
+	}
+	if transient {
+		body["transient"] = true
+	}
+	return body, nil
 }
 
 // A normal group answer needs no visible placeholder. Replies completing under
-// 1.2s stay zero-card-cost while longer turns show responsive progress. Team
-// cards also expose the live stop action, so keep their immediate check.
+// 1.2s stay zero-card-cost while longer turns show responsive progress.
 const groupProgressDelay = 1200 * time.Millisecond
 
 func formatProgressElapsed(elapsed time.Duration) string {
-	secs := max(0, int(elapsed.Seconds()))
-	if secs < 60 {
-		return fmt.Sprintf("用时 %d 秒", secs)
-	}
-	if secs < 3600 {
-		mins, rem := secs/60, secs%60
-		if rem == 0 {
-			return fmt.Sprintf("用时 %d 分", mins)
-		}
-		return fmt.Sprintf("用时 %d 分 %d 秒", mins, rem)
-	}
-	hours, remMins := secs/3600, (secs%3600)/60
-	if remMins == 0 {
-		return fmt.Sprintf("用时 %d 小时", hours)
-	}
-	return fmt.Sprintf("用时 %d 小时 %d 分", hours, remMins)
+	return "已用时 " + format.DurationZh(elapsed)
 }
 
 func (p *progressCard) run(ctx context.Context) {
@@ -787,8 +1018,8 @@ func (p *progressCard) run(ctx context.Context) {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	var profile progressProfile
 	err := p.adapter.fetchCardProfile(callCtx, &profile)
-	supported, stop := profile.supportsProgress(p.team != nil)
-	if err != nil || !supported || !p.checkAuthorization(callCtx, true) {
+	profileMode := profile.resolveMode()
+	if err != nil || profileMode == "" || !p.checkAuthorization(callCtx, true) {
 		cancel()
 		return
 	}
@@ -799,8 +1030,7 @@ func (p *progressCard) run(ctx context.Context) {
 		Error
 	var source im.IncomingMessage
 	if err != nil || json.Unmarshal([]byte(pending.Input), &source) != nil ||
-		source.MessageID != p.message.MessageID || !p.adapter.sameTeamConversation(&source, p.message) ||
-		(stop && (p.team == nil || source.Extra[teamClaimKey] != p.team.TaskID)) {
+		source.MessageID != p.message.MessageID || !p.adapter.sameTeamConversation(&source, p.message) {
 		cancel()
 		return
 	}
@@ -816,7 +1046,6 @@ func (p *progressCard) run(ctx context.Context) {
 		return
 	}
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(p.message.MessageID+":progress")).String()
-	ref := *profile.Config.ReasoningRef
 	messageID := source.Extra["octo_progress_message_id"]
 	if source.Extra["octo_progress_closed"] == "true" {
 		cancel()
@@ -828,10 +1057,11 @@ func (p *progressCard) run(ctx context.Context) {
 		cancel()
 		return
 	}
+	maxBytes := profile.maxPayloadBytes()
 	var lastFrame string
 	if !wire.DecimalID(messageID) {
-		data := p.frame(id, "reasoning", p.progressHistory(), false)
 		replyEnvelope := map[string]any(nil)
+		replyOverhead := 0
 		if kind != 1 {
 			// Use the native card reply envelope, but never duplicate the original
 			// text, attachment links or nested quotations into progress traffic.
@@ -841,13 +1071,9 @@ func (p *progressCard) run(ctx context.Context) {
 				return
 			}
 			replyEnvelope = map[string]any{"message_id": original, "from_uid": source.UserID, "from_name": source.UserName}
-		}
-		buildDisplayPayload := func(d map[string]any) map[string]any {
-			dp := progressDisplayCardPayload(d)
-			if replyEnvelope != nil {
-				dp["reply"] = replyEnvelope
+			if rawReply, rErr := json.Marshal(replyEnvelope); rErr == nil {
+				replyOverhead = len(rawReply) + 16
 			}
-			return dp
 		}
 		sendCard := func(cardPayload map[string]any, clientID string) (string, error) {
 			if err := im.CheckPlatformWrite(callCtx); err != nil {
@@ -865,10 +1091,19 @@ func (p *progressCard) run(ctx context.Context) {
 		}
 
 		mode := waf.Mode()
+		if profileMode == CardModeDisplay && mode == CardModeCompact {
+			mode = CardModeDisplay
+		}
+		history := p.progressHistory()
+		reserved := false
+
 		if mode == CardModeCompact {
-			payload := map[string]any{
-				"type": 17, "template_ref": ref, "state": data["state"], "data": data,
+			rendered, fits := p.renderCard(CardModeCompact, id, "reasoning", history, false, false, false, false, false, maxBytes, replyOverhead)
+			if !fits {
+				cancel()
+				return
 			}
+			payload := clonePayloadMap(rendered.Payload)
 			if replyEnvelope != nil {
 				payload["reply"] = replyEnvelope
 			}
@@ -880,7 +1115,8 @@ func (p *progressCard) run(ctx context.Context) {
 				cancel()
 				return
 			}
-			lastFrame = progressFrameKey(data)
+			reserved = true
+			lastFrame = rendered.Fingerprint
 			messageID, err = sendCard(payload, id)
 			if err != nil {
 				if isOfficialBusiness403(err) {
@@ -903,18 +1139,26 @@ func (p *progressCard) run(ctx context.Context) {
 			}
 		}
 		if mode == CardModeDisplay {
-			displayPayload := buildDisplayPayload(data)
+			rendered, fits := p.renderCard(CardModeDisplay, id, "reasoning", history, false, false, false, false, false, maxBytes, replyOverhead)
+			if !fits {
+				cancel()
+				return
+			}
+			displayPayload := clonePayloadMap(rendered.Payload)
+			if replyEnvelope != nil {
+				displayPayload["reply"] = replyEnvelope
+			}
 			if !profile.fitsPayload(displayPayload) {
 				cancel()
 				return
 			}
-			if lastFrame == "" {
+			if !reserved {
 				if !p.reserveProgressCard(callCtx) {
 					cancel()
 					return
 				}
-				lastFrame = progressFrameKey(data)
 			}
+			lastFrame = rendered.Fingerprint
 			displayID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(p.message.MessageID+":progress:display")).String()
 			messageID, err = sendCard(displayPayload, displayID)
 			if err != nil {
@@ -944,7 +1188,7 @@ func (p *progressCard) run(ctx context.Context) {
 			return
 		}
 	} else {
-		p.displayMode = source.Extra[progressRenderModeKey] == string(CardModeDisplay)
+		p.displayMode = source.Extra[progressRenderModeKey] == string(CardModeDisplay) || profileMode == CardModeDisplay
 		if p.team != nil {
 			previous := readTeamProgress(source.Extra[teamProgressKey])
 			if previous == nil || previous.TaskID != p.team.TaskID {
@@ -955,9 +1199,6 @@ func (p *progressCard) run(ctx context.Context) {
 	}
 	cancel()
 	owner := &progressOwner{sourceID: source.MessageID}
-	if stop && p.team != nil && !p.displayMode {
-		owner.stopTaskID = p.team.TaskID
-	}
 	if _, loaded := p.adapter.progressOwners.LoadOrStore(messageID, owner); loaded {
 		return
 	}
@@ -997,62 +1238,41 @@ func (p *progressCard) run(ctx context.Context) {
 			}
 		}
 		stopReceipt := !transient && state == "stopped"
-		data := p.completionFrame(outCtx, id, state, history)
-		if pendingDelivery && state == "error" {
-			data["statusLabel"], data["errorTitle"] = "投递待确认", "投递待确认"
-			data["errorMessage"] = "正在核对原答复的送达状态，请勿重复提交任务。"
-		} else if state == "error" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			data["statusLabel"], data["errorTitle"] = "本次处理超时", "处理超时"
-			data["errorMessage"] = "未确认本轮结果，请先核对会话里的答复和附件。"
+		waiting, approvalTextCmd := p.pendingProposals(outCtx, state)
+		timedOut := !pendingDelivery && state == "error" && errors.Is(ctx.Err(), context.DeadlineExceeded)
+
+		editMode := CardModeCompact
+		if p.displayMode || profileMode == CardModeDisplay {
+			editMode = CardModeDisplay
 		}
-		frame := progressFrameKey(data)
+		const editOverhead = 64
+		rendered, fits := p.renderCard(editMode, id, state, history, waiting, approvalTextCmd, pendingDelivery, timedOut, false, maxBytes, editOverhead)
+		if !fits {
+			return false
+		}
+		frame := rendered.Fingerprint
+		isQuietEmit := false
 		if transient && frame == lastFrame {
-			if reminded || !markProgressQuiet(data, time.Since(lastChange)) {
+			if reminded || time.Since(lastChange) < progressQuietDelay || rendered.StatusTone != "Accent" {
 				return true
 			}
-		}
-		var body map[string]any
-		editMode := CardModeCompact
-		if p.displayMode {
-			editMode = CardModeDisplay
-			displayPayload := progressDisplayCardPayload(data)
-			if !profile.fitsPayload(displayPayload) {
-				return false
+			quietRendered, quietFits := p.renderCard(editMode, id, state, history, waiting, approvalTextCmd, pendingDelivery, timedOut, true, maxBytes, editOverhead)
+			if !quietFits {
+				return true
 			}
-			if transient {
-				if p.advanceProgressSeq(outCtx) != nil {
-					return false
-				}
-			} else if p.saveProgressFrame(outCtx, messageID, false, stopReceipt, history) != nil {
-				return false
-			}
-			encoded, err := json.Marshal(displayPayload)
-			if err != nil {
-				return false
-			}
-			body = map[string]any{
-				"message_id": messageID, "channel_id": target, "channel_type": kind,
-				"content_edit": string(encoded), "card_seq": p.seq,
-			}
-		} else {
-			if !profile.fits(data) {
-				return false
-			}
-			if transient {
-				if p.advanceProgressSeq(outCtx) != nil {
-					return false
-				}
-			} else if p.saveProgressFrame(outCtx, messageID, false, stopReceipt, history) != nil {
-				return false
-			}
-			body = map[string]any{
-				"message_id": messageID, "channel_id": target, "channel_type": kind,
-				"template_ref": ref, "state": data["state"], "data": data,
-				"card_seq": p.seq,
-			}
+			rendered = quietRendered
+			isQuietEmit = true
 		}
 		if transient {
-			body["transient"] = true
+			if p.advanceProgressSeq(outCtx) != nil {
+				return false
+			}
+		} else if p.saveProgressFrame(outCtx, messageID, false, stopReceipt, history) != nil {
+			return false
+		}
+		body, err := buildProgressEditBody(messageID, target, kind, rendered.Payload, p.seq, transient)
+		if err != nil {
+			return false
 		}
 		if stopReceipt {
 			if im.CheckIMStopReceipt(outCtx) != nil {
@@ -1079,10 +1299,10 @@ func (p *progressCard) run(ctx context.Context) {
 			}
 			return false
 		}
-		if frame != lastFrame {
-			lastFrame, lastChange, reminded = frame, time.Now(), false
-		} else {
+		if isQuietEmit {
 			reminded = true
+		} else if frame != lastFrame {
+			lastFrame, lastChange, reminded = frame, time.Now(), false
 		}
 		if !transient && !pendingDelivery {
 			var row Inbox
@@ -1111,7 +1331,7 @@ func (p *progressCard) run(ctx context.Context) {
 			if dirty || quiet {
 				state := "reasoning"
 				history := p.progressHistory()
-				if len(history) > 0 && history[len(history)-1] == "answer" {
+				if (len(history) > 0 && history[len(history)-1] == "answer") || p.hasActiveOutput() {
 					state = "answering"
 				}
 				dirty = !edit(state, true) && retries < 2
@@ -1132,29 +1352,13 @@ func (p *progressCard) run(ctx context.Context) {
 	}
 }
 
-const progressQuietDelay = 45 * time.Second
-
-// Unchanged progress is not evidence of an active worker, a timeout, or a
-// failed job. Only annotate ordinary activity, never overwrite warnings.
-func markProgressQuiet(data map[string]any, quiet time.Duration) bool {
-	if quiet < progressQuietDelay || data["statusTone"] != "Accent" {
-		return false
-	}
-	label, _ := data["statusLabel"].(string)
-	if len([]rune(label)) > 25 {
-		return false
-	}
-	data["statusLabel"], data["statusTone"] = "上次更新 · "+label, "Warning"
-	for _, key := range []string{"progressText", "collapsedSummary"} {
-		detail, _ := data[key].(string)
-		text := []rune("暂无新进度 · " + detail)
-		if len(text) > 160 {
-			text = append(text[:159], '…')
-		}
-		data[key] = string(text)
-	}
-	return true
+func (p *progressCard) hasActiveOutput() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.outputChars > 0
 }
+
+const progressQuietDelay = 45 * time.Second
 
 // Elapsed time alone is not a reason to push another edit. A SHA-256 digest
 // over canonical semantic fields keeps hour-scale frame deduplication O(1) in
@@ -1289,7 +1493,8 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	if p.adapter.fetchCardProfile(callCtx, &profile) != nil {
 		return
 	}
-	if ok, _ := profile.supportsProgress(p.team != nil || p.stoppedTeam); !ok || !p.checkAuthorization(callCtx, true) {
+	profileMode := profile.resolveMode()
+	if profileMode == "" || !p.checkAuthorization(callCtx, true) {
 		return
 	}
 	target, kind, ok := p.adapter.typingTarget(p.message)
@@ -1329,30 +1534,18 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	if len(history) > 6 {
 		history = history[len(history)-6:]
 	}
-	data := p.completionFrame(callCtx, id, state, history)
-	var editBody map[string]any
-	if p.displayMode {
-		displayPayload := progressDisplayCardPayload(data)
-		if !profile.fitsPayload(displayPayload) || p.saveProgressFrame(callCtx, cardID, false, stopped, history) != nil {
-			return
-		}
-		encoded, err := json.Marshal(displayPayload)
-		if err != nil {
-			return
-		}
-		editBody = map[string]any{
-			"message_id": cardID, "channel_id": target, "channel_type": kind,
-			"content_edit": string(encoded), "card_seq": p.seq,
-		}
-	} else {
-		if !profile.fits(data) || p.saveProgressFrame(callCtx, cardID, false, stopped, history) != nil {
-			return
-		}
-		editBody = map[string]any{
-			"message_id": cardID, "channel_id": target, "channel_type": kind,
-			"template_ref": *profile.Config.ReasoningRef, "state": state,
-			"data": data, "card_seq": p.seq,
-		}
+	waiting, approvalTextCmd := p.pendingProposals(callCtx, state)
+	editMode := CardModeCompact
+	if p.displayMode || profileMode == CardModeDisplay {
+		editMode = CardModeDisplay
+	}
+	rendered, fits := p.renderCard(editMode, id, state, history, waiting, approvalTextCmd, false, false, false, profile.maxPayloadBytes(), 64)
+	if !fits || p.saveProgressFrame(callCtx, cardID, false, stopped, history) != nil {
+		return
+	}
+	editBody, err := buildProgressEditBody(cardID, target, kind, rendered.Payload, p.seq, false)
+	if err != nil {
+		return
 	}
 	if stopped {
 		if im.CheckIMStopReceipt(callCtx) != nil {
@@ -1361,7 +1554,7 @@ func (p *progressCard) finishRecovered(ctx context.Context, deliveryState string
 	} else if err := im.CheckPlatformWrite(callCtx); err != nil {
 		return
 	}
-	err := p.adapter.api.post(callCtx, "/v1/bot/message/edit", editBody, nil)
+	err = p.adapter.api.post(callCtx, "/v1/bot/message/edit", editBody, nil)
 	p.adapter.invalidateCardProfileCacheOnStatus(err)
 	if err == nil {
 		_ = p.saveProgressFrame(callCtx, cardID, true, stopped, history)
@@ -1411,23 +1604,17 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 		return
 	}
 	target, kind, ok := a.typingTarget(&src)
-	if supported, _ := profile.supportsProgress(true); !ok || !supported || !p.checkAuthorization(call, true) {
+	profileMode := profile.resolveMode()
+	if !ok || profileMode == "" || !p.checkAuthorization(call, true) {
 		return
 	}
+	editMode := CardModeCompact
+	if p.displayMode || profileMode == CardModeDisplay {
+		editMode = CardModeDisplay
+	}
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(inputID+":progress")).String()
-	data := p.frame(id, "completed", nil, false)
-	var contentEdit string
-	if p.displayMode {
-		displayPayload := progressDisplayCardPayload(data)
-		if !profile.fitsPayload(displayPayload) {
-			return
-		}
-		encoded, err := json.Marshal(displayPayload)
-		if err != nil {
-			return
-		}
-		contentEdit = string(encoded)
-	} else if !profile.fits(data) {
+	rendered, fits := p.renderCard(editMode, id, "completed", nil, false, false, false, false, false, profile.maxPayloadBytes(), 64)
+	if !fits {
 		return
 	}
 	// Reserve an edit sequence under the inbox CAS. The immutable original
@@ -1445,17 +1632,9 @@ func (a *Adapter) ReconcileTeamFiles(ctx context.Context, caller *im.IncomingMes
 	if err := im.CheckPlatformWrite(call); err != nil {
 		return
 	}
-	var editBody map[string]any
-	if p.displayMode {
-		editBody = map[string]any{
-			"message_id": cardID, "channel_id": target, "channel_type": kind,
-			"content_edit": contentEdit, "card_seq": seq,
-		}
-	} else {
-		editBody = map[string]any{
-			"message_id": cardID, "channel_id": target, "channel_type": kind,
-			"template_ref": *profile.Config.ReasoningRef, "state": "completed", "data": data, "card_seq": seq,
-		}
+	editBody, err := buildProgressEditBody(cardID, target, kind, rendered.Payload, seq, false)
+	if err != nil {
+		return
 	}
 	if err := a.api.post(call, "/v1/bot/message/edit", editBody, nil); err != nil {
 		a.invalidateCardProfileCacheOnStatus(err)

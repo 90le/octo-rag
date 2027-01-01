@@ -49,22 +49,31 @@ func NewOctoAgentToolExtensions(
 		},
 		decorate: octobusiness.TrackRetrieval,
 		forTurn: func(ctx context.Context) (visible, deferred []types.Tool) {
+			turnTools := types.IMTurnToolsFromContext(ctx)
 			if !octobusiness.HasFileDeliverySink(ctx) {
-				return nil, nil
+				if len(turnTools) == 0 {
+					return nil, nil
+				}
+				return turnTools, nil
 			}
 			var artifactTools []types.Tool
 			if octobusiness.ValidateSessionArtifactsAccess(ctx) == nil {
 				artifactTools = octobusiness.SessionArtifactTools(ctx)
 			}
 			if p, ok := octobusiness.PrincipalFromContext(ctx); ok && p.AllowOriginalDelivery && !p.AllowFileDelivery && !p.AllowGeneratedFiles {
-				if len(artifactTools) == 0 {
+				visible = append(visible, artifactTools...)
+				visible = append(visible, turnTools...)
+				if len(visible) == 0 {
 					return nil, nil
 				}
-				return artifactTools, nil
+				return visible, nil
 			}
 			visible = []types.Tool{octobusiness.NewFileDeliveryTool()}
 			if len(artifactTools) > 0 {
 				visible = append(visible, artifactTools...)
+			}
+			if len(turnTools) > 0 {
+				visible = append(visible, turnTools...)
 			}
 			return visible,
 				[]types.Tool{octobusiness.NewLegacyMarkdownFileTool()}

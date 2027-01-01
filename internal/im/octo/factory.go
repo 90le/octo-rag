@@ -96,8 +96,11 @@ func NewFactoryWithProductExecutorAndProject(
 		adapter.verifiedOwner = reg.OwnerUID
 		adapter.productExecutor = executor
 		runCtx, cancel := context.WithCancel(context.Background())
+		inboundCtx, cancelInbound := context.WithCancel(runCtx)
+		adapter.setStopInbound(cancelInbound)
 		runDone := make(chan struct{})
 		stopFn := func() {
+			cancelInbound()
 			cancel()
 			select {
 			case <-runDone:
@@ -114,30 +117,30 @@ func NewFactoryWithProductExecutorAndProject(
 				close(runDone)
 			}()
 			select {
-			case <-runCtx.Done():
+			case <-inboundCtx.Done():
 				return
 			case <-time.After(time.Second):
 			}
 			adapter.startAsyncInboxRecovery(runCtx, routedHandler)
-			go adapter.publishCommandMenu(runCtx)
-			go adapter.runConfirmationEvents(runCtx, routedHandler)
-			go adapter.runConfirmationCardReconciliation(runCtx)
+			go adapter.publishCommandMenu(inboundCtx)
+			go adapter.runConfirmationEvents(inboundCtx, routedHandler)
+			go adapter.runConfirmationCardReconciliation(inboundCtx)
 			go func() {
-				adapter.recoverProgressCards(runCtx)
+				adapter.recoverProgressCards(inboundCtx)
 				ticker := time.NewTicker(5 * time.Minute)
 				defer ticker.Stop()
 				for {
 					select {
-					case <-runCtx.Done():
+					case <-inboundCtx.Done():
 						return
 					case <-ticker.C:
-						adapter.recoverProgressCards(runCtx)
+						adapter.recoverProgressCards(inboundCtx)
 					}
 				}
 			}()
 			go adapter.retryDeliveries(runCtx)
-			go adapter.runGroupQuestionSync(runCtx, account, routedHandler)
-			err := adapter.Run(runCtx, func(connCtx context.Context, msg *im.IncomingMessage) error {
+			go adapter.runGroupQuestionSync(inboundCtx, account, routedHandler)
+			err := adapter.Run(inboundCtx, func(connCtx context.Context, msg *im.IncomingMessage) error {
 				// Use connCtx for bounded auth + durable inbox persistence so a dead
 				// or closing socket cancels stalled intake immediately, while already
 				// persisted turns run under runCtx across transient WS reconnects.
@@ -148,7 +151,7 @@ func NewFactoryWithProductExecutorAndProject(
 				} // intentional silent rejection
 				return err
 			})
-			if err != nil && runCtx.Err() == nil {
+			if err != nil && inboundCtx.Err() == nil && runCtx.Err() == nil {
 				logger.Errorf(context.Background(), "[IM] Octo channel %s stopped: %v", channel.ID, err)
 			}
 		}()

@@ -383,6 +383,22 @@ export interface IMChannelRuntimeEvent {
   created_at: string;
 }
 
+export interface IMChannelRuntimeDiagnostics {
+  last_frame_at?: string;
+  last_pong_at?: string;
+  last_ack_at?: string;
+  last_accepted_at?: string;
+  last_drop_at?: string;
+  last_drop_reason?: string;
+  heartbeat_failures: number;
+  rest_heartbeat_failures: number;
+  intake_timeouts: number;
+  intake_queue_depth: number;
+  intake_oldest_wait_ms: number;
+  exec_queue_depth: number;
+  reconnect_count: number;
+}
+
 export interface IMChannelRuntimeStatus {
   state: string;
   error_code?: string;
@@ -391,6 +407,7 @@ export interface IMChannelRuntimeStatus {
   recover_count_24h?: number;
   recent_kick_count?: number;
   recent_events?: IMChannelRuntimeEvent[];
+  diagnostics?: IMChannelRuntimeDiagnostics;
 }
 export interface IMChannel {
   id: string;

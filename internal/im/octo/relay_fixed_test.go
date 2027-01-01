@@ -379,8 +379,8 @@ func verifyMixedReceipts(ctx context.Context, t *testing.T, f *relayFlow, scope 
 	updated := teamCardRead(t, card.edits)
 	require.Equal(t, terminal.MessageID, updated.MessageID)
 	require.Greater(t, updated.Sequence, terminal.Sequence)
-	require.Contains(t, string(updated.Data), "平台已确认 2 份")
-	require.NotContains(t, string(updated.Data), "未发出")
+	require.Contains(t, updated.ContentEdit, "平台已确认 2 份")
+	require.NotContains(t, updated.ContentEdit, "未发出")
 	require.Empty(t, card.sends)
 	require.Empty(t, card.edits)
 }
@@ -422,8 +422,8 @@ func mixedReceiptCard(t *testing.T, g *collaboration.Group) (*teamCardFixture, t
 	awaitTeamCardDone(t, card)
 	for {
 		frame := teamCardRead(t, fixture.edits)
-		if frame.State == "completed" {
-			require.Contains(t, string(frame.Data), "未发出")
+		if !frame.Transient && strings.Contains(frame.ContentEdit, "已完成") {
+			require.Contains(t, frame.ContentEdit, "未发出")
 			return fixture, frame
 		}
 	}

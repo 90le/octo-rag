@@ -2,12 +2,14 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
@@ -116,5 +118,43 @@ func TestRuntimeProbeHonorsCancellation(t *testing.T) {
 	_, err := runtimeProbe(ctx, slot, func(ctx context.Context) (int, error) { <-ctx.Done(); return 0, ctx.Err() })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error=%v", err)
+	}
+}
+
+func TestRuntimeStatusExposesParkedAndCumulativeQueueMetrics(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	imSvc := im.NewService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(imSvc.Stop)
+	h := &SystemHandler{imRuntime: imSvc}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/system/admin/runtime/status", nil)
+	h.GetRuntimeStatus(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		OctoRuntime struct {
+			IM struct {
+				Available      bool   `json:"available"`
+				Depth          *int   `json:"depth"`
+				Active         *int64 `json:"active"`
+				ParkedWorkers  *int64 `json:"parked_workers"`
+				Workers        *int   `json:"workers"`
+				QueueCapacity  *int   `json:"queue_capacity"`
+				TotalEnqueued  *int64 `json:"total_enqueued"`
+				TotalProcessed *int64 `json:"total_processed"`
+				Rejected       *int64 `json:"rejected"`
+				TimedOut       *int64 `json:"timed_out"`
+			} `json:"im"`
+		} `json:"octo_runtime"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	got := resp.OctoRuntime.IM
+	if !got.Available || got.ParkedWorkers == nil || got.TotalEnqueued == nil || got.TotalProcessed == nil ||
+		got.Workers == nil || *got.Workers <= 0 || got.QueueCapacity == nil || *got.QueueCapacity <= 0 {
+		t.Fatalf("unexpected IM metrics: %+v body=%s", got, w.Body.String())
 	}
 }
