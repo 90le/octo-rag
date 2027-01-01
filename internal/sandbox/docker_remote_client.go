@@ -1531,6 +1531,39 @@ func (c *DockerRemoteClient) ListDir(
 	return parseDockerFindOutput(result.Stdout), nil
 }
 
+// ListFilesRecursive enumerates all regular files under dirPath in a single
+// `find` exec instead of issuing one ListDir exec per subdirectory.
+func (c *DockerRemoteClient) ListFilesRecursive(
+	ctx context.Context,
+	handle RemoteSandboxHandle,
+	dirPath string,
+) ([]RemoteDirEntry, error) {
+	id, err := dockerHandleID("ListFilesRecursive", handle)
+	if err != nil {
+		return nil, err
+	}
+	clean, err := dockerCleanPath("ListFilesRecursive", dirPath)
+	if err != nil {
+		return nil, err
+	}
+	result, err := c.Exec(ctx, &dockerSandboxHandle{id: id}, RemoteExecRequest{
+		Command: "find",
+		Args: []string{
+			clean, "-mindepth", "1", "-type", "f",
+			"-printf", `%y\t%s\t%T@\t%p\n`,
+		},
+		User:    remoteFileUser(ctx),
+		Timeout: dockerFilesystemOpTimeout,
+	})
+	if err != nil {
+		return nil, dockerError("ListFilesRecursive", err)
+	}
+	if result.ExitCode != 0 {
+		return nil, c.dockerFileOpFailure(ctx, id, "ListFilesRecursive", clean, result, RemoteErrorKindInternal)
+	}
+	return parseDockerFindOutput(result.Stdout), nil
+}
+
 // dockerFilesystemOpTimeout bounds the exec-backed filesystem helpers. They
 // are all single syscalls in practice; a longer budget would only delay the
 // report of a wedged container.

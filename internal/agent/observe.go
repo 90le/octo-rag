@@ -98,6 +98,7 @@ func (e *AgentEngine) runCompaction(
 	generation := e.contextGeneration.Add(1)
 	started := time.Now()
 	result, err := e.compactor.Compact(ctx, messages, reason)
+	e.harness.recordCompaction(time.Since(started))
 	if ctx.Err() != nil || generation != e.contextGeneration.Load() {
 		return messages, false
 	}
@@ -160,6 +161,7 @@ func (e *AgentEngine) runCompaction(
 	e.emitContextCompacted(ctx, result, round)
 	e.saveContextCheckpoint(ctx, result.Checkpoint, round)
 	e.contextRewrites++
+	e.harness.markPrefixChangeReason("compaction")
 
 	// The usage baseline described the pre-compaction context; keeping it
 	// would have the next round estimate against history that no longer
@@ -1260,8 +1262,13 @@ func (e *AgentEngine) appendToolResults(
 		if len(step.ToolCalls) > 0 {
 			assistantMsg.ToolCalls = make([]chat.ToolCall, 0, len(step.ToolCalls))
 			for _, tc := range step.ToolCalls {
-				// Convert arguments back to JSON string
-				argsJSON, _ := json.Marshal(tc.Args)
+				// Preserve exact model-emitted JSON arguments when available so
+				// multi-round KV prefix caches do not diverge from Go map key sorting.
+				argsText := tc.RawModelArguments
+				if argsText == "" || !json.Valid([]byte(argsText)) {
+					argsJSON, _ := json.Marshal(tc.Args)
+					argsText = string(argsJSON)
+				}
 
 				assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, chat.ToolCall{
 					ID:               tc.ID,
@@ -1269,7 +1276,7 @@ func (e *AgentEngine) appendToolResults(
 					ProviderMetadata: tc.ProviderMetadata,
 					Function: chat.FunctionCall{
 						Name:      tc.Name,
-						Arguments: string(argsJSON),
+						Arguments: argsText,
 					},
 				})
 			}

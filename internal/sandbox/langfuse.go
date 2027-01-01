@@ -178,6 +178,21 @@ func (c *langfuseRemoteClient) ListDir(
 	return entries, err
 }
 
+func (c *langfuseRemoteClient) ListFilesRecursive(
+	ctx context.Context, handle RemoteSandboxHandle, dirPath string,
+) ([]RemoteDirEntry, error) {
+	lister, ok := c.inner.(recursiveFileLister)
+	if !ok {
+		return nil, errRecursiveListUnsupported
+	}
+	ctx, span := startSandboxSpan(ctx, "sandbox.list_files_recursive", map[string]interface{}{
+		"path": dirPath,
+	}, sandboxHandleMeta(handle))
+	entries, err := lister.ListFilesRecursive(ctx, handle, dirPath)
+	span.Finish(map[string]interface{}{"entries": len(entries)}, nil, err)
+	return entries, err
+}
+
 func (c *langfuseRemoteClient) MakeDir(
 	ctx context.Context, handle RemoteSandboxHandle, path string,
 ) error {

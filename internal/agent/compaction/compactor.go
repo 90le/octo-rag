@@ -8,6 +8,7 @@ import (
 	"time"
 
 	agenttoken "github.com/Tencent/WeKnora/internal/agent/token"
+	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -300,9 +301,12 @@ func (c *Compactor) summarize(
 		{Role: "user", Content: buildSummarizationPrompt(messages, omitted, previousSummary, instructions)},
 	}
 	opts := &chat.ChatOptions{
-		Temperature:    0.3, // low temperature for factual summarization
-		MaxTokens:      maxTokens,
-		CacheRetention: chat.CacheRetentionNone,
+		Temperature: 0.3, // low temperature for factual summarization
+		MaxTokens:   maxTokens,
+		// Off, not empty/graded: compaction is an independent summarization call
+		// and should not stall in provider default thinking mode (e.g. DeepSeek).
+		ReasoningEffort: api.ReasoningOff,
+		CacheRetention:  chat.CacheRetentionNone,
 	}
 	var lastErr error
 

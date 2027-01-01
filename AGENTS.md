@@ -52,6 +52,7 @@
 3. **不要向仓库顶层或 `docs/history/` 新增任何文件**（临时计划/脚本一律放 `.scratch/`），也不要在现行文档里把 `docs/history/` 当作现状出处（`scripts/check_docs.py` 直接拦截）。
 4. **不要 `git merge upstream/main`、不要把 `down.sql` 当生产回滚、不要执行 `docker compose down -v`**；上线/回滚后在部署机运行 `deploy/octo/release-clean.sh --config <配置>`（先 dry-run 再 `--apply`）。
 5. **统一产品入口与扩展边界**：新增文案运行 `python3 scripts/octo_brand.py --base origin/main`（核对后 `--write`），有意改动身份配置须同步 `scripts/check_octo_identity.py`。优先复用现有实现并隔离 Octo 差异（[移植取舍](docs/workflow/upstream.md#6-记录)）。
+6. **守住长任务稳定性与 Agent 性能底线**：涉及 Agent 引擎、协作、沙箱、缓存或 IM 控制面改动前先读[工程避坑铁律与 Agent 性能架构原则](docs/workflow/development.md#10-工程避坑铁律与-agent-性能架构原则)——禁止新增逐分块完整性误杀闸门、高频写大 JSON 列、断掉 `ctx` 取消、破坏 Prefix Cache、用自然语言正则做路由，以及无真实端到端 Trace 对照就宣称提速。
 
 ## 6. 文档、日志与 Graphify 导航
 
