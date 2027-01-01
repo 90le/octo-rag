@@ -272,6 +272,12 @@ type Config struct {
 	// before the idle sweep reclaims it. Zero uses DefaultDockerIdleTTL.
 	DockerIdleTTL time.Duration
 
+	// DockerWarmPoolSize optionally pre-warms clean offline stateless containers
+	// for the configured DockerImage so ephemeral sandbox executions acquire a
+	// running container in <100ms. Zero (default) disables pre-warming and keeps
+	// strict Zero-Docker behavior. Capped at 4.
+	DockerWarmPoolSize int
+
 	// DockerHTTPTimeout bounds each Engine API call. Zero uses the default.
 	DockerHTTPTimeout time.Duration
 

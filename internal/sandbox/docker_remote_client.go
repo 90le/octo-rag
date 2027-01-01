@@ -89,6 +89,9 @@ type DockerRemoteClient struct {
 	// sweeper reclaims idle containers. Nil disables idle reclamation, which
 	// is only appropriate for the connectivity-check client.
 	sweeper *dockerIdleSweeper
+	// warmPool optionally pre-warms clean offline stateless containers.
+	warmPool       *dockerWarmPool
+	verifiedImages dockerImageVerifyCache
 }
 
 // The tenant resolver builds separate adapters for turns and reaper passes.
@@ -234,6 +237,7 @@ type dockerRuntimeSettings struct {
 	Runtime             string
 	IdleTTL             time.Duration
 	HTTPTimeout         time.Duration
+	WarmPoolSize        int
 	Endpoint            dockerEndpoint
 }
 
@@ -270,6 +274,7 @@ func NewDockerRemoteClientForCheck(cfg *Config) (*DockerRemoteClient, error) {
 		return nil, err
 	}
 	settings.IdleTTL = 0
+	settings.WarmPoolSize = 0
 	return newDockerRemoteClientWithAPI(withDockerRPCTimeout(api, settings.HTTPTimeout), settings), nil
 }
 
@@ -283,7 +288,21 @@ func newDockerRemoteClientWithAPI(
 	if settings.IdleTTL > 0 {
 		adapter.sweeper = newDockerIdleSweeper(adapter, settings.IdleTTL)
 	}
+	if settings.WarmPoolSize > 0 {
+		adapter.warmPool = newDockerWarmPool(adapter, settings.WarmPoolSize)
+	}
 	return adapter
+}
+
+// Close releases background warm-pool containers owned by this client.
+func (c *DockerRemoteClient) Close(ctx context.Context) error {
+	if c == nil {
+		return nil
+	}
+	if c.warmPool != nil {
+		c.warmPool.close(ctx)
+	}
+	return nil
 }
 
 // dockerSettingsFromConfig projects Config, applying the built-in defaults for
@@ -306,6 +325,7 @@ func dockerSettingsFromConfig(cfg *Config) (dockerRuntimeSettings, error) {
 		Runtime:             strings.TrimSpace(cfg.DockerRuntime),
 		IdleTTL:             cfg.DockerIdleTTL,
 		HTTPTimeout:         cfg.DockerHTTPTimeout,
+		WarmPoolSize:        clampWarmPoolSize(cfg.DockerWarmPoolSize),
 		Endpoint: dockerEndpoint{
 			Host:         strings.TrimSpace(cfg.DockerHost),
 			TLSCertPath:  strings.TrimSpace(cfg.DockerTLSCertPath),
@@ -403,13 +423,20 @@ func (c *DockerRemoteClient) Create(
 	if image == "" {
 		image = c.settings.Image
 	}
+	if c.canUseWarmPool(req, image) {
+		if id, ok := c.warmPool.acquire(ctx); ok {
+			c.recordActivity(id, time.Now().UTC())
+			c.sweepInBackground(ctx)
+			return &dockerSandboxHandle{id: id}, nil
+		}
+	}
 	if err := c.ensureImage(ctx, image); err != nil {
 		return nil, err
 	}
 
 	labels := dockerContainerLabels(req.Metadata)
 	labels[dockerIdleTTLLabel] = strconv.Itoa(int(c.effectiveIdleTTL(req.Timeout).Seconds()))
-	created, err := c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
+	createOpts := client.ContainerCreateOptions{
 		Image: image,
 		Config: &container.Config{
 			// The entrypoint has to create and chmod the activity marker under
@@ -430,7 +457,16 @@ func (c *DockerRemoteClient) Create(
 			Env:        dockerEnvSlice(req.EnvVars),
 		},
 		HostConfig: c.hostConfig(req.Network),
-	})
+	}
+	created, err := c.api.ContainerCreate(ctx, createOpts)
+	if err != nil && cerrdefs.IsNotFound(err) {
+		// Cached image verification may be stale if the image was removed
+		// externally; invalidate, ensure once, and retry ContainerCreate.
+		c.verifiedImages.forget(image)
+		if ensureErr := c.ensureImage(ctx, image); ensureErr == nil {
+			created, err = c.api.ContainerCreate(ctx, createOpts)
+		}
+	}
 	if err != nil {
 		return nil, dockerError("Create", err)
 	}
@@ -1614,7 +1650,12 @@ func dockerEntryType(findType string) RemoteDirEntryType {
 // a cold pull of the sandbox image takes minutes, and the settings wizard
 // starts that pull in the background so a later Create usually just inspects.
 func (c *DockerRemoteClient) ensureImage(ctx context.Context, image string) error {
+	now := time.Now()
+	if c.verifiedImages.has(image, now) {
+		return nil
+	}
 	if _, err := c.api.ImageInspect(ctx, image); err == nil {
+		c.verifiedImages.mark(image, now)
 		return nil
 	}
 	// Skill snapshots are daemon-local commits, not registry tags. Pulling
@@ -1636,6 +1677,7 @@ func (c *DockerRemoteClient) ensureImage(ctx context.Context, image string) erro
 	if err := awaitImagePull(pullCtx, body); err != nil {
 		return dockerError("Create", fmt.Errorf("pull image %s: %w", image, err))
 	}
+	c.verifiedImages.mark(image, time.Now())
 	return nil
 }
 

@@ -1473,7 +1473,7 @@ func (m *SessionBoundManager) RequireRunningSessionSandbox(
 // here: their lifecycle is authoritative in the binding store and would
 // leak to any other WeKnora replica if this replica reaped them on shutdown.
 // Providers reclaim idle sandboxes via their own timeout/pause policies.
-func (m *SessionBoundManager) Cleanup(_ context.Context) error {
+func (m *SessionBoundManager) Cleanup(ctx context.Context) error {
 	if m == nil {
 		return nil
 	}
@@ -1484,6 +1484,9 @@ func (m *SessionBoundManager) Cleanup(_ context.Context) error {
 	}
 	m.closed = true
 	m.mu.Unlock()
+	if m.dockerClient != nil {
+		_ = m.dockerClient.Close(ctx)
+	}
 	return nil
 }
 
