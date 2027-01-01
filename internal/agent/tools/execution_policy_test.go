@@ -18,9 +18,18 @@ func TestGitHubReleaseLookupIsConcurrentRead(t *testing.T) {
 }
 
 func TestClassifyConcurrencyModes(t *testing.T) {
+	doc := operations.Param{Name: "knowledge_id", In: operations.InPath, Key: "id", Type: operations.TypeString, Required: true, Description: "d"}
 	cat, err := operations.NewCatalog(
-		operations.Operation{ID: "knowledge.get", Risk: operations.RiskRead, Method: http.MethodGet, Route: "/api/v1/knowledge/{id}", Summary: "get"},
-		operations.Operation{ID: "knowledge.delete", Risk: operations.RiskDestructive, Method: http.MethodDelete, Route: "/api/v1/knowledge/{id}", Summary: "delete", Target: &operations.Target{Operation: "knowledge.get", Label: "title"}},
+		operations.Operation{
+			ID: "knowledge.get", Risk: operations.RiskRead, Method: http.MethodGet, Route: "/api/v1/knowledge/:id", Summary: "get",
+			Params: []operations.Param{doc},
+			Result: operations.Result{Root: "data", Fields: []operations.Field{{From: "title"}}},
+		},
+		operations.Operation{
+			ID: "knowledge.delete", Risk: operations.RiskDestructive, Method: http.MethodDelete, Route: "/api/v1/knowledge/:id", Summary: "delete",
+			Params: []operations.Param{doc},
+			Target: &operations.Target{Operation: "knowledge.get", Label: "title"},
+		},
 	)
 	require.NoError(t, err)
 	reg := NewToolRegistry()
