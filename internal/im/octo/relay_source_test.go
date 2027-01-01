@@ -341,9 +341,10 @@ func TestRelayDMWaitAndExternalOriginal(t *testing.T) {
 	f.changed.Store(false)
 	card := &progressCard{message: ch.msg, updates: make(chan struct{}, 1)}
 	card.ReportProductWait(im.ProductWaitProgress{Phase: "choose", CollectBy: time.Now().Add(time.Minute), Total: 1})
-	detail := card.frame("one", "reasoning", nil, false)["collapsedSummary"].(string)
-	require.Contains(t, detail, "先答")
-	require.NotContains(t, detail, "@我")
+	res, ok := card.renderCard(CardModeCompact, "one", "reasoning", nil, false, false, false, false, false, 16<<10, 0)
+	require.True(t, ok)
+	require.Contains(t, res.Plain, "先答")
+	require.NotContains(t, res.Plain, "@我")
 	cmd := waitMessage(t, f, "43", "alice", "继续")
 	ok, err := f.a.ControlProductWait(ctx, cmd, w.Owner, ch.origin.SessionID, ch.channel)
 	require.True(t, ok)

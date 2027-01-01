@@ -16,15 +16,16 @@ import (
 )
 
 type scenarioFrame struct {
-	Target  string          `json:"channel_id"`
-	Kind    int             `json:"channel_type"`
-	Nonce   string          `json:"client_msg_no"`
-	ID      string          `json:"message_id"`
-	State   string          `json:"state"`
-	Data    json.RawMessage `json:"data"`
-	Payload struct {
-		Type    int    `json:"type"`
-		Content string `json:"content"`
+	Target      string `json:"channel_id"`
+	Kind        int    `json:"channel_type"`
+	Nonce       string `json:"client_msg_no"`
+	ID          string `json:"message_id"`
+	ContentEdit string `json:"content_edit"`
+	Transient   bool   `json:"transient"`
+	Payload     struct {
+		Type    int             `json:"type"`
+		Content string          `json:"content"`
+		Card    json.RawMessage `json:"card"`
 		Reply   struct {
 			ID       string          `json:"message_id"`
 			Sender   string          `json:"from_uid"`
@@ -150,7 +151,8 @@ func TestProgressScenarioInterleavedGroup(t *testing.T) {
 	require.Equal(t, "@alice slow", reply.Payload.Content)
 	last := nextScenarioFrame(t, p.edits)
 	require.Equal(t, "600", last.ID)
-	require.Equal(t, "completed", last.State)
+	require.False(t, last.Transient)
+	require.Contains(t, last.ContentEdit, "已完成")
 	require.Empty(t, p.edits)
 	require.Empty(t, p.sends)
 }
@@ -193,8 +195,8 @@ func TestProgressScenarioPrivatePendingReceipt(t *testing.T) {
 	require.Equal(t, "88", original.Payload.Reply.ID)
 	require.Equal(t, "alice", original.Target)
 	pending := nextScenarioFrame(t, p.edits)
-	require.Equal(t, "error", pending.State)
-	require.Contains(t, string(pending.Data), "投递待确认")
+	require.False(t, pending.Transient)
+	require.Contains(t, pending.ContentEdit, "投递待确认")
 	saved := inboxRow(t, a, msg.MessageID)
 	require.Equal(t, "reply_pending", saved.State)
 	var in im.IncomingMessage
@@ -207,7 +209,8 @@ func TestProgressScenarioPrivatePendingReceipt(t *testing.T) {
 	require.Equal(t, "delivered", inboxRow(t, a, msg.MessageID).State)
 	terminal := nextScenarioFrame(t, p.edits)
 	require.Equal(t, "600", terminal.ID)
-	require.Equal(t, "completed", terminal.State)
+	require.False(t, terminal.Transient)
+	require.Contains(t, terminal.ContentEdit, "已完成")
 	a.recoverProgressCards(ctx)
 	require.Empty(t, p.sends)
 	require.Empty(t, p.edits)
