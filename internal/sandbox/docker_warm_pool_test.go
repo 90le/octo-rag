@@ -50,7 +50,7 @@ func (e *warmPoolCountingEngine) ContainerCreate(
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.fakeDockerEngine.createdID = fmt.Sprintf("warm-%d", seq)
+	e.createdID = fmt.Sprintf("warm-%d", seq)
 	return e.fakeDockerEngine.ContainerCreate(ctx, opts)
 }
 
@@ -74,11 +74,11 @@ func (e *warmPoolCountingEngine) ContainerStart(
 	defer e.mu.Unlock()
 	res, err := e.fakeDockerEngine.ContainerStart(ctx, id, opts)
 	if err == nil {
-		if found, ok := e.fakeDockerEngine.inspect[id]; ok && found.State != nil {
+		if found, ok := e.inspect[id]; ok && found.State != nil {
 			cp := *found.State
 			cp.Running = true
 			found.State = &cp
-			e.fakeDockerEngine.inspect[id] = found
+			e.inspect[id] = found
 		}
 	}
 	return res, err
