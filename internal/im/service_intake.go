@@ -517,19 +517,20 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	userKey := makeUserKey(channelID, msg.UserID, msg.ChatID, threadID)
 
 	req := &qaRequest{
-		ctx:          qaCtx,
-		cancel:       qaCancel,
-		msg:          msg,
-		session:      session,
-		agent:        customAgent,
-		adapter:      adapter,
-		channel:      channel,
-		channelID:    channelID,
-		scope:        scope,
-		octoBinding:  binding,
-		teamFollowup: followup,
-		tenant:       tenant,
-		userKey:      userKey,
+		ctx:               qaCtx,
+		cancel:            qaCancel,
+		msg:               msg,
+		session:           session,
+		agent:             customAgent,
+		adapter:           adapter,
+		channel:           channel,
+		channelID:         channelID,
+		scope:             scope,
+		octoBinding:       binding,
+		teamFollowup:      followup,
+		sessionIdleNotice: formatOctoSessionIdleNotice(channel.Locale, msg.octoSessionIdleRotatedTTL),
+		tenant:            tenant,
+		userKey:           userKey,
 	}
 	if binding != nil && binding.teamOrigin() {
 		policy := OctoTeamPolicyFor(channel)
