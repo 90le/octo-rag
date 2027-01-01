@@ -18,6 +18,7 @@ description: "业问 Octo 系统化排障与缺陷根因定位 SOP。用户报�
 | 数据源同步卡住 / 僵死计划 / 未跳过未变文件 | `internal/datasource/connector/`、`internal/application/service/datasource_*.go`、`internal/application/service/stale_sync_runner.go` |
 | 文档解析失败 / 旧版 Office / 网页导入异常 | `docreader/`（`office_process.py`、`archive_limits.py`）、`internal/infrastructure/docparser/` |
 | IM 沙箱或文件投递失败 | `internal/sandbox/im_*.go`、`internal/application/service/im_sandbox_*.go`、`internal/octobusiness/file_delivery.go` |
+| Agent 响应极慢 / 轮次膨胀 / 缓存命中低 / 假串行 | `internal/agent/`（`act.go`、`observe.go`、`compaction/`）、`internal/agent/tools/execution_policy.go`、`internal/sandbox/session_manager.go`；先按 Langfuse 与 `cache_hit_rate` 拆解 Thinking、输出、工具串行与沙箱 exec 占比（见[避坑铁律](../../../docs/workflow/development.md#10-工程避坑铁律与-agent-性能架构原则)） |
 | 前端路由空屏 / 重复设置弹窗 / 状态不同步 | `frontend/src/router/index.ts`、`frontend/src/config/knowledgeOperationsRoute.ts`、`frontend/src/views/integrations/ops/` |
 | Milvus / 向量检索异常 | 先检查 Milvus 与 etcd 容器健康（见 [日常维护](../../../docs/ops/maintenance.md#向量库milvus--etcd)），勿先重建索引 |
 
