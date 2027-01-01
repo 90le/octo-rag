@@ -417,6 +417,10 @@ func (s *Service) withWorkspaceDelivery(ctx context.Context, turn appservice.IMP
 	return s.businessPort().WithSessionArtifactsTurn(ctx, resolver.lookup, resolver.canList)
 }
 
+type outputDeliveryTurn interface {
+	StageOutputDelivery(ctx context.Context, outputRel string) (string, []byte, error)
+}
+
 func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (result OctoSessionArtifactResult, err error) {
 	var denied OctoSessionArtifactResult
 	st := imTurnStateFromContext(ctx)
@@ -433,20 +437,38 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 	}
 	file := fields["workspace_path"]
 	revision, versioned := fields["workspace_revision"]
-	rel, err := workspace.IMWorkspaceRelativeIn(file, sandbox.LegacyIMProject(ctx))
-	if err != nil || len(file) > 1024 {
+	legacy := sandbox.LegacyIMProject(ctx)
+	rel, pathErr := workspace.IMWorkspaceRelativeIn(file, legacy)
+	outputRel := ""
+	if pathErr != nil && !legacy {
+		if candidate, outErr := workspace.IMOutputRelative(file); outErr == nil {
+			outputRel = candidate
+			pathErr = nil
+		}
+	}
+	if pathErr != nil || len(file) > 1024 {
 		return denied, ErrScopeDenied
 	}
 	stage := st.projectOutputStage
+	evictRel := rel
+	if evictRel == "" && outputRel != "" {
+		evictRel = path.Base(outputRel)
+	}
+	if outputRel != "" && versioned {
+		if stage.hasWorkspace(evictRel) {
+			stage.evictAndBlock(evictRel)
+		}
+		return denied, ErrScopeDenied
+	}
 	if versioned && (revision == "" || revision != strings.TrimSpace(revision) || len(revision) > 128) {
-		if stage.hasWorkspace(rel) {
-			stage.evictAndBlock(rel)
+		if stage.hasWorkspace(evictRel) {
+			stage.evictAndBlock(evictRel)
 		}
 		return denied, ErrScopeDenied
 	}
 	// Run precheck and authorization checks BEFORE touching stage.blockedAuto
-	// so transient or authorization precheck failures never silently delete a
-	// fallback deliver_text_file of the same name at turn end.
+	// or mutating the working workspace so transient or authorization failures
+	// never silently delete a fallback or leave stray mirrored files.
 	if g.Revalidate(ctx) != nil || !imProjectAutoDeliveryAllowed(ctx, false) {
 		return denied, ErrScopeDenied
 	}
@@ -455,11 +477,23 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 	if err != nil || !allowed {
 		return denied, ErrScopeDenied
 	}
-	data, err := t.workspace.ReadWorkspaceDelivery(ctx, rel, revision)
+	var data []byte
+	if outputRel != "" {
+		if _, err = t.req.octoBinding.recheck(ctx); err != nil {
+			return denied, ErrScopeDenied
+		}
+		outputTurn, supported := t.workspace.(outputDeliveryTurn)
+		if !supported {
+			return denied, ErrScopeDenied
+		}
+		rel, data, err = outputTurn.StageOutputDelivery(ctx, outputRel)
+	} else {
+		data, err = t.workspace.ReadWorkspaceDelivery(ctx, rel, revision)
+	}
 	_, maxProjFile := effectiveIMProjectLimits(ctx)
 	if err != nil {
-		if versioned || errors.Is(err, appservice.ErrWorkspaceConflict) || errors.Is(err, appservice.ErrWorkspaceManifest) {
-			stage.evictAndBlock(rel)
+		if evictRel != "" && (versioned || errors.Is(err, appservice.ErrWorkspaceConflict) || errors.Is(err, appservice.ErrWorkspaceManifest)) {
+			stage.evictAndBlock(evictRel)
 		}
 		return denied, ErrScopeDenied
 	}
@@ -486,7 +520,7 @@ func (t *sessionOriginals) stageWorkspace(ctx context.Context, token string) (re
 		return OctoSessionArtifactResult{Message: notice}, nil
 	}
 	name := path.Base(rel)
-	if err = stage.addWorkspace(sandbox.LegacyIMProject(ctx), st.artifactTurn.snapshot, rel, revision, data); err != nil {
+	if err = stage.addWorkspace(legacy, st.artifactTurn.snapshot, rel, revision, data); err != nil {
 		stage.evictAndBlock(rel)
 		if errors.Is(err, errIMBatchCapacity) {
 			batchMB := effectiveIMAttachmentBatchBytes(ctx) >> 20

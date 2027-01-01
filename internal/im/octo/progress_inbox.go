@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/octobusiness"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
@@ -471,6 +472,7 @@ func (a *Adapter) verifyDeliveredTeamEvidence(
 		QualityJSON:           source.Extra[octobusiness.QualityTurnKey],
 		RequireSources:        true,
 	}); err != nil {
+		logger.Warnf(ctx, "[Octo] delivered team reply source evidence rejected: %v", err)
 		return im.ErrScopeDenied
 	}
 	return nil

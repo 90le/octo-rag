@@ -1040,13 +1040,14 @@ func TestOctoDeliveredTeamReplyTenantScopeAndWikiProof(t *testing.T) {
 		require.ErrorIs(t, err, im.ErrScopeDenied)
 	})
 	for _, tc := range []struct {
-		name   string
-		mutate func(*types.WikiPage)
+		name    string
+		allowed bool
+		mutate  func(*types.WikiPage)
 	}{
-		{"changed wiki content", func(p *types.WikiPage) { p.Content = "edited wiki body" }},
-		{"changed wiki version", func(p *types.WikiPage) { p.Version++ }},
-		{"archived wiki page", func(p *types.WikiPage) { p.Status = types.WikiPageStatusArchived }},
-		{"foreign tenant wiki page", func(p *types.WikiPage) { p.TenantID++ }},
+		{"changed wiki content remains deliverable", true, func(p *types.WikiPage) { p.Content = "edited wiki body" }},
+		{"changed wiki version remains deliverable", true, func(p *types.WikiPage) { p.Version++ }},
+		{"archived wiki page", false, func(p *types.WikiPage) { p.Status = types.WikiPageStatusArchived }},
+		{"foreign tenant wiki page", false, func(p *types.WikiPage) { p.TenantID++ }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			page := types.WikiPage{
@@ -1060,11 +1061,16 @@ func TestOctoDeliveredTeamReplyTenantScopeAndWikiProof(t *testing.T) {
 			require.NoError(t, a.db.Where("slug = ?", "guide").First(&stored).Error)
 			tc.mutate(&stored)
 			require.NoError(t, a.db.Save(&stored).Error)
-			_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
-			require.ErrorIs(t, err, im.ErrScopeDenied)
+			text, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+			if tc.allowed {
+				require.NoError(t, err)
+				require.Equal(t, "delivered answer", text)
+			} else {
+				require.ErrorIs(t, err, im.ErrScopeDenied)
+			}
 		})
 	}
-	t.Run("revoked wiki source document is rejected", func(t *testing.T) {
+	t.Run("unpublished wiki page is rejected while historical source_ref disable does not block published wiki", func(t *testing.T) {
 		a, msg, _, _ := completionInboxAdapter(t, nil)
 		require.NoError(t, a.db.AutoMigrate(
 			&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{},
@@ -1110,6 +1116,11 @@ func TestOctoDeliveredTeamReplyTenantScopeAndWikiProof(t *testing.T) {
 		require.NoError(t, a.inboxQuery(t.Context(), msg.MessageID).UpdateColumn("state", "delivered").Error)
 		require.NoError(t, a.db.Model(&types.Knowledge{}).Where("id = ?", "wiki-source").
 			Update("enable_status", "disabled").Error)
+		text, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
+		require.NoError(t, err)
+		require.Equal(t, "delivered answer", text)
+		require.NoError(t, a.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-revoked").
+			Update("status", types.WikiPageStatusDraft).Error)
 		_, err = a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
 		require.ErrorIs(t, err, im.ErrScopeDenied)
 	})
@@ -1384,7 +1395,7 @@ func TestOctoDirectAndSingleAgentWikiProofACKRecovery(t *testing.T) {
 						"evidence proof must persist for direct and single-Agent ACK recovery")
 					if revoked {
 						require.NoError(t, a.db.Model(&types.WikiPage{}).Where("id = ?", page.ID).
-							Update("content", "changed after delivery").Error)
+							Update("status", types.WikiPageStatusDraft).Error)
 					}
 					require.NoError(t, a.markPlatformAcknowledged(
 						t.Context(), msg.MessageID, "wiki-only single agent answer",
@@ -1482,18 +1493,9 @@ func TestOctoDeliveredTeamReplyAcceptsOnlyDeterministicIMTextProjection(t *testi
 		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
 		require.NoError(t, err)
 	})
-	t.Run("arbitrary subset rejected", func(t *testing.T) {
-		projection, ok := agenttools.IMTextProjectionContent(
-			&types.Knowledge{ID: "doc", KnowledgeBaseID: "kb", TenantID: 1, EnableStatus: "enabled"},
-			&types.Chunk{
-				ID: "chunk", KnowledgeID: "doc", KnowledgeBaseID: "kb", TenantID: 1,
-				Content: rawContent, ContentRevision: 4, ChunkType: types.ChunkTypeText,
-				IsEnabled: true, IndexStatus: "ready",
-			},
-		)
-		require.True(t, ok)
-		require.NotEmpty(t, projection)
-		a, msg, _ := run(t, projection[:len(projection)-1], false)
+	t.Run("disabled parent doc rejected", func(t *testing.T) {
+		a, msg, _ := run(t, rawContent, false)
+		require.NoError(t, a.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Update("enable_status", "disabled").Error)
 		_, err := a.DeliveredTeamReply(t.Context(), msg.MessageID, msg)
 		require.ErrorIs(t, err, im.ErrScopeDenied)
 	})

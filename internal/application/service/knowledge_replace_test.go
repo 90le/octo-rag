@@ -551,11 +551,15 @@ func TestReplaceKnowledgeFileWikiWorkspaceFreshness(t *testing.T) {
 	}).Error)
 	check(true)
 
-	// Disabling the contributing document or drafting the Wiki page still fails closed.
+	// Disabling a historical contributing document does not invalidate a still-published
+	// Wiki ref, while disabling the document ref itself or drafting the Wiki page fails closed.
+	docRef := workspaceDocumentRef(&doc)
 	require.NoError(t, db.Model(&types.Knowledge{}).Where("id = ?", doc.ID).UpdateColumn("enable_status", "disabled").Error)
-	require.ErrorIs(t, VerifyWorkspaceSource(h.ctx, db, scope, ref), ErrWorkspaceUnavailable)
+	require.NoError(t, VerifyWorkspaceSource(h.ctx, db, scope, ref))
+	require.ErrorIs(t, VerifyWorkspaceSource(h.ctx, db, scope, docRef), ErrWorkspaceUnavailable)
 	require.NoError(t, db.Model(&types.Knowledge{}).Where("id = ?", doc.ID).UpdateColumn("enable_status", "enabled").Error)
 	require.NoError(t, VerifyWorkspaceSource(h.ctx, db, scope, ref))
+	require.NoError(t, VerifyWorkspaceSource(h.ctx, db, scope, docRef))
 	require.NoError(t, db.Model(&page).UpdateColumn("status", types.WikiPageStatusDraft).Error)
 	require.ErrorIs(t, VerifyWorkspaceSource(h.ctx, db, scope, ref), ErrWorkspaceUnavailable)
 }

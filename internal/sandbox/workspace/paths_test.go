@@ -117,6 +117,29 @@ func TestIMWorkspaceRelative(t *testing.T) {
 	}
 }
 
+func TestIMOutputRelative(t *testing.T) {
+	for value, want := range map[string]string{
+		"/workspace/output/deck.html":     "deck.html",
+		"output/deck.html":                "deck.html",
+		"/workspace/output/sub/deck.html": "sub/deck.html",
+		"output/sub/report.pdf":           "sub/report.pdf",
+	} {
+		got, err := IMOutputRelative(value)
+		require.NoError(t, err, value)
+		require.Equal(t, want, got)
+	}
+	for _, bad := range []string{
+		"", "/workspace/output", "output", "/workspace/output/", "output/",
+		"/workspace/output/../deck.html", "output/../deck.html",
+		"/workspace/output/tmp/draft.html", "output/tmp/draft.html", "output/TMP/draft.html",
+		"/workspace/output/.git/config", "/workspace/deck.html", "deck.html",
+		"/workspace/input/a.pdf", "/tmp/a.pdf",
+	} {
+		_, err := IMOutputRelative(bad)
+		require.Error(t, err, bad)
+	}
+}
+
 func TestLegacyIMWorkspaceRelative(t *testing.T) {
 	for _, value := range []string{"notes.md", Root + "/notes.md", Root + "/nested/notes.md"} {
 		_, err := IMWorkspaceRelativeIn(value, true)

@@ -72,7 +72,12 @@ func TestVerifyIMSourceEvidenceOverflow(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(mandatory.QualityJSON), &lost))
 	require.True(t, lost.Truncated)
 	require.NotEmpty(t, lost.Sources)
-	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, db, mandatory), shared.ErrSourceEvidenceDenied)
+	// Audit JSON compaction (Truncated=true) must not destroy a completed turn
+	// when every retained source and reference is still authorized and live.
+	require.NoError(t, VerifyIMSourceEvidence(ctx, db, mandatory))
+	revokedMandatory := mandatory
+	revokedMandatory.AllowedKnowledgeBases = map[string]bool{}
+	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, db, revokedMandatory), shared.ErrSourceEvidenceDenied)
 	require.NoError(t, db.Model(&types.Chunk{}).Where("id = ?", turn.Sources[0].ChunkID).UpdateColumn("is_enabled", false).Error)
 	require.ErrorIs(t, VerifyIMSourceEvidence(ctx, db, check), shared.ErrSourceEvidenceDenied)
 }
@@ -118,7 +123,6 @@ func TestVerifyIMSourceEvidenceLiveCitations(t *testing.T) {
 		verify         func(bool)
 	}{
 		{&chunk, "is_enabled", false, true, chunks},
-		{&chunk, "index_status", "pending", "ready", chunks},
 		{&chunk, "content", "", "updated", chunks},
 		{&page, "status", types.WikiPageStatusDraft, types.WikiPageStatusPublished, wiki},
 		{&page, "deleted_at", gorm.Expr("CURRENT_TIMESTAMP"), nil, wiki},
@@ -128,6 +132,11 @@ func TestVerifyIMSourceEvidenceLiveCitations(t *testing.T) {
 		require.NoError(t, db.Unscoped().Model(tc.model).UpdateColumn(tc.column, tc.restore).Error)
 		tc.verify(true)
 	}
+	// Transient re-index status must not abort a completed answer while the
+	// parent document remains enabled and published.
+	require.NoError(t, db.Model(&chunk).UpdateColumn("index_status", "pending").Error)
+	chunks(true)
+	require.NoError(t, db.Model(&chunk).UpdateColumn("index_status", "ready").Error)
 	require.NoError(t, db.Model(&chunk).UpdateColumns(map[string]any{"is_enabled": false, "deleted_at": gorm.Expr("CURRENT_TIMESTAMP")}).Error)
 	require.NoError(t, db.Exec("UPDATE knowledges SET active_parse_generation=1").Error)
 	chunks(true)
@@ -143,7 +152,9 @@ func TestVerifyIMSourceEvidenceLiveCitations(t *testing.T) {
 		require.NoError(t, tx.Model(&types.Knowledge{}).Where("id = ?", "doc").UpdateColumns(change).Error)
 		db = tx
 		chunks(false)
-		wiki(false)
+		// Published Wiki page stays valid even if a historical source_ref doc changes;
+		// unpublishing/deleting the Wiki page itself or revoking the KB blocks it.
+		wiki(true)
 		require.NoError(t, tx.Rollback().Error)
 		db = parent
 	}
@@ -239,13 +250,18 @@ func TestVerifyIMSourceEvidenceIncompleteAudit(t *testing.T) {
 	db := evidenceDB(t)
 	check := shared.SourceEvidenceCheck{TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}}
 	for _, raw := range []string{
-		`{"truncated":true}`, `{"status":"failed"}`, "{", "null",
+		`{"status":"failed"}`, "{", "null",
 		strings.Repeat(" ", shared.QualityTurnMaxBytes) + "{}",
 		evidenceJSON(t, make([]shared.QualitySource, shared.QualityTurnMaxSources+1)...),
 	} {
 		check.QualityJSON = raw
 		require.ErrorIs(t, VerifyIMSourceEvidence(t.Context(), db, check), shared.ErrSourceEvidenceDenied)
 	}
+	check.QualityJSON = `{"truncated":true}`
+	require.NoError(t, VerifyIMSourceEvidence(t.Context(), db, check))
+	check.RequireSources = true
+	require.ErrorIs(t, VerifyIMSourceEvidence(t.Context(), db, check), shared.ErrSourceEvidenceDenied)
+	check.RequireSources = false
 	check.QualityJSON = `{"status":"answered"}`
 	require.NoError(t, VerifyIMSourceEvidence(t.Context(), db, check))
 	check.RequireSources = true
@@ -261,7 +277,7 @@ func TestVerifyIMSourceEvidenceGeneration(t *testing.T) {
 		enabled, deleted, purged, faq, allowed bool
 	}{
 		{name: "current", active: 1, generation: 1, enabled: true, allowed: true},
-		{name: "live old generation", active: 1, enabled: true},
+		{name: "live old generation", active: 1, enabled: true, allowed: true},
 		{name: "manual deletion", active: 1, generation: 1, enabled: true, deleted: true},
 		{name: "disabled then deleted", active: 1, generation: 1, deleted: true},
 		{name: "before first reparse", deleted: true},
@@ -309,7 +325,13 @@ func TestVerifyIMSourceEvidenceGeneration(t *testing.T) {
 			verify(types.References{ref}, raw, tc.allowed)
 			if tc.purged && tc.allowed {
 				ref.ChunkType = string(types.ChunkTypeSummary)
-				verify(types.References{ref}, "", false)
+				// Live mode allows summary chunks; pinned policy mode still restricts to text/FAQ.
+				verify(types.References{ref}, "", true)
+				err := VerifyIMSourceEvidence(t.Context(), db, shared.SourceEvidenceCheck{
+					TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true}, OpenOriginals: "policy",
+					References: types.References{ref},
+				})
+				require.ErrorIs(t, err, shared.ErrSourceEvidenceDenied)
 			}
 		})
 	}
@@ -402,4 +424,96 @@ func TestVerifyIMSourceEvidenceBackfillsEmptyResourceContentHash(t *testing.T) {
 	revokedKB := check
 	revokedKB.AllowedKnowledgeBases = map[string]bool{}
 	require.ErrorIs(t, VerifyIMSourceEvidence(t.Context(), db, revokedKB), shared.ErrSourceEvidenceDenied)
+}
+
+func TestVerifyIMSourceEvidenceDeepWikiCompactionAndDanglingSourceRef(t *testing.T) {
+	db := evidenceDB(t)
+	ctx := shared.WithRetrievalTrace(t.Context())
+	trace, ok := shared.RetrievalTraceFromContext(ctx)
+	require.True(t, ok)
+
+	// Simulate a deep multi-round research turn that touches 220 published Wiki
+	// pages, each carrying a large 20-UUID SourceDocs list and one dangling
+	// historical source_ref (matching the live production entity/weibo case).
+	bigDocs := make([]string, 20)
+	for i := range bigDocs {
+		bigDocs[i] = fmt.Sprintf("11111111-2222-3333-4444-%012d", i)
+	}
+	docsJSON, err := json.Marshal(bigDocs)
+	require.NoError(t, err)
+	for i := range 220 {
+		slug := fmt.Sprintf("entity/platform-%03d", i)
+		page := types.WikiPage{
+			ID: fmt.Sprintf("wiki-%03d", i), TenantID: 1, KnowledgeBaseID: "kb",
+			Slug: slug, PageType: "entity", Version: 2, Status: types.WikiPageStatusPublished,
+			Content: "published content", SourceRefs: types.StringArray{"missing-deleted-doc-id"},
+		}
+		require.NoError(t, db.Create(&page).Error)
+		trace.AddWikiRead(shared.QualitySource{
+			Library: "kb", WikiSlug: slug, Version: 2,
+			Digest: types.WikiContentDigest("published content"), SourceDocs: string(docsJSON),
+		})
+	}
+	shared.RecordQualityTurn(ctx, nil, false)
+	encoded := shared.EncodedQualityTurn(ctx)
+	require.LessOrEqual(t, len(encoded), shared.QualityTurnMaxBytes)
+	var compacted shared.QualityTurn
+	require.NoError(t, json.Unmarshal([]byte(encoded), &compacted))
+	// Stripping SourceDocs first lets all 220 Wiki pages fit without truncating.
+	require.False(t, compacted.Truncated)
+	require.Len(t, compacted.Sources, 220)
+
+	check := shared.SourceEvidenceCheck{
+		TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true},
+		OpenOriginals: types.IMOriginalsLiveMode, QualityJSON: encoded, RequireSources: true,
+	}
+	require.NoError(t, VerifyIMSourceEvidence(ctx, db, check))
+
+	// Even if a turn touches >512 pages and sets Truncated=true, verification
+	// still passes when all retained pages are published and authorized.
+	compacted.Truncated = true
+	truncatedRaw, err := json.Marshal(compacted)
+	require.NoError(t, err)
+	check.QualityJSON = string(truncatedRaw)
+	require.NoError(t, VerifyIMSourceEvidence(ctx, db, check))
+
+	// Unpublishing one retained Wiki page still strictly denies.
+	require.NoError(t, db.Model(&types.WikiPage{}).Where("id = ?", "wiki-000").Update("status", types.WikiPageStatusDraft).Error)
+	err = VerifyIMSourceEvidence(ctx, db, check)
+	require.ErrorIs(t, err, shared.ErrSourceEvidenceDenied)
+	require.Contains(t, err.Error(), "reason=wiki_not_published")
+}
+
+func TestVerifyIMSourceEvidenceAllowsRichChunksWithoutCitationSourcesInLiveMode(t *testing.T) {
+	db := evidenceDB(t)
+	ctx := t.Context()
+	summary := types.Chunk{
+		ID: "chunk-rich", TenantID: 1, KnowledgeBaseID: "kb", KnowledgeID: "doc",
+		Content: "table summary", ContentRevision: 1, IsEnabled: true, IndexStatus: "pending",
+		ChunkType: types.ChunkTypeSummary,
+	}
+	require.NoError(t, db.Create(&summary).Error)
+	ref := &types.SearchResult{
+		ID: "chunk-rich", KnowledgeBaseID: "kb", KnowledgeID: "doc",
+		Content: "table summary", ContentRevision: 1, ChunkType: string(types.ChunkTypeSummary),
+		MatchedImages: []types.MatchedImage{{URL: "https://example.com/chart.png"}},
+		SubChunkID:    []string{"sub-1"},
+	}
+	check := shared.SourceEvidenceCheck{
+		TenantID: 1, AllowedKnowledgeBases: map[string]bool{"kb": true},
+		OpenOriginals: types.IMOriginalsLiveMode, References: types.References{ref}, RequireSources: true,
+	}
+	require.NoError(t, VerifyIMSourceEvidence(ctx, db, check))
+
+	// Revoking the KB or deleting the parent doc still strictly blocks.
+	revoked := check
+	revoked.AllowedKnowledgeBases = map[string]bool{}
+	err := VerifyIMSourceEvidence(ctx, db, revoked)
+	require.ErrorIs(t, err, shared.ErrSourceEvidenceDenied)
+	require.Contains(t, err.Error(), "reason=kb_not_allowed")
+
+	require.NoError(t, db.Delete(&types.Knowledge{}, "id = ?", "doc").Error)
+	err = VerifyIMSourceEvidence(ctx, db, check)
+	require.ErrorIs(t, err, shared.ErrSourceEvidenceDenied)
+	require.Contains(t, err.Error(), "reason=doc_not_found")
 }

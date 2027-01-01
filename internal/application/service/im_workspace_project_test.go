@@ -284,7 +284,22 @@ func seedIMWorkspace(ctx context.Context, t *testing.T, store *WorkspaceManifest
 // The guard, tools, SQLite ledger, file storage and turn lifecycle are real.
 type projectTurnTestContainer struct {
 	*imProjectBackend
-	body string
+	body        string
+	outputFiles map[string][]byte
+}
+
+func (b *projectTurnTestContainer) ReadSessionFileBounded(_ context.Context, _, file string, limit int64) ([]byte, error) {
+	if b.outputFiles == nil {
+		return nil, os.ErrNotExist
+	}
+	data, ok := b.outputFiles[file]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if int64(len(data)) > limit {
+		return nil, sandbox.ErrIMProjectCapacity
+	}
+	return append([]byte(nil), data...), nil
 }
 
 func (b *projectTurnTestContainer) ReadWorkingProjectFile(_ context.Context, _, file string, limit int64) ([]byte, error) {

@@ -164,33 +164,9 @@ func currentWorkspaceWiki(ctx context.Context, tx *gorm.DB, scope WorkspaceScope
 		logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=missing_page kb=%s slug=%s", kb, slug)
 		return nil, errWorkspaceProvenance()
 	}
-	// Verify any contributing documents at the KB/document visibility level
-	// (non-deleted, non-draft, enabled) without requiring an unchanged Wiki
-	// page content SHA-256 or version number.
-	ids := page.SourceKnowledgeIDs()
-	if ref.SourceDocs != "" && ref.SourceDocs != types.WikiSourceDocsNone {
-		if original, ok := types.ParseWikiSourceDocs(ref.SourceDocs); ok {
-			ids = append(ids, original...)
-		} else {
-			return nil, errWorkspaceProvenance()
-		}
-	}
-	seen := make(map[string]bool, len(ids))
-	for _, docID := range ids {
-		if docID == "" || seen[docID] {
-			continue
-		}
-		seen[docID] = true
-		if _, ok := currentWorkspaceKnowledge(tx.WithContext(ctx), scope, types.WorkspaceSourceRef{
-			KnowledgeBaseID: kb, KnowledgeID: docID,
-		}); !ok {
-			if ctx.Err() != nil {
-				return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
-			}
-			logger.Warnf(ctx, "[IMProjectSource] wiki provenance rejected stage=contributor_revoked kb=%s slug=%s doc=%s", kb, slug, docID)
-			return nil, errWorkspaceProvenance()
-		}
-	}
+	// A published, non-deleted Wiki page in an authorized KB remains valid
+	// even if a historical source_ref document was later deleted or replaced;
+	// unpublishing/deleting the Wiki page itself or revoking the KB blocks it.
 	return &page, nil
 }
 

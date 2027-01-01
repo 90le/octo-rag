@@ -343,3 +343,59 @@ func TestIMProjectTurnMirrorOutputIdempotentSameContentAndConflictOnDiff(t *test
 	err := turn.MirrorOutput(ctx, "summary.md", []byte("# Different Content\n"))
 	require.ErrorIs(t, err, ErrWorkspaceConflict)
 }
+
+func TestIMProjectTurnStageOutputDelivery(t *testing.T) {
+	f := newIMWorkspaceTestFixture(t)
+	a := f.addActor(t, imWorkspaceActorSpec{ProjectOnly: true})
+	grant, ok := types.IMSandboxGrantFromContext(a.ctx)
+	require.True(t, ok)
+	grant.AllowShell = true
+	parent := withIMSandboxFreshTurn(types.WithIMSandboxGrant(a.ctx, grant), true)
+	ctx, turn, container, _ := openContinuityTurn(parent, t, f, 1, "deck.html")
+	defer func() { _ = turn.Abort(ctx) }()
+
+	deck := []byte("<html><body><h1>Deck</h1></body></html>")
+	container.outputFiles = map[string][]byte{
+		"/workspace/output/deck.html":     deck,
+		"/workspace/output/sub/deck.html": deck,
+		"/workspace/output/empty.html":    {},
+		"/workspace/output/input":         []byte("reserved"),
+	}
+
+	// 1. Valid /workspace/output/deck.html reads via bounded reader and mirrors into workspace root.
+	rel, data, err := turn.StageOutputDelivery(ctx, "deck.html")
+	require.NoError(t, err)
+	require.Equal(t, "deck.html", rel)
+	require.Equal(t, deck, data)
+
+	// 2. Idempotent re-stage with identical bytes succeeds.
+	rel, data, err = turn.StageOutputDelivery(ctx, "sub/deck.html")
+	require.NoError(t, err)
+	require.Equal(t, "deck.html", rel)
+	require.Equal(t, deck, data)
+
+	// 3. Modified content under the same basename conflicts instead of silently overwriting.
+	container.outputFiles["/workspace/output/deck.html"] = []byte("<html><body>v2</body></html>")
+	_, _, err = turn.StageOutputDelivery(ctx, "deck.html")
+	require.ErrorIs(t, err, ErrWorkspaceConflict)
+
+	// 4. Rejects traversal, output/tmp, reserved workspace basenames, and empty files.
+	for _, bad := range []string{"../secret.txt", "tmp/draft.html", "input", "empty.html"} {
+		_, _, err = turn.StageOutputDelivery(ctx, bad)
+		require.ErrorIs(t, err, ErrWorkspaceManifest, bad)
+	}
+
+	// 5. Rejects shared sandbox, revoked delivery, and failed grant revalidation.
+	_, _, err = turn.StageOutputDelivery(types.WithSharedSandboxSessionID(ctx, a.session), "deck.html")
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	liveGrant, ok := types.IMSandboxGrantFromContext(ctx)
+	require.True(t, ok)
+	revokedGrant := liveGrant
+	revokedGrant.Revalidate = func(context.Context) error { return types.ErrIMSandboxDenied }
+	_, _, err = turn.StageOutputDelivery(types.WithIMSandboxGrant(ctx, revokedGrant), "deck.html")
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+	noDeliveryGrant := liveGrant
+	noDeliveryGrant.AllowFileDelivery = false
+	_, _, err = turn.StageOutputDelivery(types.WithIMSandboxGrant(ctx, noDeliveryGrant), "deck.html")
+	require.ErrorIs(t, err, ErrWorkspaceUnavailable)
+}

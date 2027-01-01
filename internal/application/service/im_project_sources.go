@@ -441,10 +441,7 @@ func workspaceSourceRefsFromEvidence(
 		if strings.HasPrefix(ref.ID, "document:") {
 			return addCitation(ref.KnowledgeBaseID, ref.KnowledgeID, "")
 		}
-		if ref.ContentRewritten || len(ref.SubChunkID) > 0 || len(ref.EvidenceHandles) > 0 || len(ref.MatchedImages) > 0 {
-			if len(ref.CitationSources) == 0 {
-				return ErrWorkspaceUnavailable
-			}
+		if len(ref.CitationSources) > 0 {
 			for _, citation := range ref.CitationSources {
 				if err := visit(citation, depth+1); err != nil {
 					return err
@@ -488,32 +485,42 @@ func workspaceSourceRefsFromEvidence(
 				if err != nil {
 					return nil, err
 				}
-				// Record lightweight document-level provenance for each
-				// contributing document rather than per-page SHA-256 ledgers.
-				// Fall back to a single Wiki ref only for zero-source pages
-				// (e.g. built-in index pages) so KB visibility is still tracked.
+				// Record lightweight document-level provenance for live
+				// contributing documents; skip dangling historical source_refs
+				// and fall back to tracking the published Wiki page itself when
+				// no live contributor documents remain.
 				contributors := page.SourceKnowledgeIDs()
 				if source.SourceDocs != "" && source.SourceDocs != types.WikiSourceDocsNone {
 					if original, ok := types.ParseWikiSourceDocs(source.SourceDocs); ok {
 						contributors = append(contributors, original...)
 					}
 				}
-				if len(contributors) == 0 {
-					if ref.SourceDocs == "" {
-						ref.SourceDocs = types.WikiSourceDocsNone
+				liveDocs := 0
+				seenDocs := make(map[string]bool, len(contributors))
+				for _, docID := range contributors {
+					if docID == "" || seenDocs[docID] {
+						continue
 					}
+					seenDocs[docID] = true
+					doc, ok := currentWorkspaceKnowledge(db.WithContext(ctx), scope, types.WorkspaceSourceRef{
+						KnowledgeBaseID: source.Library, KnowledgeID: docID,
+					})
+					if !ok {
+						if ctx.Err() != nil {
+							return nil, errors.Join(ErrWorkspaceUnavailable, ctx.Err())
+						}
+						continue
+					}
+					if err := add(workspaceDocumentRef(doc)); err != nil {
+						return nil, err
+					}
+					liveDocs++
+				}
+				if liveDocs == 0 {
+					ref.SourceDocs = types.WikiSourceDocsNone
 					ref.WikiVersion, ref.Digest = page.Version, types.WikiContentDigest(page.Content)
 					if err := add(ref); err != nil {
 						return nil, err
-					}
-				} else {
-					for _, docID := range contributors {
-						if docID == "" {
-							continue
-						}
-						if err := addCitation(source.Library, docID, ""); err != nil {
-							return nil, err
-						}
 					}
 				}
 			default:

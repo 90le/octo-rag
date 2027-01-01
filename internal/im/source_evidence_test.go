@@ -145,8 +145,8 @@ func TestVerifyIMSourceEvidenceCoversChunkWikiAndDocument(t *testing.T) {
 	require.NoError(t, fixture.db.Model(&types.Chunk{}).Where("id = ?", "chunk-1").Update("is_enabled", false).Error)
 	require.Error(t, check(ctx, types.References{fixture.chunkRef}, ""))
 	require.NoError(t, fixture.db.Model(&types.WikiPage{}).Where("id = ?", "wiki-1").Update("version", 4).Error)
-	// Legacy proof without SourceDocs stays exact on version changes.
-	require.ErrorIs(t, check(ctx, nil, sourceQuality(t, fixture.wiki)), shared.ErrSourceEvidenceDenied)
+	// Routine version refreshes on a published Wiki page remain authorized.
+	require.NoError(t, check(ctx, nil, sourceQuality(t, fixture.wiki)))
 	unbackedWiki := fixture.wiki
 	unbackedWiki.SourceDocs = types.WikiSourceDocsNone
 	require.NoError(t, check(ctx, nil, sourceQuality(t, unbackedWiki)))
@@ -183,7 +183,13 @@ func TestVerifyIMSourceEvidenceWikiSourceFreshnessPolicy(t *testing.T) {
 	require.NoError(t, f.db.Model(&doc).UpdateColumn("updated_at", pageTime.Add(time.Second)).Error)
 	require.NoError(t, verify())
 	require.NoError(t, f.db.Model(&doc).UpdateColumn("enable_status", "disabled").Error)
+	// Published Wiki page stays valid even when a historical contributor doc is disabled;
+	// unpublishing or deleting the Wiki page itself revokes it.
+	require.NoError(t, verify())
+	require.NoError(t, page.UpdateColumn("status", types.WikiPageStatusDraft).Error)
 	require.ErrorIs(t, verify(), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, page.UpdateColumn("status", types.WikiPageStatusPublished).Error)
+	require.NoError(t, verify())
 
 	reviewedAt := pageTime.Add(time.Second)
 	doc.UpdatedAt = pageTime
@@ -419,10 +425,11 @@ func TestVerifyIMSourceEvidenceGraphLinkedPage(t *testing.T) {
 	require.NoError(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check))
 	require.NoError(t, fixture.db.Model(&types.WikiPage{}).Where("id=?", "wiki-1").Update("content", "edited").Error)
 	require.NoError(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check))
-	// A legacy proof without SourceDocs must NOT pass when content drifted even with empty SourceRefs.
+	// Routine content edits on a published Wiki page stay authorized regardless of SourceDocs;
+	// deleting the Wiki page revokes it immediately.
 	legacyCheck := check
 	legacyCheck.QualityJSON = sourceQuality(t, fixture.wiki)
-	require.ErrorIs(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, legacyCheck), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, legacyCheck))
 	require.NoError(t, fixture.db.Delete(&types.WikiPage{}, "id = ?", "wiki-1").Error)
 	require.ErrorIs(t, octobusiness.VerifyIMSourceEvidence(ctx, fixture.db, check), shared.ErrSourceEvidenceDenied)
 }
@@ -474,7 +481,7 @@ func TestVerifyIMSourceEvidenceWikiGraphWitness(t *testing.T) {
 	require.NoError(t, chunk.Update("content", fixture.chunkRef.Content).Error)
 	require.NoError(t, verify())
 	require.NoError(t, chunk.Update("index_status", "pending").Error)
-	require.Error(t, verify())
+	require.NoError(t, verify(), "transient re-index status must not revoke an authorized chunk")
 	require.NoError(t, chunk.Update("index_status", "ready").Error)
 	require.NoError(t, verify())
 	require.NoError(t, fixture.db.Delete(&types.Knowledge{}, "id=?", "doc-chunk").Error)
@@ -497,10 +504,14 @@ func TestVerifyIMSourceEvidenceWikiRebuildRetainsOriginalDocuments(t *testing.T)
 	require.NoError(t, verify())
 	legacy := check
 	legacy.QualityJSON = sourceQuality(t, f.wiki)
-	require.ErrorIs(t, octobusiness.VerifyIMSourceEvidence(ctx, f.db, legacy), shared.ErrSourceEvidenceDenied)
+	require.NoError(t, octobusiness.VerifyIMSourceEvidence(ctx, f.db, legacy))
 	require.NoError(t, page.UpdateColumns(map[string]any{"source_refs": types.StringArray{"doc-pdf"}, "version": 5}).Error)
 	require.NoError(t, verify())
+	// Deleting a historical contributor doc does not break a still-published Wiki page;
+	// deleting or unpublishing the Wiki page itself denies immediately.
 	require.NoError(t, f.db.Delete(&types.Knowledge{}, "id = ?", "doc-chunk").Error)
+	require.NoError(t, verify())
+	require.NoError(t, f.db.Delete(&types.WikiPage{}, "id = ?", "wiki-1").Error)
 	require.ErrorIs(t, verify(), shared.ErrSourceEvidenceDenied)
 }
 

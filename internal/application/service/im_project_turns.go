@@ -2126,6 +2126,40 @@ func (t *IMProjectTurn) ReadWorkspaceDelivery(ctx context.Context, rel, revision
 	return result.Data, nil
 }
 
+// StageOutputDelivery reads a deliverable written under /workspace/output/
+// during this turn, mirrors it into the persistent workspace root under its
+// basename, and returns the mirrored workspace relative path and bytes so
+// deliver_artifact(workspace_path="/workspace/output/<file>") works identically
+// to persistent /workspace/<file> delivery.
+func (t *IMProjectTurn) StageOutputDelivery(ctx context.Context, outputRel string) (string, []byte, error) {
+	g, ok := types.IMSandboxGrantFromContext(ctx)
+	if t == nil || t.guard == nil || !ok || t.direct == nil || sessionFiles(ctx) != t.direct || g.TurnBarrier != t.grant.TurnBarrier ||
+		!g.AllowProject || !g.AllowFileDelivery || types.SharedSandboxSessionIDFromContext(ctx) != "" ||
+		!g.TurnBarrier.ProjectWritesOpen() || g.Revalidate(ctx) != nil {
+		return "", nil, ErrWorkspaceUnavailable
+	}
+	cleaned, err := workspace.IMOutputRelative("output/" + outputRel)
+	if err != nil {
+		return "", nil, ErrWorkspaceManifest
+	}
+	targetRel := path.Base(cleaned)
+	if !t.direct.validMember(targetRel) {
+		return "", nil, ErrWorkspaceManifest
+	}
+	_, maxFile := effectiveIMProjectLimits(ctx)
+	data, err := t.guard.ReadSessionFileBounded(ctx, t.scope.SessionID, sandbox.SessionOutputRoot+"/"+cleaned, maxFile)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(data) == 0 || int64(len(data)) > maxFile {
+		return "", nil, ErrWorkspaceManifest
+	}
+	if err := t.MirrorOutput(ctx, targetRel, data); err != nil {
+		return "", nil, err
+	}
+	return targetRel, data, nil
+}
+
 // VerifyWorkspaceDelivery prevents a staged selection from silently changing
 // when more edits arrive before sealing. Empty revision means the sealed head.
 func (t *IMProjectTurn) VerifyWorkspaceDelivery(ctx context.Context, rel, revision, digest string) error {
