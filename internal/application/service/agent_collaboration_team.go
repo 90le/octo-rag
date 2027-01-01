@@ -97,6 +97,7 @@ func compatibleRoster(frozen, current *types.CollaborationConfig) bool {
 		allowed := false
 		for _, m := range current.Members {
 			if m.Name == saved.Name && m.AgentID == saved.AgentID && m.ModelID == saved.ModelID &&
+				m.Lightweight == saved.Lightweight &&
 				coversMemberResources(m.KnowledgeBaseIDs, saved.KnowledgeBaseIDs) &&
 				coversMemberResources(m.SkillNames, saved.SkillNames) {
 				allowed = true
@@ -152,7 +153,11 @@ func (s *AgentCollaboration) attachWebTeam(
 		if len(members) != 0 {
 			return "", collaboration.ErrScope
 		}
-		return resolve(ctx, types.CollaborationMember{Name: name, AgentID: id})
+		return resolve(ctx, types.CollaborationMember{
+			Name:        name,
+			AgentID:     id,
+			Lightweight: tools.IsLightweightWorkerRequest(ctx),
+		})
 	}
 	for _, tool := range tools.NewTeamCollaborationTools(b, resolveNamed, members...) {
 		registry.RegisterTool(tool)

@@ -6,11 +6,37 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/Tencent/WeKnora/internal/agent"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+const lightweightWorkerMaxIterations = 8
+
+// lightweightWorkerAllowedTools defines the strict read-only research allowlist
+// for lightweight Map-Reduce workers. It excludes shell/sandbox-container, write,
+// wiki-edit, skill, MCP, and management tools so lightweight fan-out remains
+// zero-Docker and strictly monotonic under parent permissions.
+var lightweightWorkerAllowedTools = []string{
+	tools.ToolSearchKnowledge,
+	tools.ToolReadDocument,
+	tools.ToolListDocuments,
+	tools.ToolSourceBrowse,
+	tools.ToolGitHubReleaseLookup,
+	tools.ToolQueryKnowledgeGraph,
+	tools.ToolSearchConversations,
+	tools.ToolSearchMemory,
+	tools.ToolDatabaseQuery,
+	tools.ToolDataAnalysis,
+	tools.ToolDataSchema,
+	tools.ToolWebSearch,
+	tools.ToolWebFetch,
+	tools.ToolWikiReadPage,
+	tools.ToolWikiSearch,
+	tools.ToolWikiReadIssue,
+}
 
 // delegatedLimits stores only the requested overrides and (for an independent
 // template) the parent's effective resource ceiling. Inherited workers already
@@ -20,6 +46,7 @@ type delegatedLimits struct {
 	ParentAgentID    string                       `json:"parent_agent_id,omitempty"`
 	MemberName       string                       `json:"member_name,omitempty"`
 	ModelID          string                       `json:"model_id,omitempty"`
+	Lightweight      bool                         `json:"lightweight,omitempty"`
 	SkillNames       []string                     `json:"skill_names"`
 	SkillRefs        map[string]delegatedSkillRef `json:"skill_refs,omitempty"`
 	KnowledgeBaseIDs []string                     `json:"knowledge_base_ids"`
@@ -177,13 +204,16 @@ func (s *AgentCollaboration) snapshotMember(
 	if cfg.SharedAgentReadOnly || cfg.SkillInstallMode() || types.IsIMSandboxTurn(ctx) || agentSandboxBlocked(ctx) {
 		return "", errors.New("current execution cannot delegate a Web worker")
 	}
+	if member.Lightweight && member.AgentID != "" {
+		return "", errors.New("lightweight worker cannot specify an independent agent template")
+	}
 	if member.ModelID != "" {
 		if err := s.authorizeMemberModel(ctx, member.ModelID); err != nil {
 			return "", err
 		}
 	}
 	limits := &delegatedLimits{
-		ModelID: member.ModelID, SkillNames: member.SkillNames, KnowledgeBaseIDs: member.KnowledgeBaseIDs,
+		ModelID: member.ModelID, Lightweight: member.Lightweight, SkillNames: member.SkillNames, KnowledgeBaseIDs: member.KnowledgeBaseIDs,
 	}
 	if source, ok := childSourceFromContext(ctx); ok && source.Agent != nil {
 		if !source.Agent.Config.EntryEnabled() || !source.Agent.Config.TeamLeadEnabled() {
@@ -195,7 +225,7 @@ func (s *AgentCollaboration) snapshotMember(
 	kbs, skills := cfg.SearchTargets.GetAllKnowledgeBaseIDs(), effectiveMemberSkills(cfg)
 	session, _ := s.sessions.(*sessionService)
 	tenant, _ := types.TenantIDFromContext(ctx)
-	sandboxDenied := delegationVeto(ctx, prohibitDelegatedSandbox) ||
+	sandboxDenied := member.Lightweight || delegationVeto(ctx, prohibitDelegatedSandbox) ||
 		(session != nil && workspaceScriptsDisabled(ctx, session.sandboxPolicy, tenant))
 	if sandboxDenied {
 		toolNames = withoutDelegatedSandboxTools(toolNames)
@@ -319,8 +349,108 @@ func (s *AgentCollaboration) snapshotMember(
 	if sandboxDenied {
 		saved.SharedSandbox = false
 	}
+	if member.Lightweight && saved.Inherited != nil {
+		s.applyLightweightWorkerProfile(ctx, saved, limits, member, tenant)
+	}
 	data, err := json.Marshal(saved)
 	return string(data), err
+}
+
+// applyLightweightWorkerProfile strictly attenuates an inherited worker into a
+// fast read-only Map-Reduce profile: read-only research tools only, zero-Docker
+// (no sandbox/skills/MCP), capped iterations, low/off reasoning effort, and
+// optional routing to the workspace's authorized utility model when no explicit
+// member model was specified. Document-level SearchTargets remain intact.
+func (s *AgentCollaboration) applyLightweightWorkerProfile(
+	ctx context.Context,
+	saved *delegatedConfig,
+	limits *delegatedLimits,
+	member types.CollaborationMember,
+	tenantID uint64,
+) {
+	inherited := saved.Inherited
+	if inherited == nil {
+		return
+	}
+	inherited.ToolNames = intersectPreservingRequestOrder(inherited.ToolNames, lightweightWorkerAllowedTools)
+	saved.Access = types.AssistantAccessReadOnly
+	saved.SharedSandbox = false
+	saved.AssistantParent = false
+
+	clearAgentSandboxCapabilities(&inherited.Config)
+	inherited.SandboxConfigID = ""
+	inherited.WritableKBIDs = nil
+	inherited.Config.WritableKBIDs = nil
+	inherited.OperationsAgentID = ""
+	inherited.Config.OperationsAgentID = ""
+	inherited.SkillNames = nil
+	inherited.PinnedSkillNames = nil
+	inherited.Config.MCPSelectionMode = "none"
+	inherited.Config.MCPServices = nil
+	inherited.PinnedMCPServiceIDs = nil
+
+	saved.Agent.Config.SandboxConfigID = ""
+	saved.Agent.Config.SkillsSelectionMode = "none"
+	saved.Agent.Config.SelectedSkills = nil
+	saved.Agent.Config.MCPSelectionMode = "none"
+	saved.Agent.Config.MCPServices = nil
+
+	if inherited.Config.MaxIterations <= 0 || inherited.Config.MaxIterations > lightweightWorkerMaxIterations {
+		inherited.Config.MaxIterations = lightweightWorkerMaxIterations
+	}
+	effort := capLightweightReasoningEffort(inherited.Config.ReasoningEffort, inherited.Config.Thinking)
+	inherited.Config.ReasoningEffort = effort
+	saved.Agent.Config.ReasoningEffort = effort
+	if effort == "off" {
+		disabled := false
+		inherited.Config.Thinking = &disabled
+		saved.Agent.Config.Thinking = &disabled
+	}
+
+	if member.ModelID == "" {
+		if utilityID := s.resolveLightweightUtilityModel(ctx, tenantID, inherited.ModelID); utilityID != "" {
+			limits.ModelID = utilityID
+			inherited.ModelID = utilityID
+			saved.Agent.Config.ModelID = utilityID
+		}
+	}
+}
+
+func capLightweightReasoningEffort(level string, thinking *bool) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "off", "none", "disabled":
+		return "off"
+	case "minimal", "low":
+		return strings.ToLower(strings.TrimSpace(level))
+	case "":
+		if thinking != nil && !*thinking {
+			return "off"
+		}
+		return "low"
+	default:
+		return "low"
+	}
+}
+
+func (s *AgentCollaboration) resolveLightweightUtilityModel(ctx context.Context, tenantID uint64, currentModelID string) string {
+	tenant, _ := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
+	if tenant == nil && s.tenants != nil && tenantID != 0 {
+		loaded, err := s.tenants.GetTenantByID(ctx, tenantID)
+		if err == nil {
+			tenant = loaded
+		}
+	}
+	if tenant == nil || tenant.DefaultSettings == nil {
+		return ""
+	}
+	utilityID := strings.TrimSpace(tenant.DefaultSettings.UtilityModelID)
+	if utilityID == "" || utilityID == currentModelID {
+		return ""
+	}
+	if err := s.authorizeMemberModel(ctx, utilityID); err != nil {
+		return ""
+	}
+	return utilityID
 }
 
 // applyDelegatedLimits runs after AgentQA has rebuilt live permissions, but

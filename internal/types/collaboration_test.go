@@ -150,3 +150,23 @@ members:
 		{Name: "editor"},
 	}}, cfg)
 }
+
+func TestCollaborationMemberLightweightValidationAndClone(t *testing.T) {
+	valid := &CollaborationConfig{
+		Mode: CollaborationModeAuto,
+		Members: []CollaborationMember{
+			{Name: "mapper", Lightweight: true},
+		},
+	}
+	require.NoError(t, valid.Validate())
+	cloned := valid.Clone()
+	require.True(t, cloned.Members[0].Lightweight)
+
+	invalid := &CollaborationConfig{
+		Mode: CollaborationModeAuto,
+		Members: []CollaborationMember{
+			{Name: "mapper", AgentID: "tpl-1", Lightweight: true},
+		},
+	}
+	require.Error(t, invalid.Validate())
+}

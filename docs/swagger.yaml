@@ -3312,6 +3312,8 @@ definitions:
         items:
           type: string
         type: array
+      lightweight:
+        type: boolean
       model_id:
         type: string
       name:
