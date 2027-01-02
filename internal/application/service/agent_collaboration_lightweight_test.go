@@ -211,7 +211,7 @@ func TestChannelWorkerPreservesTenantInfoLightweightAndStallCap(t *testing.T) {
 		},
 	}
 	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
-	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb1"})
+	ctx = types.WithIMKnowledgeScope(ctx, parent.SearchTargets.GetAllKnowledgeBaseIDs())
 	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "primary-heavy"})
 	models := &multiModelLookup{
 		models: map[string]*types.Model{
