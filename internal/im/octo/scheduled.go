@@ -292,30 +292,27 @@ func (a *Adapter) deliverMarkdownReportText(
 }
 
 // ResolveUserNames maps Octo user UIDs to display names for the adapter's own
-// tenant. Cached profiles are reused; up to 40 uncached UIDs are looked up
-// concurrently and the results are cached.
+// tenant. Cached profiles are reused; up to 40 uncached UIDs are looked up via
+// resolveOctoUsers (batch /v1/bot/users/batch with bounded concurrent
+// /v1/bot/user/info fallback) without holding profileMu across network I/O or
+// goroutine waits.
 func (a *Adapter) ResolveUserNames(ctx context.Context, tenant uint64, uids []string) map[string]string {
 	out := map[string]string{}
-	if a.tenantID != tenant || len(uids) == 0 {
+	if a == nil || a.tenantID != tenant || len(uids) == 0 {
 		return out
 	}
-	now := time.Now()
 	missing := make([]string, 0, len(uids))
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(uids))
 
-	a.profileMu.Lock()
-	if a.profileCache == nil {
-		a.profileCache = map[string]cachedOctoProfile{}
-	}
 	for _, raw := range uids {
 		uid := strings.TrimSpace(raw)
 		if uid == "" || seen[uid] {
 			continue
 		}
 		seen[uid] = true
-		if entry, ok := a.profileCache[uid]; ok && now.Before(entry.expiresAt) {
-			if entry.name != "" {
-				out[uid] = entry.name
+		if name, isMissing, ok := a.getCachedProfileEntry(uid); ok {
+			if !isMissing && name != "" && name != uid {
+				out[uid] = name
 			}
 			continue
 		}
@@ -323,45 +320,28 @@ func (a *Adapter) ResolveUserNames(ctx context.Context, tenant uint64, uids []st
 			missing = append(missing, uid)
 		}
 	}
-	a.profileMu.Unlock()
 
-	if len(missing) == 0 {
+	if len(missing) == 0 || a.api == nil {
 		return out
 	}
 
 	lookupCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 	defer cancel()
 
-	type resItem struct {
-		uid  string
-		name string
-	}
-	results := make(chan resItem, len(missing))
-	sem := make(chan struct{}, 6)
+	resolved := a.resolveOctoUsers(lookupCtx, missing)
+	lookupCompleted := lookupCtx.Err() == nil
 	for _, uid := range missing {
-		sem <- struct{}{}
-		go func(u string) {
-			defer func() { <-sem }()
-			name := a.profileDisplayName(lookupCtx, u)
-			if name == u {
-				name = ""
+		name, found := resolved[uid]
+		if !found {
+			if lookupCompleted {
+				a.setCachedProfileMissing(uid, profileCacheNegativeTTL)
 			}
-			results <- resItem{uid: u, name: name}
-		}(uid)
-	}
-
-	a.profileMu.Lock()
-	for i := 0; i < len(missing); i++ {
-		r := <-results
-		ttl := 15 * time.Minute
-		if r.name == "" {
-			ttl = 2 * time.Minute
-		} else {
-			out[r.uid] = r.name
+			continue
 		}
-		a.profileCache[r.uid] = cachedOctoProfile{name: r.name, expiresAt: time.Now().Add(ttl)}
+		if name != "" && name != uid {
+			out[uid] = name
+		}
 	}
-	a.profileMu.Unlock()
 	return out
 }
 
@@ -369,19 +349,19 @@ func (a *Adapter) ResolveUserNames(ctx context.Context, tenant uint64, uids []st
 // keyword (case-insensitive). It only reads the profile cache and performs no
 // network lookups.
 func (a *Adapter) FindCachedUIDsByNickname(tenant uint64, keyword string) []string {
-	if a.tenantID != tenant {
+	if a == nil || a.tenantID != tenant {
 		return nil
 	}
 	kw := strings.ToLower(strings.TrimSpace(keyword))
 	if kw == "" {
 		return nil
 	}
-	now := time.Now()
+	now := a.profileClock()
 	a.profileMu.Lock()
 	defer a.profileMu.Unlock()
 	var out []string
 	for uid, entry := range a.profileCache {
-		if entry.name != "" && now.Before(entry.expiresAt) && strings.Contains(strings.ToLower(entry.name), kw) {
+		if !entry.missing && entry.name != "" && now.Before(entry.expiresAt) && strings.Contains(strings.ToLower(entry.name), kw) {
 			out = append(out, uid)
 		}
 	}
