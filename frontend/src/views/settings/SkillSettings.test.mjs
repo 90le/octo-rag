@@ -4,6 +4,13 @@ import test from 'node:test'
 
 const source = readFileSync(new URL('./SkillSettings.vue', import.meta.url), 'utf8')
 
+test('builtin selector offers both presentation skills', () => {
+  const selector = source.match(/<t-select v-model="builtin"[\s\S]*?<\/t-select>/)?.[0] ?? ''
+  for (const name of ['minglue-ppt', 'executive-pptx']) {
+    assert.ok(selector.includes(`<t-option value="builtin:${name}" label="${name}"`), name)
+  }
+})
+
 test('skill settings lists the catalog instead of switching sandboxes', () => {
   assert.match(source, /listSkillCatalog/)
   assert.match(source, /settings\.skills\.addSkill/)

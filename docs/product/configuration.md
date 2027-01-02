@@ -121,7 +121,14 @@ Octo IM 遵循已保存的「工作区持久化策略」，活动项目上限由
 
 ## 登记工作区技能
 
-在「技能中心」或 `POST /api/v1/skills/catalog` 上传 ZIP、`SKILL.md` 或注册 `{"source":"builtin:executive-pptx"}`。归档根目录可附 ≤32 KiB `octo-runtime.json` 声明 `platforms`、`offline`、`requires`、`inputs`、`outputs`、`check_id`（与内置用例 `office-v1`/`spreadsheet-v1`/`render-v1` 校验）及 `templates` SHA-256。
+管理员可在「技能中心」按需登记两款内置技能。
+
+- `builtin:minglue-ppt` 生成离线自适应 HTML5 演示文稿。
+- `builtin:executive-pptx` 生成原生可编辑 PPTX 演示文稿。
+
+两款技能均支持明略 2026 官方版式与业问署名。也可通过 `POST /api/v1/skills/catalog` 登记，将 `source` 设为对应的内置技能标识，例如 `{"source":"builtin:executive-pptx"}`。
+
+技能中心和上述接口也支持上传 ZIP 或 `SKILL.md`。归档根目录可附 ≤32 KiB `octo-runtime.json` 声明 `platforms`、`offline`、`requires`、`inputs`、`outputs`、`check_id`（与内置用例 `office-v1`/`spreadsheet-v1`/`render-v1` 校验）及 `templates` SHA-256。
 
 ### 按套件批量启用
 

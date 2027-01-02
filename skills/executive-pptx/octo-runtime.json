@@ -1,0 +1,12 @@
+{
+  "platforms": ["linux-amd64", "linux-arm64"],
+  "offline": true,
+  "requires": [
+    { "kind": "command", "name": "node" },
+    { "kind": "command", "name": "python3" },
+    { "kind": "font", "name": "noto-cjk" }
+  ],
+  "inputs": ["json", "html"],
+  "outputs": ["pptx"],
+  "check_id": "office-v1"
+}

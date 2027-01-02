@@ -1,0 +1,549 @@
+{
+  "source": "reference-templates/英_明略科技集团PPT_Template_Light_2026.pptx",
+  "sourcePart": "ppt/slides/slide9.xml",
+  "extractor": "scripts/extract-icons.mjs",
+  "count": 60,
+  "degraded": [],
+  "icons": [
+    {
+      "id": "user-network",
+      "file": "user-network.svg",
+      "viewBox": [
+        21200,
+        21525
+      ],
+      "grid": 1
+    },
+    {
+      "id": "icon-02",
+      "file": "icon-02.svg",
+      "viewBox": [
+        21387,
+        21409
+      ],
+      "grid": 2
+    },
+    {
+      "id": "icon-03",
+      "file": "icon-03.svg",
+      "viewBox": [
+        21600,
+        21599
+      ],
+      "grid": 3
+    },
+    {
+      "id": "gear-cube",
+      "file": "gear-cube.svg",
+      "viewBox": [
+        21600,
+        21599
+      ],
+      "grid": 4
+    },
+    {
+      "id": "eye-scan",
+      "file": "eye-scan.svg",
+      "viewBox": [
+        21495,
+        21488
+      ],
+      "grid": 5
+    },
+    {
+      "id": "hand-bulb",
+      "file": "hand-bulb.svg",
+      "viewBox": [
+        21335,
+        21599
+      ],
+      "grid": 6
+    },
+    {
+      "id": "cloud-circuit",
+      "file": "cloud-circuit.svg",
+      "viewBox": [
+        21407,
+        21384
+      ],
+      "grid": 7
+    },
+    {
+      "id": "shield",
+      "file": "shield.svg",
+      "viewBox": [
+        21446,
+        21492
+      ],
+      "grid": 8
+    },
+    {
+      "id": "search-network",
+      "file": "search-network.svg",
+      "viewBox": [
+        21414,
+        21600
+      ],
+      "grid": 9
+    },
+    {
+      "id": "globe-orbit",
+      "file": "globe-orbit.svg",
+      "viewBox": [
+        21200,
+        21525
+      ],
+      "grid": 10
+    },
+    {
+      "id": "headset",
+      "file": "headset.svg",
+      "viewBox": [
+        20403,
+        21596
+      ],
+      "grid": 11
+    },
+    {
+      "id": "globe-network",
+      "file": "globe-network.svg",
+      "viewBox": [
+        21599,
+        20594
+      ],
+      "grid": 12
+    },
+    {
+      "id": "network-mesh",
+      "file": "network-mesh.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 13
+    },
+    {
+      "id": "icon-14",
+      "file": "icon-14.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 14
+    },
+    {
+      "id": "molecule",
+      "file": "molecule.svg",
+      "viewBox": [
+        21026,
+        21324
+      ],
+      "grid": 15
+    },
+    {
+      "id": "hexagon-network",
+      "file": "hexagon-network.svg",
+      "viewBox": [
+        21393,
+        21496
+      ],
+      "grid": 16
+    },
+    {
+      "id": "cube-scan",
+      "file": "cube-scan.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 17
+    },
+    {
+      "id": "gem-scan",
+      "file": "gem-scan.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 18
+    },
+    {
+      "id": "icon-19",
+      "file": "icon-19.svg",
+      "viewBox": [
+        21321,
+        21477
+      ],
+      "grid": 19
+    },
+    {
+      "id": "ai-head",
+      "file": "ai-head.svg",
+      "viewBox": [
+        21486,
+        21556
+      ],
+      "grid": 20
+    },
+    {
+      "id": "robot",
+      "file": "robot.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 21
+    },
+    {
+      "id": "ai-chip",
+      "file": "ai-chip.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 22
+    },
+    {
+      "id": "fingerprint-arch",
+      "file": "fingerprint-arch.svg",
+      "viewBox": [
+        21600,
+        21530
+      ],
+      "grid": 23
+    },
+    {
+      "id": "qrcode",
+      "file": "qrcode.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 24
+    },
+    {
+      "id": "antenna",
+      "file": "antenna.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 25
+    },
+    {
+      "id": "security-camera",
+      "file": "security-camera.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 26
+    },
+    {
+      "id": "layers",
+      "file": "layers.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 27
+    },
+    {
+      "id": "inbox",
+      "file": "inbox.svg",
+      "viewBox": [
+        21592,
+        21600
+      ],
+      "grid": 28
+    },
+    {
+      "id": "cube",
+      "file": "cube.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 29
+    },
+    {
+      "id": "globe",
+      "file": "globe.svg",
+      "viewBox": [
+        21591,
+        21577
+      ],
+      "grid": 30
+    },
+    {
+      "id": "diamond",
+      "file": "diamond.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 31
+    },
+    {
+      "id": "filter",
+      "file": "filter.svg",
+      "viewBox": [
+        21548,
+        21600
+      ],
+      "grid": 32
+    },
+    {
+      "id": "database",
+      "file": "database.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 33
+    },
+    {
+      "id": "blockchain",
+      "file": "blockchain.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 34
+    },
+    {
+      "id": "code",
+      "file": "code.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 35
+    },
+    {
+      "id": "education",
+      "file": "education.svg",
+      "viewBox": [
+        21600,
+        21556
+      ],
+      "grid": 36
+    },
+    {
+      "id": "user",
+      "file": "user.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 37
+    },
+    {
+      "id": "users",
+      "file": "users.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 38
+    },
+    {
+      "id": "target",
+      "file": "target.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 39
+    },
+    {
+      "id": "camera",
+      "file": "camera.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 40
+    },
+    {
+      "id": "monitor",
+      "file": "monitor.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 41
+    },
+    {
+      "id": "laptop",
+      "file": "laptop.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 42
+    },
+    {
+      "id": "phone",
+      "file": "phone.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 43
+    },
+    {
+      "id": "chat",
+      "file": "chat.svg",
+      "viewBox": [
+        21266,
+        20953
+      ],
+      "grid": 44
+    },
+    {
+      "id": "mail",
+      "file": "mail.svg",
+      "viewBox": [
+        21544,
+        21534
+      ],
+      "grid": 45
+    },
+    {
+      "id": "document",
+      "file": "document.svg",
+      "viewBox": [
+        21395,
+        21585
+      ],
+      "grid": 46
+    },
+    {
+      "id": "search",
+      "file": "search.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 47
+    },
+    {
+      "id": "search-dashed",
+      "file": "search-dashed.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 48
+    },
+    {
+      "id": "tv",
+      "file": "tv.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 49
+    },
+    {
+      "id": "video",
+      "file": "video.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 50
+    },
+    {
+      "id": "microphone",
+      "file": "microphone.svg",
+      "viewBox": [
+        21570,
+        21600
+      ],
+      "grid": 51
+    },
+    {
+      "id": "elevator",
+      "file": "elevator.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 52
+    },
+    {
+      "id": "fingerprint",
+      "file": "fingerprint.svg",
+      "viewBox": [
+        21592,
+        21589
+      ],
+      "grid": 53
+    },
+    {
+      "id": "face-recognition",
+      "file": "face-recognition.svg",
+      "viewBox": [
+        21574,
+        21584
+      ],
+      "grid": 54
+    },
+    {
+      "id": "cubes",
+      "file": "cubes.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 55
+    },
+    {
+      "id": "pyramid-network",
+      "file": "pyramid-network.svg",
+      "viewBox": [
+        21587,
+        21509
+      ],
+      "grid": 56
+    },
+    {
+      "id": "broadcast",
+      "file": "broadcast.svg",
+      "viewBox": [
+        21507,
+        21600
+      ],
+      "grid": 57
+    },
+    {
+      "id": "dna",
+      "file": "dna.svg",
+      "viewBox": [
+        21218,
+        21600
+      ],
+      "grid": 58
+    },
+    {
+      "id": "clock",
+      "file": "clock.svg",
+      "viewBox": [
+        18470,
+        18503
+      ],
+      "grid": 59
+    },
+    {
+      "id": "exit",
+      "file": "exit.svg",
+      "viewBox": [
+        21600,
+        21600
+      ],
+      "grid": 60
+    }
+  ]
+}

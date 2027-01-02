@@ -244,6 +244,7 @@
         <section class="setting-drawer__section">
           <h4 class="setting-drawer__section-title">{{ $t('settings.skills.center.builtin') }}</h4>
           <t-select v-model="builtin" clearable :disabled="addBusy || !!registeredCatalog || !!pendingFile || !!sourceInput.trim()">
+            <t-option value="builtin:minglue-ppt" label="minglue-ppt" />
             <t-option value="builtin:executive-pptx" label="executive-pptx" />
           </t-select>
         </section>

@@ -1,0 +1,11 @@
+{
+  "platforms": ["linux-amd64", "linux-arm64"],
+  "offline": true,
+  "requires": [
+    { "kind": "command", "name": "node" },
+    { "kind": "font", "name": "noto-cjk" }
+  ],
+  "inputs": ["json"],
+  "outputs": ["html"],
+  "check_id": "render-v1"
+}

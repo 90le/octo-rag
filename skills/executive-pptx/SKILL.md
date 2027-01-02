@@ -1,86 +1,102 @@
 ---
 name: executive-pptx
-version: 1.3.1
-description: 资深行业分析师与顶级咨询（McKinsey/Bain/艾瑞级）水准的原生可编辑 PowerPoint (.pptx) 极速生产工作流。内置 SCQA+MECE 先立纲、search_knowledge(asset_type="image") 精准配图与 OCR 复现双轨策略、参数化咨询图表库（完整签名已内嵌，无需探测环境或读源码）以及 qa_report.json + 紧凑 JPEG 双重质检（10–18 轮高效交付）。
+version: 2.0.0
+description: 一份 JSON 生成原生可编辑宽屏 PowerPoint，默认明略 2026，支持中性咨询主题、Excel 图表、知识库截图、演讲备注与 LibreOffice 拼图质检。
 ---
 
-# Executive PPTX v1.3.1 — 资深行业分析师级汇报极速生产流
+# 原生 PowerPoint 汇报
 
-当用户需要生成 `.pptx` / 行业分析报告 / 战略汇报 / 产品方案演示文稿时，严格遵循本 Skill 的 **「4 阶段高效工作流（目标 10–18 轮、3–6 分钟内交付）」**，同时兼容**纯文本模型**与**视觉模型**。
+只写 `/workspace/deck.json`，替换占位文件名后执行一次命令。默认明略 2026 `zh-light`，无品牌咨询报告选 `executive-clean`。
 
----
-
-## 一、铁律与提速红线（必须严守，杜绝 60 轮长拖）
-
-1. **禁止环境探测与冒烟测试**：沙箱已预装并验证全部离线运行环境（Node + Playwright Chromium + ECharts + PptxGenJS + LibreOffice + poppler + Noto Sans/Serif CJK SC）。**严禁跑 `node -v`/`ls /opt/pro-pptx-runtime`/`grep html2pptx_pro.mjs`、严禁逐段读取 `consulting_charts.py`、严禁制作 `smoke.html` 冒烟文件**——本说明已给出全部准确函数签名，直接开写 `gen_deck.py`！
-2. **原样传递图片句柄（不要改写 `res://`）**：`search_knowledge(asset_type="image")` 返回的图片句柄（如 `res://0012` 或 `resource://...`）直接原样传给 `read_file(path="...")`，**不要把 `res://0012` 手动改写成 `resource://0012`**。
-3. **编译与质检次数硬上限（最多 2 轮）**：
-   - 初版编译 `--qa /workspace/tmp/qa`（第 1 轮）→ 若有硬问题或明显视觉瑕疵，集中一次性改完 `gen_deck.py` 重编 `--qa`（第 2 轮）→ **立即交付**！
-   - **严禁手动再调用 `soffice --headless` / `pdftoppm` 逐页切图反复刷 v2/v3/v4/v5/v6**！`html2pptx_pro.mjs --qa /workspace/tmp/qa` 已一次性产出：`qa_report.json`、`qa_sheet_1.jpg`、`qa_sheet_2.jpg` 及逐页原图 `/workspace/tmp/qa/qa_sheet_pages/page-NN.png`（如需放大看某 1–2 页直接 `read_file` 对应 `page-NN.png` 即可）。
-4. **一次性写完 `gen_deck.py`**：使用 1 次 `write_sandbox_file` 写入结构清晰的 `/workspace/gen_deck.py`（字符串尽量用三引号 `'''...'''` 或单双引号分明，避免语法错误返工）。
-
----
-
-## 二、阶段 0 & 1：精准检索 + 双轨视觉素材 + SCQA 立纲（2–4 轮完成）
-
-1. **并行检索文本与视觉/OCR 资产**：
-   - 文本证据：`search_knowledge(query="...", mode="hybrid")` 获取核心观点、数据口径、案例与文档句柄 `dN`。
-   - **配图 & OCR 图一步直击**：并行调用 **`search_knowledge(query="...", asset_type="image", limit=10)`**，直接召回知识库已索引的 `image_caption` + 完整 `image_ocr` + 文件大小（已自动过滤 `<15KB` 小 Logo）。
-2. **双轨素材处理**：
-   - **A 轨 —— 高清产品界面截图 / 实景图直贴**：对选中的 2–4 张高清图并行调用 `read_file(path="<原样句柄>", detail="brief")`：自动落盘至 `/workspace/input/kb/<handle>.<ext>` 并返回像素宽高 `dimensions=WxH (aspect=..., landscape/portrait)`。嵌入时严格按原图纵横比配画框 + `object-fit:contain`（必要时可写 3 行 PIL 仅裁去浏览器顶栏）。
-   - **B 轨 —— 旧数据图 / 模糊图表 OCR 复现重绘**：从 `<image_ocr>` 提取准确数值与维度，用下方 `consulting_charts.py` 按本套 PPT 统一配色**高清重绘为咨询级图表**并标注来源，绝不直接贴糊图。
-3. **SCQA + MECE 先立纲**：
-   - 在 `gen_deck.py` 顶部确立 SCQA 主线（背景-冲突-问题-核心结论）；
-   - **每页主标题必须是带观点的结论句（Action Title）**，严禁使用“市场现状”“产品介绍”等空洞名词标题；
-   - 严禁编造未经知识库证实的精确数据；推算/示意须在页脚显式标注口径。
-
----
-
-## 三、阶段 2：内置咨询组件库速查（零依赖，自由配色，不锁母版）
-
-在 `gen_deck.py` 顶部直接导入：
-```python
-import os, sys
-sys.path.insert(0, os.path.join(os.environ["OCTO_SKILL_DIR"], "scripts"))
-import consulting_charts as cc
+```bash
+node "$OCTO_SKILL_DIR/scripts/build.mjs" /workspace/deck.json --out /workspace/output/<名>.pptx --qa /workspace/qa
 ```
 
-自由定义你的主题配色字典 `THEME`（全部键可选，缺省自动补齐）：
-```python
-THEME = {
-    "primary": "#0F2744", "accent": "#0EA5E9", "secondary": "#1D4ED8",
-    "highlight": "#F59E0B", "positive": "#10B981", "negative": "#EF4444",
-    "muted": "#94A3B8", "ink": "#0F172A", "subtext": "#475569",
-    "surface": "#FFFFFF", "canvas": "#F5F7FB", "border": "#E2E8F0",
-}
+## 8–12 步交付，质检最多 2 轮
+
+1. 确认受众、主题、决策点和交付语言。禁止写入保留目录 `/workspace/tmp/`，禁止 `node -v` 等环境探测、试跑工具、读取脚本或写 JS 导入样板。
+2. 按需并行 `search_knowledge` 检索论据和 `asset_type="image"` 素材，核对数据来源、时间、单位、分母和推算范围。
+3. 选清晰截图，以原始句柄并行调用 `read_file(path=原句柄, detail="brief")`，取返回的本地路径。模糊图表按核实的 OCR 数据重绘，正文禁写资源句柄。
+4. 先立纲，每页标题写一句有证据的判断。结论、证据、行动逐层展开，避免连续同版和密集表格。备注写 `notes`，随文件交付。
+5. 确定哪些图需在 Excel 改数，在对应 **chart 对象内** 加 `"editableChart":true`。适用于 bar、hbar、stacked_bar、diverging_bar、line、area、combo、donut、radar，使用下表 L/S 格式。其余内置图用可编辑形状和文字。截图、标识和背景为图片对象。
+6. 一次 `write_sandbox_file` 写完纯 JSON，运行上方命令。编译器自动生成 `/workspace/deck_compiled.html`，勿手动写入或交付它。
+7. 确认命令成功、`/workspace/qa/qa_report.json` 的 `overall_pass` 为 true，检查 `deck_warnings` 与逐页 `warnings`。报告不能代替真实渲染。
+8. 并行 `read_file` 查看已生成的 `qa_sheet_1.jpg`、`qa_sheet_2.jpg` 等 LibreOffice 拼图（每张 2×2，每格宽 720px）。检查双标、字号、图例、项目符号、表格换行。必要时看 `/workspace/qa/qa_sheet_pages/slide_01.jpg`。
+9. 集中修正 JSON，最多重跑一次命令和复查，共不超过 2 轮 QA。禁止额外手动切图。
+10. 仅交付 output 内的最终 PPTX，简述结论、数据口径和未验项。渲染失败或无法看图须明确说明。
+
+```json
+{"title":"转化复盘","slides":[
+  {"layout":"cover","title":"转化复盘","department":"运营组"},
+  {"layout":"chart_focus","title":"试点期成交量增加六单","chart":{"type":"bar","editableChart":true,"labels":["基期","试点期"],"data":[12,18],"unit":"单"},"source":"示例数据","notes":"两期天数相同。"},
+  {"layout":"closing","title":"下一步核对毛利贡献","message":"按渠道复算成本"}
+]}
 ```
 
-**完整函数签名（直接调用，无需读源码）**：
-- `cc.echarts_div(option, width="100%", height="360px", extra_style="") -> str`
-- `cc.echarts_cagr_combo(title, years, bars, line_values, bar_name, line_name, cagr_text="", theme=THEME, bar_unit="", line_unit="%") -> dict`（市场规模柱 + 增速线 + CAGR 徽章）
-- `cc.echarts_waterfall(title, labels, values, theme=THEME, unit="", totals_indices=None) -> dict`（McKinsey 瀑布/价值桥，`totals_indices` 默认首尾为总计柱）
-- `cc.echarts_quadrant_bubble(title, items, x_label, y_label, quadrants={"tr":"领导者","tl":"挑战者","br":"潜力者","bl":"细分玩家"}, theme=THEME, x_mid=50, y_mid=50) -> dict`（`items=[{"name":..., "x":0-100, "y":0-100, "size":18-52, "highlight":bool}]`）
-- `cc.echarts_ranked_hbar(title, items, theme=THEME, unit="") -> dict`（`items=[{"name":..., "value":float, "highlight":bool}]`）
-- `cc.svg_value_chain(layers, theme=THEME, width=1170, height=400) -> str`（`layers=[{"title":..., "tag":..., "nodes":[...], "accent":可选}]`）
-- `cc.html_harvey_scorecard(headers, rows, theme=THEME) -> str`（`headers=["维度","方案A","方案B","依据"]`, `rows=[{"dim":..., "scores":[4,2], "note":...}]`, 分值 `0..4`）
-- 原生 PowerPoint 可改 Excel 图表：`<div style="width:660px;height:360px;" data-pptx-chart='{"type":"bar","title":"...","data":[{"name":"...","labels":[...],"values":[...]}]}'></div>`
-- 离线矢量图标：`<i data-icon="trending-up" style="width:20px;height:20px;color:#0EA5E9;"></i>`
+## JSON 速查
 
-### 美学与版式红线
-- 画布 `<section class="slide">` 固定 `width:1280px; height:720px; overflow:hidden; padding:40px 52px 26px;`；浅灰质感底色（`#F5F7FB`）+ 纯白悬浮圆角卡 + 顶/左 4px 色条；单页正文精炼（≤ 280 字），留白 ≥ 25%。
-- 全套原生 `<table>` **最多 ≤ 2–3 页**；能力对标优先 `cc.html_harvey_scorecard`，流程/生态优先 `cc.svg_value_chain`；严禁连续两页版式雷同。
-- 12+ 页必备节奏：深色渐变封面 + 1–2 页章节过渡页 + 大数字 KPI 英雄卡 + 至少 3 类不同咨询图表/架构图 + 知识库高清截图画框 + 演讲者备注 `<aside class="notes">...</aside>`。
+根字段为 `title`、`profile`、`credit`、非空数组 `slides`。每页写 `layout` 和 `title`，可加 `id`（唯一短英文串，缺省自动生成）、`subtitle`、`tone`（`light` 或 `dark`）、`source`、`notes`。
+`profile` 默认 `zh-light` 明略 2026 中文浅色，另有 `zh-dark` 中文深色、`en-light` 英文浅色、`en-dark` 英文深色、`executive-clean` 中性咨询白底（无明略字标）。
+**`credit` 默认 true，左下保留业问署名。仅用户明确要求隐藏业问署名时才可设置 `"credit":false`，中性主题也遵守。**
 
----
+### 24 个版式与自定义入口
 
-## 四、阶段 3：一键编译、自适应自检与干净交付（1–2 轮完成）
+下表用 `T` 表示文字，`D` 表示 `{"title":"要点","description":"依据","bullets":["细节"]}`，`C` 是可再带 `icon,value,unit` 的 D，`K` 是可带 `value,unit,delta` 的 D，`图` 见下表。方括号代表数组。可省略无内容的可选字段，多数内容页可加 `insight` 一句结论。
 
-1. **一键编译 + 硬质检 + 紧凑拼图**：
-   ```bash
-   node "$OCTO_SKILL_DIR/scripts/html2pptx_pro.mjs" /workspace/deck.html /workspace/output/<简洁清晰文件名>.pptx --qa /workspace/tmp/qa
-   ```
-2. **自适应核验（最多 1 轮定点修补）**：
-   - **所有模型必做**：读取 `/workspace/tmp/qa/qa_report.json`，核对 `overall_pass == true`、`table_slide_count <= 3` 及各页 `warnings`。
-   - **视觉模型增强**：并行 `read_file` 查看 `qa_sheet_1.jpg` / `qa_sheet_2.jpg`（`detail="brief"` 即可）；个别页需放大看则直接读 `/workspace/tmp/qa/qa_sheet_pages/page-NN.png`，不要重复跑 `soffice`。
-   - **纯文本模型降级**：不支持看图时以 `qa_report.json` 全部通过为准直接交付。
-3. **干净交付**：成品仅放在 `/workspace/output/<简洁清晰文件名>.pptx`（不含草稿/QA 文件）；最终回复直接用简洁中文输出汇报导读（SCQA 核心结论、分页目录、嵌入的真实截图/OCR 数据来源与口径边界）。
+| layout | 页面字段 |
+|---|---|
+| cover | presenter、department、date、subtitle |
+| toc | sections:[D] |
+| section | number、subtitle |
+| summary_cta | title（兼容 headline）、actions:[C]、cta |
+| closing | message、qrImagePath（仅用户提供时） |
+| kpi_hero | kpis:[K]、chart:图 |
+| kpi_rings | kpis:[{title,value,max,unit,delta}]，value 为数值，max 默认 100 |
+| chart_focus | chart:图、insightTitle、bullets:[T] |
+| dual_chart | charts:[图,图] |
+| quadrant | chart:象限图、bullets:[T] |
+| funnel_process | chart:漏斗图、bullets:[T] |
+| table_clean | headers:[T]、rows:[[T]]，行列对齐 |
+| architecture | layers:[{title,items:[D]}] |
+| process_chevron | steps:[D] |
+| ecosystem_hub | center:D、nodes:[D] |
+| pyramid | levels:[D]，自上而下 |
+| org_tree | root:{title}、children:[{title,description,children:[T]}] |
+| timeline | milestones:[{date,title,description}] |
+| pillars | items:[C] |
+| scorecard | rows:[{title,value,status,description}] |
+| comparison | left:C、right:C |
+| device_showcase | screenshotPath、alt、heading、body、bullets:[T] |
+| split_visual | imagePath 或 chart、alt、heading、body、bullets:[T] |
+| case_study | challenge:[T]、solution:[T]、result:[T] |
+| raw | html，仅可信离线正文片段，禁脚本和外链 |
+
+### 18 种图表
+
+图对象写 `type`，可加 `title`、`unit`。下表 `L` 为 `labels:["甲","乙"],data:[12,18]`，`S` 为 `labels:["甲","乙"],series:[{"name":"系列","values":[12,18]}]`。列数、顺序和单位必须一致，数字不带单位。
+
+| type | 图对象字段 |
+|---|---|
+| bar / hbar / lollipop | L，依次为柱、横条、棒棒糖 |
+| diverging_bar | L，data 用正负数 |
+| stacked_bar | S，每个系列一个对象 |
+| line / area | L 或 S |
+| combo | L 加 line:[5,8]，折线为百分数 |
+| waterfall | data:[{"name":"期初","value":10,"total":true},{"name":"变化","value":-2},{"name":"期末","value":8,"total":true}] |
+| donut / rose | L，非负数，donut 可加 centerLabel |
+| quadrant | points:[{name,x,y,size}]、xLabel、yLabel、quadrants:[左上,右上,左下,右下]，坐标可设 xMin、xMax、yMin、yMax |
+| radar | L 或 S，可加 max |
+| funnel | L，按转化顺序 |
+| heatmap / harvey | columns:["甲","乙"]、data:[{"name":"维度","values":[2,4]}]、max，四档评分设 4 |
+| ring_gauge | value、max、label、unit |
+| value_chain | data:[{"name":"环节","value":12}]，value 可省略 |
+
+卡片 `icon` 优先用明略图标 `ai-chip`、`ai-head`、`robot`、`database`、`cloud-circuit`、`layers`、`cube`、`network-mesh`、`target`、`users`、`user-network`、`shield`、`search`、`monitor`、`globe`、`document`、`hand-bulb`。可用 `lucide:trending-up` 指定备用图标。
+截图保留原比例，`device_showcase` 做设备框，`split_visual` 做图文对照。把 `read_file` 返回的绝对路径如 `/workspace/input/kb/0012.png` 填入相应 Path 字段，渲染器自动调用 `kbImage`。限输入目录真实 PNG/JPEG/GIF/WebP，单图 ≤12 MiB，禁符号链接、路径回退和内部句柄。
+
+## 兼容已有原始 HTML
+
+仅在用户提供原稿或版式无法表达时用旧入口。每页 `<section class="slide">` 固定 1280×720px，映射宽屏 13.333×7.5 英寸，27px 标题对应 20.25pt。保留 `<aside class="notes">`、`<i data-icon="ai-chip">`、`data-echarts`（图片）及 `data-pptx-chart`（原生图表）。示例为 `<div style="width:640px;height:330px" data-pptx-chart='{"type":"bar","data":[{"name":"量","labels":["甲","乙"],"values":[3,5]}]}'></div>`。
+```bash
+node "$OCTO_SKILL_DIR/scripts/html2pptx_pro.mjs" /workspace/deck.html /workspace/output/<名>.pptx --qa /workspace/qa
+```

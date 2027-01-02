@@ -704,23 +704,64 @@ func TestSkillMarkdownRejectsInvalidAndPreservesStrictZip(t *testing.T) {
 
 func TestCatalogBuiltInRequiresExactName(t *testing.T) {
 	fx := newInstallFixture(t)
-	for _, name := range []string{"", "../executive-pptx", "octo-bot-api", "octo-card-message", "octo-release"} {
+	for _, name := range []string{"", "../executive-pptx", "../minglue-ppt", "_shared", "octo-bot-api", "octo-card-message", "octo-release"} {
 		_, err := fx.svc.RegisterCatalogFromSource(t.Context(), 7, "builtin:"+name)
 		require.ErrorIs(t, err, ErrSkillSourceInvalid)
 	}
 	require.Zero(t, fx.savedBundles)
-	const source = "builtin:executive-pptx"
-	first, err := fx.svc.RegisterCatalogFromSource(t.Context(), 7, source)
-	require.NoError(t, err)
-	require.Equal(t, "executive-pptx", first.Name)
-	require.NotEmpty(t, first.Version)
-	bundle, err := ParseSkillBundle(fx.storedBundles[first.BundleRef])
-	require.NoError(t, err)
-	require.Contains(t, bundle.Files, "scripts/consulting_charts.py")
-	require.Contains(t, bundle.Files, "assets/lucide-icons.json")
-	again, err := fx.svc.RegisterCatalogFromSource(t.Context(), 7, source)
-	require.NoError(t, err)
-	require.Equal(t, first.ID, again.ID)
-	require.Equal(t, 1, fx.savedBundles)
+
+	cases := []struct {
+		name        string
+		wantVersion string
+		wantFiles   []string
+	}{
+		{
+			name:        "executive-pptx",
+			wantVersion: "2.0.0",
+			wantFiles: []string{
+				"SKILL.md",
+				"octo-runtime.json",
+				"scripts/build.mjs",
+				"scripts/consulting_charts.py",
+				"scripts/html2pptx_pro.mjs",
+				"scripts/render_pptx_qa.py",
+				"assets/lucide-icons.json",
+				"shared/scripts/index.mjs",
+				"shared/assets/checksums.json",
+			},
+		},
+		{
+			name:        "minglue-ppt",
+			wantVersion: "3.0.0",
+			wantFiles: []string{
+				"SKILL.md",
+				"octo-runtime.json",
+				"scripts/build.mjs",
+				"scripts/octo.mjs",
+				"scripts/player.mjs",
+				"shared/scripts/index.mjs",
+				"shared/assets/checksums.json",
+				"shared/assets/brands/minglue/attribution/yewen-horizontal.svg",
+			},
+		},
+	}
+
+	for idx, tc := range cases {
+		source := "builtin:" + tc.name
+		first, err := fx.svc.RegisterCatalogFromSource(t.Context(), 7, source)
+		require.NoError(t, err)
+		require.Equal(t, tc.name, first.Name)
+		require.Equal(t, tc.wantVersion, first.Version)
+		bundle, err := ParseSkillBundle(fx.storedBundles[first.BundleRef])
+		require.NoError(t, err)
+		require.NotNil(t, bundle.Runtime, "expected parsed octo-runtime.json for %s", tc.name)
+		for _, rel := range tc.wantFiles {
+			require.Contains(t, bundle.Files, rel)
+		}
+		again, err := fx.svc.RegisterCatalogFromSource(t.Context(), 7, source)
+		require.NoError(t, err)
+		require.Equal(t, first.ID, again.ID)
+		require.Equal(t, idx+1, fx.savedBundles)
+	}
 	require.Empty(t, fx.sessionCalls)
 }

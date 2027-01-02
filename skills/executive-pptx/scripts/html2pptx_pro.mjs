@@ -21,7 +21,10 @@ import { createRequire } from 'node:module';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const runtimeDir = process.env.PRO_PPTX_RUNTIME || '/opt/pro-pptx-runtime';
+const runtimeDir = path.resolve(process.env.PRO_PPTX_RUNTIME || '/opt/pro-pptx-runtime');
+if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync('/opt/pw-browsers')) {
+  process.env.PLAYWRIGHT_BROWSERS_PATH = '/opt/pw-browsers';
+}
 const require = createRequire(path.join(runtimeDir, 'package.json'));
 
 let playwright;
@@ -37,11 +40,10 @@ try {
 
 const SLIDE_W_PX = 1280;
 const SLIDE_H_PX = 720;
-const SLIDE_W_IN = 10.0;
-const SLIDE_H_IN = 5.625;
-const PX_TO_IN = SLIDE_W_IN / SLIDE_W_PX; // 10 / 1280 = 0.0078125 in/px
-// 1 inch = 72 pt -> 1 px on a 1280px = 10in canvas MUST equal (10/1280)*72 = 0.5625 pt
-const PX_TO_PT = PX_TO_IN * 72;
+const SLIDE_W_IN = 13.333;
+const SLIDE_H_IN = 7.5;
+const PX_TO_IN = SLIDE_W_IN / SLIDE_W_PX;
+const PX_TO_PT = 0.75; // Exact 96 dpi, independent of the rounded width in inches.
 
 function parseArgs(argv) {
   const positional = [];
@@ -111,15 +113,114 @@ function mapAlign(textAlign) {
 }
 
 function loadIconsMap() {
-  const iconPath = path.resolve(__dirname, '..', 'assets', 'lucide-icons.json');
-  if (fs.existsSync(iconPath)) {
-    try {
-      return JSON.parse(fs.readFileSync(iconPath, 'utf8'));
-    } catch {
-      return {};
+  const icons = Object.create(null);
+  const local = path.resolve(__dirname, '../shared/assets');
+  const assets = fs.existsSync(local) ? local : path.resolve(__dirname, '../../_shared/minglue-kit/assets');
+  const lucide = [path.join(assets, 'lucide-icons.json'), path.resolve(__dirname, '../assets/lucide-icons.json')].find(p => fs.existsSync(p));
+  if (lucide) {
+    for (const [key, svg] of Object.entries(JSON.parse(fs.readFileSync(lucide, 'utf8')))) {
+      icons[key] = icons['lucide:' + key] = svg;
     }
   }
-  return {};
+  const dir = path.join(assets, 'brands/minglue/icons');
+  if (fs.existsSync(dir)) {
+    for (const name of fs.readdirSync(dir)) {
+      if (name.endsWith('.svg')) icons[name.slice(0, -4)] = fs.readFileSync(path.join(dir, name), 'utf8');
+    }
+  }
+  return icons;
+}
+
+// The temporary screenshot stylesheet is removed by Playwright, even on failure.
+// Preserve positions, background-size and gradients while hiding all foreground layers.
+async function captureBackground(locator) {
+  await locator.evaluate(node => node.setAttribute('data-pptx-backdrop', ''));
+  try {
+    return await locator.screenshot({
+      animations: 'disabled', omitBackground: true,
+      style: `
+        [data-pptx-backdrop] { -webkit-text-fill-color: transparent !important; text-shadow:none !important }
+        [data-pptx-backdrop] *, [data-pptx-backdrop]::before, [data-pptx-backdrop]::after {
+          visibility:hidden !important
+        }`,
+    });
+  } finally {
+    await locator.evaluate(node => node.removeAttribute('data-pptx-backdrop'));
+  }
+}
+
+// Shared JSON accepts numeric arrays, row objects or named series. The legacy
+// data-pptx-chart wire format already carries PptxGenJS series.
+function nativeChart(spec, pptx, frame) {
+  const type = (spec.type || 'bar').toLowerCase();
+  const types = {
+    bar: 'bar', hbar: 'bar', stacked_bar: 'bar', diverging_bar: 'bar', combo: 'bar',
+    line: 'line', area: 'area', radar: 'radar', pie: 'pie', donut: 'doughnut', doughnut: 'doughnut',
+  };
+  if (!Object.hasOwn(types, type)) throw new Error(`Unsupported Excel chart: ${type}. Remove editableChart to use editable shapes.`);
+  const rows = spec.data ?? spec.values ?? [];
+  const labels = spec.labels ?? spec.categories ?? rows.map((r, i) => r.label ?? r.name ?? String(i + 1));
+  const series = spec.series ?? (rows[0]?.labels ? rows : null);
+  const data = series ? series.map((s, i) => ({
+    ...s, name: s.name ?? String(i + 1), labels: s.labels ?? labels, values: s.values ?? s.data,
+  })) : [{
+    name: spec.name ?? spec.title ?? 'Series 1', labels, values: rows.map(r => r.value ?? r.bar ?? r),
+  }];
+  if (type === 'combo' && data.length === 1) {
+    data.push({ name: spec.lineName ?? '%', labels, values: spec.line ?? spec.growth ?? rows.map(r => r.rate ?? r.growth) });
+  }
+  for (const s of data) {
+    if (!Array.isArray(s.values) || !s.values.length || s.labels.length !== s.values.length || !s.values.every(Number.isFinite)) {
+      throw new Error(`Invalid ${type} series: expected matching labels and finite numeric values.`);
+    }
+  }
+  const options = {
+    ...frame, showLegend: spec.showLegend !== false,
+    showTitle: Boolean(spec.title) && !spec.editableChart, title: spec.title || '',
+    chartColors: (spec.colors || ['1E5096', '3578F4', '0EA5E9', '253E96', '042765']).map(c => c.replace(/^#/, '')),
+    ...(spec.editableChart ? { catAxisLabelColor: frame.color, valAxisLabelColor: frame.color, legendColor: frame.color } : {}),
+    ...(['hbar','diverging_bar'].includes(type) ? { barDir: 'bar' } : {}),
+    ...(type === 'stacked_bar' ? { barGrouping: 'stacked', overlap: 100 } : {}),
+    ...spec.options,
+  };
+  if (type === 'combo') {
+    return [[
+      { type: pptx.ChartType.bar, data: [data[0]], options: { barDir: 'col' } },
+      { type: pptx.ChartType.line, data: data.slice(1), options: { secondaryValAxis: true, secondaryCatAxis: true } },
+    ], { ...options, valAxes: [{}, { axPos: 'r', valAxisLabelFormatCode: '0"%"' }], catAxes: [{}, { catAxisHidden: true }] }];
+  }
+  return [pptx.ChartType[types[type]], data, options];
+}
+
+// PptxGenJS 3.x has no freeform API. Replace just the rectangle geometry of
+// named plot paths, keeping its native transforms, fills, strokes and z-order.
+async function writePresentation(pptx, output, paths) {
+  if (!paths.size) return pptx.writeFile({ fileName: output });
+  const JSZip = createRequire(require.resolve('pptxgenjs'))('jszip');
+  const zip = await JSZip.loadAsync(await pptx.write({ outputType: 'nodebuffer' }));
+  for (const [index, shapes] of paths) {
+    const filename = `ppt/slides/slide${index + 1}.xml`;
+    const xml = await zip.file(filename).async('string');
+    const patched = xml.replace(/<p:sp>[^]*?<\/p:sp>/g, shape => {
+      const name = shape.match(/\bname="(ml-path-\d+)"/)?.[1];
+      if (!shapes.has(name)) return shape;
+      const { points, closed } = shapes.get(name);
+      const commands = points.map(([x,y], i) => {
+        const tag = i ? 'lnTo' : 'moveTo';
+        return `<a:${tag}><a:pt x="${Math.round(x * 100000)}" y="${Math.round(y * 100000)}"/></a:${tag}>`;
+      }).join('');
+      const geometry = '<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="l" t="t" r="r" b="b"/>' +
+        '<a:pathLst><a:path w="100000" h="100000">' + commands + (closed ? '<a:close/>' : '') +
+        '</a:path></a:pathLst></a:custGeom>';
+      return shape.replace(/<a:prstGeom\b[^]*?<\/a:prstGeom>/, () => {
+        shapes.delete(name);
+        return geometry;
+      });
+    });
+    if (shapes.size) throw new Error('Unable to encode native chart geometry');
+    zip.file(filename, patched);
+  }
+  fs.writeFileSync(output, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
 }
 
 async function main() {
@@ -134,8 +235,9 @@ async function main() {
   const hasEcharts = fs.existsSync(echartsPath);
   const iconsMap = loadIconsMap();
 
-  const browser = await playwright.chromium.launch({
+  const launch = {
     headless: true,
+    timeout: 20000,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
@@ -143,6 +245,11 @@ async function main() {
       '--disable-gpu',
       '--font-render-hinting=none',
     ],
+  };
+  // Playwright selects its matching headless shell. A local dev machine may only have Chrome.
+  const browser = await playwright.chromium.launch(launch).catch(err => {
+    if (!process.env.CHROME_PATH || !err.message.includes("Executable doesn't exist")) throw err;
+    return playwright.chromium.launch({ ...launch, executablePath: process.env.CHROME_PATH });
   });
 
   try {
@@ -193,7 +300,7 @@ async function main() {
       // 2. Hydrate data-icon placeholders with offline SVG icons
       document.querySelectorAll('[data-icon]').forEach((el) => {
         const key = (el.getAttribute('data-icon') || '').trim();
-        const svgStr = icons[key];
+        const svgStr = Object.hasOwn(icons, key) ? icons[key] : null;
         if (!svgStr) return;
         const wrapper = document.createElement('span');
         wrapper.innerHTML = svgStr.trim();
@@ -280,6 +387,7 @@ async function main() {
       const slideNodes = Array.from(document.querySelectorAll('section.slide'));
       const targets = slideNodes.length ? slideNodes : Array.from(document.querySelectorAll('.slide'));
       const results = [];
+      const speakerNotes = JSON.parse(document.querySelector('script#deck-speaker-notes')?.textContent || '[]');
 
       const isVisible = (el) => {
         const cs = getComputedStyle(el);
@@ -300,6 +408,8 @@ async function main() {
 
       const isTextLeafBlock = (el) => {
         if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+        // These inline markers must be walked separately even when surrounded by text.
+        if (el.querySelector('.ml-bullet-dot, .ml-logo, .ml-credit, .ml-cover-outline')) return false;
         const tag = (el.tagName || '').toUpperCase();
         if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'ASIDE', 'TABLE', 'SVG', 'CANVAS', 'IMG'].includes(tag)) {
           return false;
@@ -382,7 +492,7 @@ async function main() {
         // Speaker notes (supports both <section class="slide" data-notes="..."> and inner <aside class="notes">)
         const attrNote = (slideEl.getAttribute('data-notes') || '').trim();
         const noteEls = Array.from(slideEl.querySelectorAll('aside.notes, [data-notes]'));
-        const notes = [attrNote, ...noteEls.map((n) => (n.textContent || '').trim())].filter(Boolean).join('\n\n');
+        const notes = speakerNotes[slideIdx] || [attrNote, ...noteEls.map((n) => (n.textContent || '').trim())].filter(Boolean).join('\n\n');
 
         const bgImage = sStyle.backgroundImage && sStyle.backgroundImage !== 'none' ? sStyle.backgroundImage : '';
         const bgColor = sStyle.backgroundColor || 'rgb(255, 255, 255)';
@@ -390,12 +500,74 @@ async function main() {
         const elements = [];
         let captureCounter = 0;
 
+        // Shared SVG plots have a small vocabulary. Keep their labels and marks
+        // individually selectable. Arbitrary legacy SVG/ECharts use the image path.
+        function plot(svg) {
+          for (const node of svg.querySelectorAll('text,rect,circle,line,polyline,polygon,path')) {
+            const style = getComputedStyle(node);
+            const matrix = node.getScreenCTM();
+            const scale = Math.hypot(matrix.a, matrix.b);
+            const rect = node.getBoundingClientRect();
+            const frame = { x: rect.left - sRect.left, y: rect.top - sRect.top, w: rect.width, h: rect.height };
+            if (node.localName === 'text') {
+              elements.push({ kind: 'plotLabel', ...frame, text: node.textContent, color: style.fill,
+                fontSize: parseFloat(style.fontSize) * scale, bold: Number(style.fontWeight) >= 600 });
+              continue;
+            }
+            const mark = { kind: 'mark', ...frame, fill: style.fill, stroke: style.stroke,
+              alpha: style.opacity * style.fillOpacity, lineAlpha: style.opacity * style.strokeOpacity,
+              lineWidth: parseFloat(style.strokeWidth) * scale, dashed: style.strokeDasharray !== 'none' };
+            let points = [];
+            const length = node.getTotalLength();
+            if (!length) continue;
+            if (node.localName === 'rect' || (node.localName === 'circle' && !mark.dashed)) {
+              if (frame.w && frame.h) elements.push({ ...mark, shape: node.localName === 'rect' ? 'rect' : 'ellipse' });
+              continue;
+            }
+            if (node.localName === 'circle') {
+              // A dashed circle with pathLength=1 is a gauge, donut or Harvey segment.
+              const fraction = parseFloat(node.getAttribute('stroke-dasharray'));
+              if (!fraction) continue;
+              const start = -Number(node.getAttribute('stroke-dashoffset'));
+              const steps = Math.ceil(120 * fraction);
+              const cx = node.cx.baseVal.value, cy = node.cy.baseVal.value;
+              const arc = r => Array.from({ length: steps + 1 }, (_, i) => {
+                const a = 2 * Math.PI * (start + fraction * i / steps);
+                return new DOMPoint(cx + r * Math.cos(a), cy + r * Math.sin(a));
+              });
+              const half = parseFloat(style.strokeWidth) / 2;
+              const r = node.r.baseVal.value;
+              points = arc(r + half).concat(arc(r - half).reverse());
+              mark.fill = mark.stroke;
+              mark.stroke = 'none';
+            } else if (node.points) {
+              points = Array.from(node.points);
+            } else {
+              const steps = node.localName === 'line' ? 1 : Math.max(3, Math.ceil(length / 3));
+              for (let k = 0; k <= steps; k++) points.push(node.getPointAtLength(length * k / steps));
+            }
+            const coords = points.map(p => p.matrixTransform(matrix));
+            const xs = coords.map(p => p.x), ys = coords.map(p => p.y);
+            const left = Math.min(...xs), top = Math.min(...ys);
+            const w = Math.max(.1, Math.max(...xs) - left), h = Math.max(.1, Math.max(...ys) - top);
+            elements.push({ ...mark, x: left - sRect.left, y: top - sRect.top, w, h,
+              closed: !['line', 'polyline'].includes(node.localName),
+              points: coords.map(p => [(p.x - left) / w, (p.y - top) / h]) });
+          }
+        }
+
         const walk = (el) => {
           if (!el || el.nodeType !== Node.ELEMENT_NODE) return;
           if (el.tagName === 'ASIDE' && el.classList.contains('notes')) return;
           if (el !== slideEl && el.hasAttribute('data-notes')) return;
           if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(el.tagName)) return;
-          if (!isVisible(el)) return;
+          if (!isVisible(el)) {
+            // Positioned brand children may have a zero-height wrapper.
+            if (el.classList.contains('ml-chrome') || getComputedStyle(el).display === 'contents') {
+              for (const child of el.children) walk(child);
+            }
+            return;
+          }
 
           const cs = getComputedStyle(el);
           const r = el.getBoundingClientRect();
@@ -427,12 +599,35 @@ async function main() {
             }
           }
 
+          if (el.matches('span.ml-bullet-dot')) {
+            const fill = cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? cs.color : cs.backgroundColor;
+            elements.push({ kind: 'bullet', x: relX, y: relY, w: relW, h: relH, fill });
+            return;
+          }
+          if (el.matches('img.ml-logo, img.ml-credit, img.ml-cover-outline')) {
+            // Draw only the artwork. An element screenshot of a full-bleed outline
+            // also contains the slide text, which would survive editing in PowerPoint.
+            if (!el.naturalWidth) throw new Error('Missing brand image: ' + el.className);
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(relW * 3);
+            canvas.height = Math.round(relH * 3);
+            const ctx = canvas.getContext('2d');
+            const fit = Math.min(canvas.width / el.naturalWidth, canvas.height / el.naturalHeight);
+            const width = cs.objectFit === 'contain' ? el.naturalWidth * fit : canvas.width;
+            const height = cs.objectFit === 'contain' ? el.naturalHeight * fit : canvas.height;
+            const [px, py] = cs.objectPosition.split(' ').map(v => parseFloat(v) / 100);
+            ctx.drawImage(el, (canvas.width - width) * px, (canvas.height - height) * py, width, height);
+            elements.push({ kind: 'image', name: el.className, data: canvas.toDataURL(),
+              x: relX, y: relY, w: relW, h: relH });
+            return;
+          }
+
           // 1. Native PPT Chart block
           if (el.hasAttribute('data-pptx-chart')) {
             try {
               const spec = JSON.parse(el.getAttribute('data-pptx-chart') || '{}');
               elements.push({
-                kind: 'chart',
+                kind: 'chart', color: cs.color,
                 x: relX,
                 y: relY,
                 w: relW,
@@ -443,6 +638,11 @@ async function main() {
             } catch {
               // Fall through to rasterize if JSON malformed
             }
+          }
+
+          if (el.matches('svg.ml-chart-svg')) {
+            plot(el);
+            return;
           }
 
           // 2. Rasterized visual blocks (ECharts, Canvas, SVG, IMG, [data-rasterize])
@@ -822,7 +1022,8 @@ async function main() {
 
     if (!extracted.length) {
       console.error('[html2pptx_pro] No <section class="slide"> or .slide elements found in HTML.');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
 
     const allIssues = extracted.flatMap((s) => s.issues);
@@ -833,7 +1034,8 @@ async function main() {
       }
       if (!allowOverflow) {
         console.error('[html2pptx_pro] Aborting PPTX export (--strict). Fix the CSS/copy overflow above and re-run.');
-        process.exit(3);
+        process.exitCode = 3;
+        return;
       }
     }
 
@@ -853,28 +1055,9 @@ async function main() {
         if ((el.kind === 'image' || el.kind === 'bg_image') && el.captureId) {
           const loc = page.locator(`[data-pptx-capture-id="${el.captureId}"]`);
           try {
-            let buf;
-            if (el.kind === 'bg_image') {
-              await loc.evaluate((node) => {
-                node.dataset._prevColor = node.style.color || '';
-                node.style.color = 'transparent';
-                Array.from(node.children).forEach((c) => {
-                  c.dataset._prevVis = c.style.visibility || '';
-                  c.style.visibility = 'hidden';
-                });
-              });
-              buf = await loc.screenshot({ omitBackground: true, animations: 'disabled' });
-              await loc.evaluate((node) => {
-                node.style.color = node.dataset._prevColor || '';
-                delete node.dataset._prevColor;
-                Array.from(node.children).forEach((c) => {
-                  c.style.visibility = c.dataset._prevVis || '';
-                  delete c.dataset._prevVis;
-                });
-              });
-            } else {
-              buf = await loc.screenshot({ omitBackground: true, animations: 'disabled' });
-            }
+            const buf = el.kind === 'bg_image'
+              ? await captureBackground(loc)
+              : await loc.screenshot({ omitBackground: true, animations: 'disabled' });
             capturedImages.set(el.captureId, `data:image/png;base64,${buf.toString('base64')}`);
           } catch (err) {
             console.warn(`[html2pptx_pro] Warn: screenshot failed for ${el.captureId}: ${err.message}`);
@@ -883,30 +1066,15 @@ async function main() {
       }
 
       if (slideData.hasBgImage) {
-        // Hide children temporarily to capture clean gradient/image slide background
-        const bgBuf = await (async () => {
-          await sLoc.evaluate((node) => {
-            Array.from(node.children).forEach((c) => {
-              c.dataset._prevVis = c.style.visibility || '';
-              c.style.visibility = 'hidden';
-            });
-          });
-          const buf = await sLoc.screenshot({ animations: 'disabled' });
-          await sLoc.evaluate((node) => {
-            Array.from(node.children).forEach((c) => {
-              c.style.visibility = c.dataset._prevVis || '';
-              delete c.dataset._prevVis;
-            });
-          });
-          return buf;
-        })();
+        const bgBuf = await captureBackground(sLoc);
         slideBgImages.set(slideData.index, `data:image/png;base64,${bgBuf.toString('base64')}`);
       }
     }
 
     // Compile into native editable PPTX via pptxgenjs
     const pptx = new PptxGenJS();
-    pptx.layout = 'LAYOUT_16x9';
+    const paths = new Map();
+    pptx.layout = 'LAYOUT_WIDE';
     pptx.author = '业问 Octo';
     pptx.company = '秒针';
 
@@ -929,7 +1097,35 @@ async function main() {
         const w = Math.max(0.02, el.w * PX_TO_IN);
         const h = Math.max(0.02, el.h * PX_TO_IN);
 
-        if (el.kind === 'box') {
+        if (el.kind === 'plotLabel') {
+          slide.addText(el.text, {
+            x: x - .08, y: y - .03, w: w + .16, h: h + .06, margin: 0,
+            fontFace: normalizeFontFace(), fontSize: el.fontSize * PX_TO_PT, bold: el.bold,
+            color: rgbaToHexAndAlpha(el.color).hex || '042765', align: 'center', valign: 'middle', wrap: false,
+            paraSpaceAfter: 0, paraSpaceBefore: 0,
+          });
+        } else if (el.kind === 'mark') {
+          const fill = rgbaToHexAndAlpha(el.fill);
+          const stroke = rgbaToHexAndAlpha(el.stroke);
+          const opts = {
+            x, y, w, h,
+            fill: fill.hex ? { color: fill.hex, transparency: Math.round(100 * (1 - el.alpha)) } : { type: 'none' },
+            line: stroke.hex ? { color: stroke.hex, width: el.lineWidth * PX_TO_PT,
+              transparency: Math.round(100 * (1 - el.lineAlpha)), dashType: el.dashed ? 'dash' : 'solid' } : { type: 'none' },
+          };
+          if (el.points) {
+            if (!paths.has(slideData.index)) paths.set(slideData.index, new Map());
+            const shapes = paths.get(slideData.index);
+            opts.objectName = 'ml-path-' + shapes.size;
+            shapes.set(opts.objectName, el);
+          }
+          slide.addShape(pptx.ShapeType[el.shape || 'rect'], opts);
+        } else if (el.kind === 'bullet') {
+          slide.addShape(pptx.ShapeType.ellipse, {
+            objectName: 'ml-bullet-dot', x, y, w, h, line: { type: 'none' },
+            fill: { color: rgbaToHexAndAlpha(el.fill).hex || '3578F4' },
+          });
+        } else if (el.kind === 'box') {
           const fill = rgbaToHexAndAlpha(el.bgColor);
           const border = rgbaToHexAndAlpha(el.borderColor);
           const shapeOpts = { x, y, w, h };
@@ -967,34 +1163,13 @@ async function main() {
             slide.addShape(pptx.ShapeType.rect, shapeOpts);
           }
         } else if (el.kind === 'image' || el.kind === 'bg_image') {
-          const dataUri = capturedImages.get(el.captureId);
+          const dataUri = el.data ?? capturedImages.get(el.captureId);
           if (dataUri) {
-            slide.addImage({ data: dataUri, x, y, w, h });
+            slide.addImage({ data: dataUri, objectName: el.name, x, y, w, h });
           }
         } else if (el.kind === 'chart') {
-          const spec = el.spec || {};
-          const chartTypeMap = {
-            bar: pptx.ChartType.bar,
-            line: pptx.ChartType.line,
-            pie: pptx.ChartType.pie,
-            doughnut: pptx.ChartType.doughnut,
-            area: pptx.ChartType.area,
-            radar: pptx.ChartType.radar,
-          };
-          const chartType = chartTypeMap[(spec.type || 'bar').toLowerCase()] || pptx.ChartType.bar;
-          if (Array.isArray(spec.data) && spec.data.length > 0) {
-            slide.addChart(chartType, spec.data, {
-              x,
-              y,
-              w,
-              h,
-              showLegend: spec.showLegend !== false,
-              showTitle: Boolean(spec.title),
-              title: spec.title || '',
-              chartColors: spec.colors || ['1D4ED8', '0EA5E9', '10B981', 'F59E0B', '6366F1'],
-              ...(spec.options || {}),
-            });
-          }
+          const color = rgbaToHexAndAlpha(el.color).hex || '042765';
+          slide.addChart(...nativeChart(el.spec, pptx, { x, y, w, h, color }));
         } else if (el.kind === 'table') {
           if (!el.rows || el.rows.length === 0) continue;
           const pptxRows = el.rows.map((row) =>
@@ -1002,7 +1177,7 @@ async function main() {
               const fill = rgbaToHexAndAlpha(cell.bgColor);
               const fg = rgbaToHexAndAlpha(cell.color);
               const brd = rgbaToHexAndAlpha(cell.borderColor);
-              const cellFontPt = Math.max(7, Math.round(cell.fontSizePx * PX_TO_PT * 10) / 10);
+              const cellFontPt = Math.max(7, Math.round(cell.fontSizePx * PX_TO_PT * 100) / 100);
               const opts = {
                 fontFace: normalizeFontFace(cell.fontFamily),
                 fontSize: cellFontPt,
@@ -1053,7 +1228,7 @@ async function main() {
             }
             if (!rn.text) continue;
             const fg = rgbaToHexAndAlpha(rn.color);
-            const runFontPt = Math.max(6.5, Math.round(rn.fontSizePx * PX_TO_PT * 10) / 10);
+            const runFontPt = Math.max(6.5, Math.round(rn.fontSizePx * PX_TO_PT * 100) / 100);
             textRuns.push({
               text: rn.text,
               options: {
@@ -1095,7 +1270,7 @@ async function main() {
       }
     }
 
-    await pptx.writeFile({ fileName: outputPptx });
+    await writePresentation(pptx, outputPptx, paths);
     const stat = fs.statSync(outputPptx);
     const slideReports = extracted.map((s) => s.qaMeta);
     const tableSlides = slideReports.filter((r) => r.table_count > 0).length;
@@ -1119,7 +1294,7 @@ async function main() {
     );
 
     if (qaOut) {
-      const qaDir = qaOut.toLowerCase().endsWith('.jpg') || qaOut.toLowerCase().endsWith('.png')
+      const qaDir = /\.(jpe?g|png)$/i.test(qaOut)
         ? path.dirname(qaOut)
         : qaOut;
       fs.mkdirSync(qaDir, { recursive: true });
@@ -1128,13 +1303,16 @@ async function main() {
       console.log(`QA_REPORT_JSON=${reportPath}`);
 
       const qaScript = path.resolve(__dirname, 'render_pptx_qa.py');
-      const res = spawnSync('python3', [qaScript, outputPptx, qaOut], {
+      const res = spawnSync(process.platform === 'win32' ? 'python' : 'python3', [qaScript, outputPptx, qaOut], {
         stdio: 'inherit',
         timeout: 180000,
       });
       if (res.status !== 0) {
-        console.error(`[html2pptx_pro] Visual QA render exited with status ${res.status}`);
-        process.exit(res.status || 4);
+        qaReport.overall_pass = false;
+        qaReport.render_error = res.error?.message || `Visual QA render exited with status ${res.status}`;
+        fs.writeFileSync(reportPath, JSON.stringify(qaReport, null, 2), 'utf8');
+        console.error('[html2pptx_pro]', qaReport.render_error);
+        process.exitCode = res.status || 4;
       }
     }
   } finally {
