@@ -416,3 +416,159 @@ func TestRenderProgressCardFingerprintHourScaleDedupAndQuietReminder(t *testing.
 	require.Equal(t, "有子任务等待审批或答复", rw.StatusLabel)
 	require.Equal(t, "Warning", rw.StatusTone)
 }
+
+func TestProgressCardChevronIconsMatchOctoApprovedBytes(t *testing.T) {
+	t.Parallel()
+
+	const (
+		wantDown = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221em%22%20height%3D%221em%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23a1a6ab%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%222%22%20d%3D%22m6%209l6%206l6-6%22%2F%3E%3C%2Fsvg%3E"
+		wantUp   = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221em%22%20height%3D%221em%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23a1a6ab%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%222%22%20d%3D%22m18%2015l-6-6l-6%206%22%2F%3E%3C%2Fsvg%3E"
+	)
+	require.Equal(t, wantDown, chevronDownURL)
+	require.Equal(t, wantUp, chevronUpURL)
+
+	for _, u := range []string{chevronDownURL, chevronUpURL} {
+		encoded := strings.TrimPrefix(u, "data:image/svg+xml,")
+		require.NotContains(t, encoded, "=", "must percent-encode '=' to %3D for Octo server whitelist")
+		require.NotContains(t, encoded, ":", "must percent-encode ':' to %3A for Octo server whitelist")
+		require.NotContains(t, encoded, "/", "must percent-encode '/' to %2F for Octo server whitelist")
+	}
+
+	// Verify rendered compact card actually carries the exact approved icon bytes.
+	res := RenderProgressCard(ProgressCardInput{
+		Mode:        CardModeCompact,
+		State:       "completed",
+		Elapsed:     3 * time.Second,
+		DetailLevel: ProgressDetailDetailed,
+		Timeline:    []ProgressTimelineEntry{{ToolName: "search_knowledge", Status: "done", DurationMs: 200}},
+	})
+	raw, err := json.Marshal(res.Payload)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), wantDown)
+	require.Contains(t, string(raw), wantUp)
+}
+
+func TestRenderProgressCardTerminalMinimalCollapsedStates(t *testing.T) {
+	t.Parallel()
+
+	t.Run("simple_completed_with_no_groups_is_ultra_minimal", func(t *testing.T) {
+		res := RenderProgressCard(ProgressCardInput{
+			Mode:        CardModeCompact,
+			State:       "completed",
+			Elapsed:     2 * time.Second,
+			TTFTMs:      1700,
+			DetailLevel: ProgressDetailDetailed,
+		})
+		cardRaw, err := json.Marshal(res.Payload["card"])
+		require.NoError(t, err)
+		cardText := string(cardRaw)
+
+		require.Contains(t, cardText, "✓ 已完成")
+		require.Contains(t, cardText, "已用时 2 秒 · 首字 1.7s")
+		require.NotContains(t, cardText, "回复进度")
+		require.NotContains(t, cardText, "回复已发送")
+		require.NotContains(t, cardText, "处理状态")
+		require.NotContains(t, cardText, "智能体分工")
+		require.NotContains(t, cardText, "Action.ToggleVisibility")
+		require.NotContains(t, cardText, "data:image/svg+xml")
+	})
+
+	t.Run("completed_single_group_collapses_outer_and_opens_inner_in_one_tap", func(t *testing.T) {
+		res := RenderProgressCard(ProgressCardInput{
+			Mode:        CardModeCompact,
+			State:       "completed",
+			Elapsed:     5 * time.Second,
+			TTFTMs:      900,
+			DetailLevel: ProgressDetailDetailed,
+			Timeline: []ProgressTimelineEntry{
+				{ToolName: "search_knowledge", Status: "done", DurationMs: 320},
+			},
+		})
+		raw, err := json.Marshal(res.Payload)
+		require.NoError(t, err)
+		text := string(raw)
+
+		require.Contains(t, text, "✓ 已完成")
+		require.Contains(t, text, `"id":"p_details","isVisible":false`)
+		require.Contains(t, text, `"id":"pt_details","isVisible":true`)
+		require.NotContains(t, text, `"pa_open"`, "single group must omit redundant expand-all double chevron")
+	})
+
+	t.Run("completed_multi_group_keeps_expand_all_and_collapses_both_levels", func(t *testing.T) {
+		res := RenderProgressCard(ProgressCardInput{
+			Mode:        CardModeCompact,
+			State:       "completed",
+			Elapsed:     11 * time.Second,
+			DetailLevel: ProgressDetailDetailed,
+			Timeline: []ProgressTimelineEntry{
+				{ToolName: "search_knowledge", Status: "done", DurationMs: 320},
+			},
+			Files: &ProgressFileSection{
+				Saved: 1,
+				Sent:  1,
+				Names: []string{"summary.md"},
+			},
+		})
+		raw, err := json.Marshal(res.Payload)
+		require.NoError(t, err)
+		text := string(raw)
+
+		require.Contains(t, text, `"id":"p_details","isVisible":false`)
+		require.Contains(t, text, `"id":"pt_details","isVisible":false`)
+		require.Contains(t, text, `"id":"pf_details","isVisible":false`)
+		require.Contains(t, text, `"pa_open"`)
+	})
+
+	t.Run("display_fallback_on_normal_completed_stays_ultra_minimal", func(t *testing.T) {
+		res := RenderProgressCard(ProgressCardInput{
+			Mode:        CardModeDisplay,
+			State:       "completed",
+			Elapsed:     4 * time.Second,
+			TTFTMs:      800,
+			DetailLevel: ProgressDetailDetailed,
+			Timeline: []ProgressTimelineEntry{
+				{ToolName: "search_knowledge", Status: "done", DurationMs: 320},
+			},
+		})
+		raw, err := json.Marshal(res.Payload)
+		require.NoError(t, err)
+		text := string(raw)
+
+		require.Contains(t, text, "✓ 已完成")
+		require.Contains(t, text, "已用时 4 秒 · 首字 800ms · 1 次工具")
+		require.NotContains(t, text, "工具执行")
+		require.NotContains(t, text, "检索知识库")
+	})
+
+	t.Run("display_fallback_on_completed_multi_agent_preserves_team_and_task_id", func(t *testing.T) {
+		res := RenderProgressCard(ProgressCardInput{
+			Mode:           CardModeDisplay,
+			State:          "completed",
+			Elapsed:        18 * time.Second,
+			DetailLevel:    ProgressDetailDetailed,
+			StatusOverride: "协作已回复",
+			ToneOverride:   "Good",
+			Team: &ProgressTeamSection{
+				TaskID:       "012345abcdef",
+				Title:        "多智能体协作 · 012345abcdef",
+				Summary:      "已完成 2/2",
+				Detail:       "参与 2 个智能体 · 已完成 2/2",
+				Tone:         "Good",
+				CommandTitle: "任务操作 · 在当前会话发送",
+				CommandHint:  "查看详情 012345abcdef · 继续追问 012345abcdef 内容",
+				Members: []ProgressTeamMember{
+					{Label: "产品数据", Stage: "已完成", Status: "done"},
+					{Label: "竞品研究", Stage: "已完成", Status: "done"},
+				},
+			},
+		})
+		raw, err := json.Marshal(res.Payload)
+		require.NoError(t, err)
+		text := string(raw)
+
+		require.Contains(t, text, "智能体分工")
+		require.Contains(t, text, "012345abcdef")
+		require.Contains(t, text, "继续追问 012345abcdef 内容")
+		require.NotContains(t, text, "Action.ToggleVisibility")
+	})
+}

@@ -772,6 +772,13 @@ func timelineFromHistory(history []string) (entries []format.ProgressTimelineEnt
 		if base == "answer" {
 			continue
 		}
+		// Internal pre-flight sandbox mount succeeds before the LLM decides
+		// whether to invoke any tool; omit completed "sandbox:done"/"retried"
+		// from user-facing tool counts/timelines while still surfacing active
+		// slow mounts ("sandbox") and mount failures ("sandbox:failed").
+		if base == "sandbox" && (outcome == "done" || outcome == "retried") {
+			continue
+		}
 		entry := format.ProgressTimelineEntry{
 			ToolName: base,
 			Label:    format.ProgressToolLabel(base),
@@ -994,16 +1001,30 @@ func formatProgressElapsed(elapsed time.Duration) string {
 
 func (p *progressCard) run(ctx context.Context) {
 	defer close(p.done)
-	if p.team == nil && p.message.ChatType == im.ChatTypeGroup {
+	p.mu.Lock()
+	hasPlannedTeam := p.team != nil && len(p.team.Tasks) > 0
+	p.mu.Unlock()
+	if !hasPlannedTeam && p.message.ChatType == im.ChatTypeGroup {
 		if wait := p.adapter.groupProgressWait(); wait > 0 {
 			timer := time.NewTimer(wait)
 			defer timer.Stop()
-			select {
-			case <-p.finish:
-				return
-			case <-ctx.Done():
-				return
-			case <-timer.C:
+		waitGroupDelay:
+			for {
+				select {
+				case <-p.finish:
+					return
+				case <-ctx.Done():
+					return
+				case <-p.updates:
+					p.mu.Lock()
+					delegated := p.team != nil && len(p.team.Tasks) > 0
+					p.mu.Unlock()
+					if delegated {
+						break waitGroupDelay
+					}
+				case <-timer.C:
+					break waitGroupDelay
+				}
 			}
 		} else {
 			select {
@@ -1129,7 +1150,11 @@ func (p *progressCard) run(ctx context.Context) {
 					cancel()
 					return
 				}
-				p.adapter.warnCardDiagnostic(callCtx, "progress_waf_fallback_display")
+				if isCompactCardValidation400(err) {
+					p.adapter.warnCardDiagnostic(callCtx, "progress_compact_400_fallback_display")
+				} else {
+					p.adapter.warnCardDiagnostic(callCtx, "progress_waf_fallback_display")
+				}
 				mode = CardModeDisplay
 			} else if !wire.DecimalID(messageID) {
 				cancel()
