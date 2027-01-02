@@ -71,7 +71,7 @@ func shouldEscalateToDeepTaskModel(req *types.QARequest, agentConfig *types.Agen
 	}
 	for _, skillName := range agentConfig.PinnedSkillNames {
 		lower := strings.ToLower(strings.TrimSpace(skillName))
-		if strings.Contains(lower, "pptx") || strings.Contains(lower, "report") || strings.Contains(lower, "deck") {
+		if strings.Contains(lower, "ppt") || strings.Contains(lower, "report") || strings.Contains(lower, "deck") {
 			return true
 		}
 	}

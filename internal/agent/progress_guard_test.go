@@ -837,4 +837,14 @@ func TestSoftConvergenceNoticeThresholdsAndSteerReset(t *testing.T) {
 	require.True(t, isSandboxMutationRound([]types.ToolCall{{Name: agenttools.ToolShellExec}}))
 	require.True(t, isSandboxMutationRound([]types.ToolCall{{Name: agenttools.ToolEditSandboxFile}}))
 	require.False(t, isSandboxMutationRound([]types.ToolCall{{Name: agenttools.ToolReadFile}}))
+	for path, want := range map[string]bool{
+		"/workspace/qa/page-01.png": true,
+		"res://0012":                false,
+		"doc-0012":                  false,
+		"qa/page-01.png":            false,
+		"/workspace-other/page.png": false,
+	} {
+		call := types.ToolCall{Name: agenttools.ToolReadFile, Args: map[string]any{"path": path}}
+		require.Equal(t, want, isSandboxMutationRound([]types.ToolCall{call}), path)
+	}
 }

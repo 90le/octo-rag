@@ -13,6 +13,16 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+func TestSearchImagesWithStatusPreservesReleaseFailure(t *testing.T) {
+	ctx := types.WithIMOriginals(context.Background(), "approved")
+	tool := &SearchKnowledgeTool{}
+	result, err := tool.searchImagesWithStatus(ctx, "query", "", 1, nil, nil, nil, nil)
+	if err != nil || result == nil || result.Success || result.Error != "image release unavailable" ||
+		!strings.HasPrefix(result.Output, result.Error) {
+		t.Fatalf("expected image release failure, got %+v, err=%v", result, err)
+	}
+}
+
 func TestNormalizeSearchMode(t *testing.T) {
 	for in, want := range map[string]string{
 		"": SearchModeHybrid, "hybrid": SearchModeHybrid,

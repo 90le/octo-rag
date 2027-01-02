@@ -561,7 +561,20 @@ func (t *SearchKnowledgeTool) searchImagesWithStatus(
 	ids := targets.GetAllKnowledgeBaseIDs()
 	result, err := t.executeImageAssetSearch(ctx, query, mode, math.MaxInt32, targets, modes, kbs, kbTypes)
 	if err != nil || result == nil || !result.Success {
-		return t.failedSearch(ctx, ids, query, mode, "Knowledge image asset search failed.", nil), err
+		var msg string
+		if result != nil {
+			msg = strings.TrimSpace(result.Error)
+			if msg == "" {
+				msg = strings.TrimSpace(result.Output)
+			}
+		}
+		if msg == "" && err != nil {
+			msg = strings.TrimSpace(err.Error())
+		}
+		if msg == "" {
+			msg = "Knowledge image asset search failed."
+		}
+		return t.failedSearch(ctx, ids, query, mode, msg, nil), err
 	}
 	rows, _ := result.Data["results"].([]map[string]any)
 	counts := make(map[string]int)

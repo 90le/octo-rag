@@ -28,7 +28,8 @@ class CILayerTests(unittest.TestCase):
 
     def test_runtime_assets_and_scope_checks(self):
         for path in ("docs/product/features-reference.md", "docs/octo_guides.go", "config/config.yaml",
-                     "docs/product/im-sandbox.md", "internal/agent/tool.go", "scripts/docker-entrypoint.sh", "skills/executive-pptx/SKILL.md"):
+                     "docs/product/im-sandbox.md", "internal/agent/tool.go", "scripts/docker-entrypoint.sh",
+                     "skills/executive-pptx/SKILL.md", "skills/minglue-ppt/SKILL.md", "skills/_shared/brand.json"):
             for event in ("pr", "main"): self.assertIn("app.yml", jobs(path, "config/octo_brand.json", event=event))
         for path in ("internal/im/service.go", "internal/agent/tools/read.go", "internal/sandbox/session.go"):
             self.assertLessEqual(BASE | {"app.yml", "octo-scopes.yml", "octo-im.yml"}, jobs(path))

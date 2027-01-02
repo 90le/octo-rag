@@ -108,6 +108,11 @@ func isSandboxMutationRound(calls []types.ToolCall) bool {
 		case agenttools.ToolShellExec, agenttools.ToolShellExecAsync,
 			agenttools.ToolWriteSandboxFile, agenttools.ToolEditSandboxFile:
 			return true
+		case agenttools.ToolReadFile:
+			// Count workspace inspections toward convergence, excluding KB and resource reads.
+			if path, _ := call.Args["path"].(string); strings.HasPrefix(path, "/workspace/") {
+				return true
+			}
 		}
 	}
 	return false

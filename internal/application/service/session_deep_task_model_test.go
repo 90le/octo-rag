@@ -70,19 +70,21 @@ func TestResolveAgentTurnModelID(t *testing.T) {
 		}
 	})
 
-	t.Run("pinned executive-pptx skill escalates when deep_task_model_id is configured", func(t *testing.T) {
-		req := &types.QARequest{
-			Query: "继续完善刚才的汇报",
-			CustomAgent: &types.CustomAgent{
-				ID:     "agent-1",
-				Config: types.CustomAgentConfig{ModelID: "fast-model", DeepTaskModelID: "deep-model"},
-			},
-		}
-		got := svc.resolveAgentTurnModelID(context.Background(), req, &types.AgentConfig{
-			PinnedSkillNames: []string{"executive-pptx"},
-		}, "fast-model")
-		require.Equal(t, "deep-model", got)
-	})
+	for _, skill := range []string{"executive-pptx", "minglue-ppt", "custom-PPT-builder"} {
+		t.Run("pinned "+skill+" skill escalates when deep_task_model_id is configured", func(t *testing.T) {
+			req := &types.QARequest{
+				Query: "继续",
+				CustomAgent: &types.CustomAgent{
+					ID:     "agent-1",
+					Config: types.CustomAgentConfig{ModelID: "fast-model", DeepTaskModelID: "deep-model"},
+				},
+			}
+			got := svc.resolveAgentTurnModelID(context.Background(), req, &types.AgentConfig{
+				PinnedSkillNames: []string{skill},
+			}, "fast-model")
+			require.Equal(t, "deep-model", got)
+		})
+	}
 
 	t.Run("explicit per-request summary model override wins over deep_task_model_id", func(t *testing.T) {
 		req := &types.QARequest{
