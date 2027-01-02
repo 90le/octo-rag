@@ -8,7 +8,9 @@ import { parseArgs } from 'node:util';
 
 function shared(name) {
   const local = new URL('../shared/scripts/' + name, import.meta.url);
-  return import(existsSync(local) ? local : new URL('../../_shared/minglue-kit/scripts/' + name, import.meta.url));
+  const url = existsSync(local) ? local : new URL('../../_shared/minglue-kit/scripts/' + name, import.meta.url);
+  if (name === 'logic-lint.mjs' && !existsSync(url)) return Promise.resolve({});
+  return import(url);
 }
 
 async function main() {
@@ -25,6 +27,12 @@ async function main() {
   const { normalizeSpec } = await shared('schema.mjs');
   const { spec, warnings, errors } = normalizeSpec(JSON.parse(await readFile(input, 'utf8')));
   if (errors.length) throw new Error(errors.join('\n'));
+  const { lintDeckLogic } = await shared('logic-lint.mjs');
+  const logicAudit = lintDeckLogic?.(spec) ?? null;
+  if (logicAudit?.issues.length) {
+    const codes = [...new Set(logicAudit.issues.map(issue => issue.code))];
+    console.warn(`[logic-lint] ${logicAudit.score}/100 · ${logicAudit.issues.length} 条提示 · ${codes.join(', ')}`);
+  }
   const { renderSlidesDocument } = await shared('layouts.mjs');
   const { css, slidesHtml, warnings: layoutWarnings } = renderSlidesDocument(spec, { mode: 'pptx' });
   for (const warning of new Set([...warnings, ...(layoutWarnings ?? [])])) console.warn(warning);
@@ -36,7 +44,8 @@ ${css}
 html,body,#deck { display:block; margin:0; padding:0; height:auto; overflow:visible }
 #deck > .slide { position:relative; display:flex; transform:none; opacity:1; visibility:visible }
 </style></head><body><main id="deck">${pages}</main>
-<script type="application/json" id="deck-speaker-notes">${notes}</script></body></html>`);
+<script type="application/json" id="deck-speaker-notes">${notes}</script>
+<script type="application/json" id="deck-logic-audit">${JSON.stringify(logicAudit).replaceAll('<', '\\u003c')}</script></body></html>`);
 
   const exporter = fileURLToPath(new URL('./html2pptx_pro.mjs', import.meta.url));
   const result = spawnSync(process.execPath, [exporter, compiled, output, '--qa', qa], { stdio: 'inherit' });

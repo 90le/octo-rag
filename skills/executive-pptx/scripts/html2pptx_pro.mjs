@@ -151,10 +151,10 @@ async function captureBackground(locator) {
 
 // Shared JSON accepts numeric arrays, row objects or named series. The legacy
 // data-pptx-chart wire format already carries PptxGenJS series.
-function nativeChart(spec, pptx, frame) {
+function nativeChart(spec, pptx, frame, dark) {
   const type = (spec.type || 'bar').toLowerCase();
   const types = {
-    bar: 'bar', hbar: 'bar', stacked_bar: 'bar', diverging_bar: 'bar', combo: 'bar',
+    bar: 'bar', hbar: 'bar', bullet_bar: 'bar', stacked_bar: 'bar', diverging_bar: 'bar', combo: 'bar',
     line: 'line', area: 'area', radar: 'radar', pie: 'pie', donut: 'doughnut', doughnut: 'doughnut',
   };
   if (!Object.hasOwn(types, type)) throw new Error(`Unsupported Excel chart: ${type}. Remove editableChart to use editable shapes.`);
@@ -179,10 +179,17 @@ function nativeChart(spec, pptx, frame) {
     showTitle: Boolean(spec.title) && !spec.editableChart, title: spec.title || '',
     chartColors: (spec.colors || ['1E5096', '3578F4', '0EA5E9', '253E96', '042765']).map(c => c.replace(/^#/, '')),
     ...(spec.editableChart ? { catAxisLabelColor: frame.color, valAxisLabelColor: frame.color, legendColor: frame.color } : {}),
-    ...(['hbar','diverging_bar'].includes(type) ? { barDir: 'bar' } : {}),
+    ...(['hbar','diverging_bar','bullet_bar'].includes(type) ? { barDir: 'bar' } : {}),
     ...(type === 'stacked_bar' ? { barGrouping: 'stacked', overlap: 100 } : {}),
     ...spec.options,
   };
+  // Single-series bars and doughnuts use per-point colors. Other charts color each series.
+  const targets = data.length === 1 && ['bar', 'doughnut'].includes(types[type]) ? data[0].values : data;
+  const highlight = new Set([spec.highlight].flat().filter(i => Number.isInteger(i) && i >= 0 && i < targets.length));
+  if (highlight.size && !spec.options?.chartColors) {
+    options.chartColors = targets.map((_, i) => highlight.has(i)
+      ? '3578F4' : (dark ? '3B5482' : 'CBD5E1'));
+  }
   if (type === 'combo') {
     return [[
       { type: pptx.ChartType.bar, data: [data[0]], options: { barDir: 'col' } },
@@ -383,7 +390,7 @@ async function main() {
     await page.waitForTimeout(250);
 
     // Extract structured geometry + audit every slide in one browser evaluate pass
-    const extracted = await page.evaluate(() => {
+    const { slides: extracted, logicAudit } = await page.evaluate(() => {
       const slideNodes = Array.from(document.querySelectorAll('section.slide'));
       const targets = slideNodes.length ? slideNodes : Array.from(document.querySelectorAll('.slide'));
       const results = [];
@@ -409,7 +416,7 @@ async function main() {
       const isTextLeafBlock = (el) => {
         if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
         // These inline markers must be walked separately even when surrounded by text.
-        if (el.querySelector('.ml-bullet-dot, .ml-logo, .ml-credit, .ml-cover-outline')) return false;
+        if (el.querySelector('.ml-bullet-dot, .ml-logo, .ml-credit, .ml-cover-outline, [data-image-slot="true"]')) return false;
         const tag = (el.tagName || '').toUpperCase();
         if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'ASIDE', 'TABLE', 'SVG', 'CANVAS', 'IMG'].includes(tag)) {
           return false;
@@ -520,7 +527,8 @@ async function main() {
             let points = [];
             const length = node.getTotalLength();
             if (!length) continue;
-            if (node.localName === 'rect' || (node.localName === 'circle' && !mark.dashed)) {
+            const segment = node.localName === 'circle' && mark.dashed && node.getAttribute('pathLength') === '1';
+            if (node.localName === 'rect' || (node.localName === 'circle' && !segment)) {
               if (frame.w && frame.h) elements.push({ ...mark, shape: node.localName === 'rect' ? 'rect' : 'ellipse' });
               continue;
             }
@@ -551,7 +559,7 @@ async function main() {
             const left = Math.min(...xs), top = Math.min(...ys);
             const w = Math.max(.1, Math.max(...xs) - left), h = Math.max(.1, Math.max(...ys) - top);
             elements.push({ ...mark, x: left - sRect.left, y: top - sRect.top, w, h,
-              closed: !['line', 'polyline'].includes(node.localName),
+              closed: segment || node.localName === 'polygon' || /z\s*$/i.test(node.getAttribute('d') || ''),
               points: coords.map(p => [(p.x - left) / w, (p.y - top) / h]) });
           }
         }
@@ -599,6 +607,17 @@ async function main() {
             }
           }
 
+          if (el.matches('.ml-image-slot, [data-image-slot="true"]')) {
+            elements.push({
+              kind: 'image_slot', x: relX, y: relY, w: relW, h: relH,
+              subject: el.dataset.slotSubject || el.querySelector('.ml-slot-subject')?.textContent.trim() || '',
+              ratio: el.dataset.slotRatio || '16:9',
+              guidance: el.querySelector('.ml-slot-guidance')?.textContent.trim() || '',
+              bgColor: cs.backgroundColor, borderColor: cs.borderTopColor,
+              textColor: getComputedStyle(el.querySelector('.ml-slot-subject') || el).color,
+            });
+            return;
+          }
           if (el.matches('span.ml-bullet-dot')) {
             const fill = cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? cs.color : cs.backgroundColor;
             elements.push({ kind: 'bullet', x: relX, y: relY, w: relW, h: relH, fill });
@@ -627,7 +646,7 @@ async function main() {
             try {
               const spec = JSON.parse(el.getAttribute('data-pptx-chart') || '{}');
               elements.push({
-                kind: 'chart', color: cs.color,
+                kind: 'chart', color: cs.color, dark: el.closest('[data-tone]')?.dataset.tone === 'dark',
                 x: relX,
                 y: relY,
                 w: relW,
@@ -640,7 +659,7 @@ async function main() {
             }
           }
 
-          if (el.matches('svg.ml-chart-svg')) {
+          if (el.matches('svg.ml-chart-svg, svg.ml-sparkline, svg.ml-hub-links')) {
             plot(el);
             return;
           }
@@ -911,9 +930,10 @@ async function main() {
             }
           }
 
-          for (const child of el.children) {
-            walk(child);
-          }
+          // PowerPoint stacks in insertion order, independent of CSS z-index.
+          const children = Array.from(el.children);
+          for (const child of children) if (child.matches('svg.ml-hub-links')) walk(child);
+          for (const child of children) if (!child.matches('svg.ml-hub-links')) walk(child);
         };
 
         walk(slideEl);
@@ -990,8 +1010,10 @@ async function main() {
         let occCells = 0;
         for (let k = 0; k < occupied.length; k++) occCells += occupied[k];
         const whitespaceRatio = Math.round((1 - occCells / (GW * GH)) * 1000) / 1000;
-        if (textChars > 420) {
-          slideWarnings.push(`Slide ${slideIdx + 1}: high text density (${textChars} chars; aim <= 320 for executive readability)`);
+        const density = slideEl.dataset.density || slideEl.querySelector('.ml-body')?.dataset.density || 'balanced';
+        const dense = density === 'dense';
+        if (textChars > (dense ? 720 : 420)) {
+          slideWarnings.push(`Slide ${slideIdx + 1}: high text density (${textChars} chars; aim <= ${dense ? 650 : 320} for executive readability)`);
         }
 
         results.push({
@@ -1004,6 +1026,7 @@ async function main() {
           qaMeta: {
             slide: slideIdx + 1,
             title: titlePreview,
+            density,
             text_chars: textChars,
             table_count: tableCount,
             chart_count: chartCount,
@@ -1017,7 +1040,8 @@ async function main() {
         });
       });
 
-      return results;
+      const audit = document.querySelector('script#deck-logic-audit')?.textContent;
+      return { slides: results, logicAudit: audit ? JSON.parse(audit) : null };
     });
 
     if (!extracted.length) {
@@ -1077,6 +1101,7 @@ async function main() {
     pptx.layout = 'LAYOUT_WIDE';
     pptx.author = '业问 Octo';
     pptx.company = '秒针';
+    let slotIdx = 0;
 
     for (const slideData of extracted) {
       const slide = pptx.addSlide();
@@ -1097,7 +1122,22 @@ async function main() {
         const w = Math.max(0.02, el.w * PX_TO_IN);
         const h = Math.max(0.02, el.h * PX_TO_IN);
 
-        if (el.kind === 'plotLabel') {
+        if (el.kind === 'image_slot') {
+          const fill = rgbaToHexAndAlpha(el.bgColor);
+          const border = rgbaToHexAndAlpha(el.borderColor);
+          const objectName = 'ml-image-slot-' + (++slotIdx);
+          slide.addShape(pptx.ShapeType.rect, {
+            objectName, x, y, w, h,
+            fill: fill.alpha ? { color: fill.hex, transparency: Math.round(100 * (1 - fill.alpha)) } : { color: 'F7F9FC' },
+            line: { color: border.alpha ? border.hex : '3578F4', dashType: 'dash', width: 1.25 },
+          });
+          const label = [`[配图位 · ${el.ratio}]`, el.subject, el.guidance].filter(Boolean).join('\n');
+          slide.addText(label, {
+            objectName: objectName + '-label', x, y, w, h, align: 'center', valign: 'middle',
+            fontFace: 'Noto Sans CJK SC', fontSize: 12, color: rgbaToHexAndAlpha(el.textColor).hex || '1E5096',
+            margin: 4, wrap: true, fit: 'shrink', paraSpaceAfter: 0, paraSpaceBefore: 0,
+          });
+        } else if (el.kind === 'plotLabel') {
           slide.addText(el.text, {
             x: x - .08, y: y - .03, w: w + .16, h: h + .06, margin: 0,
             fontFace: normalizeFontFace(), fontSize: el.fontSize * PX_TO_PT, bold: el.bold,
@@ -1169,7 +1209,7 @@ async function main() {
           }
         } else if (el.kind === 'chart') {
           const color = rgbaToHexAndAlpha(el.color).hex || '042765';
-          slide.addChart(...nativeChart(el.spec, pptx, { x, y, w, h, color }));
+          slide.addChart(...nativeChart(el.spec, pptx, { x, y, w, h, color }, el.dark));
         } else if (el.kind === 'table') {
           if (!el.rows || el.rows.length === 0) continue;
           const pptxRows = el.rows.map((row) =>
@@ -1246,7 +1286,7 @@ async function main() {
           const basePx = el.runs[0]?.fontSizePx || 15;
           const basePt = Math.max(6.5, basePx * PX_TO_PT);
           const isSingleLine = el.h < basePx * 1.9;
-          const wPad = isSingleLine ? 0.24 : 0.10;
+          const wPad = basePx <= 13 ? (isSingleLine ? 0.16 : 0.06) : (isSingleLine ? 0.24 : 0.10);
           const safeW = Math.min(SLIDE_W_IN - x - 0.04, w + wPad);
           const safeH = Math.min(SLIDE_H_IN - y, h + 0.08);
           const exactLineSpcPt = Math.max(
@@ -1286,6 +1326,7 @@ async function main() {
       hard_issue_count: allIssues.length,
       table_slide_count: tableSlides,
       deck_warnings: deckWarnings,
+      logic_audit: logicAudit,
       slides: slideReports,
     };
 

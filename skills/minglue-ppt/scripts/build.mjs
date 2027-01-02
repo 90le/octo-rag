@@ -8,8 +8,12 @@ import { wrapInteractiveHtml } from './player.mjs';
 
 export function shared(name) {
   const local = new URL('../shared/scripts/' + name, import.meta.url);
-  return import(existsSync(local) ? local : new URL('../../_shared/minglue-kit/scripts/' + name, import.meta.url));
+  const url = existsSync(local) ? local : new URL('../../_shared/minglue-kit/scripts/' + name, import.meta.url);
+  if (name === 'logic-lint.mjs' && !existsSync(url)) return Promise.resolve({});
+  return import(url);
 }
+
+export const { lintDeckLogic = () => null } = await shared('logic-lint.mjs');
 
 export async function buildHtmlDeck(rawSpec, opts = {}) {
   const start = performance.now();
@@ -18,6 +22,7 @@ export async function buildHtmlDeck(rawSpec, opts = {}) {
   const { normalizeSpec } = await shared('schema.mjs');
   const { spec, warnings, errors } = normalizeSpec(rawSpec);
   if (errors.length) throw new Error(errors.join('\n'));
+  const logicAudit = lintDeckLogic(spec);
 
   const { renderSlidesDocument } = await shared('layouts.mjs');
   const rendered = renderSlidesDocument(spec, { mode: 'html' });
@@ -30,13 +35,16 @@ export async function buildHtmlDeck(rawSpec, opts = {}) {
   if (!opts.staticOnly) {
     const { runHtmlQA } = await shared('qa-core.mjs');
     await mkdir(qaDir, { recursive: true });
-    report = await runHtmlQA(htmlPath, qaDir, rendered.slideIds, { im: Boolean(opts.im) });
+    report = await runHtmlQA(htmlPath, qaDir, rendered.slideIds, { im: Boolean(opts.im), spec, logicAudit });
     qaReport = path.join(qaDir, 'qa_report.json');
   }
   const qaErrors = [...(report.hard_errors ?? report.errors ?? [])];
   if (report.overall_pass === false && !qaErrors.length) qaErrors.push('Layout QA failed. See qa_report.json.');
   return {
     htmlPath, slides: rendered.slideIds.length, qaReport, sheets: report.qa_sheets ?? [],
+    logicAudit: logicAudit && {
+      score: logicAudit.score, issues: logicAudit.issues, recommendations: logicAudit.recommendations,
+    },
     elapsedMs: Math.round(performance.now() - start),
     warnings: [...new Set([...warnings, ...(rendered.warnings ?? []), ...(report.warnings ?? [])])],
     errors: qaErrors,

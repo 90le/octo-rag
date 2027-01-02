@@ -123,8 +123,10 @@ Octo IM 遵循已保存的「工作区持久化策略」，活动项目上限由
 
 管理员可在「技能中心」按需登记两款内置技能。
 
-- `builtin:minglue-ppt` 生成离线自适应 HTML5 演示文稿。
-- `builtin:executive-pptx` 生成原生可编辑 PPTX 演示文稿。
+- `builtin:minglue-ppt` v4.0.0 生成离线自适应 HTML5。点击 `imageSlot` 配图位或拖入本地图片（≤12 MiB）即可预览、还原或打印。图片不上传，刷新后恢复原稿。
+- `builtin:executive-pptx` v3.0.0 生成原生可编辑 PPTX。配图位导出为虚线框和独立文本框，可按建议比例对齐照片并移除提示文字。
+
+两者共用 5 套叙事剧本、34 种版式和 21 种图表。每页可用 `density` 选择冲击页（`impact`）、均衡页（`balanced`）或高密度页（`dense`），用 12×6 Bento 网格组合指标、图表、矩阵与配图。图表支持重点标色、基准线和增长括号。`logic-lint` 将标题、节奏、配图和论据建议写入 `qa_report.json` 的 `logic_audit`，提示不阻断生成，溢出和重叠仍须修正。
 
 两款技能均支持明略 2026 官方版式与业问署名。也可通过 `POST /api/v1/skills/catalog` 登记，将 `source` 设为对应的内置技能标识，例如 `{"source":"builtin:executive-pptx"}`。
 
