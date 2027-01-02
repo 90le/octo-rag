@@ -42,6 +42,7 @@ func TestBuiltinFilesEmbedDualPPTSkillsWithSharedKit(t *testing.T) {
 		"shared/scripts/charts-svg.mjs",
 		"shared/scripts/layouts.mjs",
 		"shared/scripts/qa-core.mjs",
+		"shared/scripts/logic-lint.mjs",
 		"shared/assets/checksums.json",
 		"shared/assets/lucide-icons.json",
 		"shared/assets/brands/minglue/brand.json",

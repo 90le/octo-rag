@@ -717,7 +717,7 @@ func TestCatalogBuiltInRequiresExactName(t *testing.T) {
 	}{
 		{
 			name:        "executive-pptx",
-			wantVersion: "2.0.0",
+			wantVersion: "3.0.0",
 			wantFiles: []string{
 				"SKILL.md",
 				"octo-runtime.json",
@@ -727,12 +727,13 @@ func TestCatalogBuiltInRequiresExactName(t *testing.T) {
 				"scripts/render_pptx_qa.py",
 				"assets/lucide-icons.json",
 				"shared/scripts/index.mjs",
+				"shared/scripts/logic-lint.mjs",
 				"shared/assets/checksums.json",
 			},
 		},
 		{
 			name:        "minglue-ppt",
-			wantVersion: "3.0.0",
+			wantVersion: "4.0.0",
 			wantFiles: []string{
 				"SKILL.md",
 				"octo-runtime.json",
@@ -740,6 +741,7 @@ func TestCatalogBuiltInRequiresExactName(t *testing.T) {
 				"scripts/octo.mjs",
 				"scripts/player.mjs",
 				"shared/scripts/index.mjs",
+				"shared/scripts/logic-lint.mjs",
 				"shared/assets/checksums.json",
 				"shared/assets/brands/minglue/attribution/yewen-horizontal.svg",
 			},

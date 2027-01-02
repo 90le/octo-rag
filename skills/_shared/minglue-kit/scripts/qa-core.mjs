@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { tmpdir, homedir } from 'node:os'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
+import { lintDeckLogic } from './logic-lint.mjs'
 import { getBrandAssets } from './layouts.mjs'
 
 export function findBrowser() {
@@ -255,42 +256,57 @@ async function inspectSlide({id,index}) {
     box(source).height>2*parseFloat(getComputedStyle(source).lineHeight)+1)
   if (truncated) errors.push('Source truncated or longer than two lines')
   const body = slide.querySelector('.ml-body')
+  const density = slide.dataset.density || 'balanced'
+  const containers = '.ml-zone,.ml-bento,.ml-sowhat,.ml-image-slot'
   let contentBottom = 0
   for (const el of slide.querySelectorAll('*')) {
-    if (el instanceof SVGElement || !visible(el)) continue
+    if (el instanceof SVGElement) continue
+    if (!visible(el)) {
+      if (el.matches(containers)) errors.push(`Clipped content: ${el.className} has no visible area`)
+      continue
+    }
     const b = box(el)
     if (el instanceof HTMLImageElement && !el.naturalWidth) errors.push(`Broken image: ${el.className}`)
     if (outside(b,bounds)) errors.push(`DOM overflow: ${el.className || el.tagName}`)
-    if (el.matches('.ml-card,article,.ml-body,.ml-side,.ml-layer,.ml-insight,.ml-stack,.ml-header,td,th') && clipped(el)) {
+    if ((el.matches(containers) || el.matches('.ml-card,article,.ml-body,.ml-side,.ml-layer,.ml-insight,.ml-stack,.ml-header,.ml-media,.ml-strip,.ml-story,.ml-evidence,td,th')) && clipped(el)) {
       errors.push(`Clipped content: ${el.className || el.tagName}`)
     }
-    if (el.matches('.ml-header') && b.bottom>bounds.top+120) errors.push('Header extends into body')
+    const parent = el.parentElement.closest(containers)
+    if (parent && outside(b,box(parent))) errors.push(`Clipped content: ${parent.className} / ${el.className || el.tagName}`)
+    if (el.matches('.ml-header') && body && b.bottom>box(body).top+1) errors.push('Header extends into body')
+    if (el.matches('.ml-body') && source?.textContent && b.bottom>box(source).top+1) errors.push('Body overlaps source')
     if (body?.contains(el) && el!==body && (el.matches('img,table,.ml-screen') ||
       [...el.childNodes].some(n=>n.nodeType===3 && n.textContent.trim()))) {
       contentBottom = Math.max(contentBottom,b.bottom)
     }
   }
+  const labels = []
   for (const svg of slide.querySelectorAll('svg')) {
+    const zone = svg.closest(containers)
+    if (zone && visible(svg) && outside(box(svg),box(zone))) errors.push(`Clipped content: ${zone.className} / svg`)
     if (body?.contains(svg) && visible(svg)) {
       for (const el of svg.querySelectorAll('text,path,polygon,rect,circle,polyline')) {
         contentBottom = Math.max(contentBottom,box(el).bottom)
       }
     }
-    const labels = [...svg.querySelectorAll('text')].filter(visible).map(el=>({s:el.textContent,b:box(el)}))
-    for (const [i,{s,b}] of labels.entries()) {
+    for (const el of svg.querySelectorAll('text')) {
+      if (!visible(el) || el.closest('svg')!==svg) continue
+      const s = el.textContent, b = box(el)
       if (outside(b,box(svg))) errors.push(`SVG text overflow: ${s}`)
-      for (let j=0; j<i; j++) {
-        const a = labels[j].b
+      for (const {s:other,b:a} of labels) {
         if (Math.min(b.right,a.right)-Math.max(b.left,a.left)>1 && Math.min(b.bottom,a.bottom)-Math.max(b.top,a.top)>1) {
-          collisions.push([s,labels[j].s])
+          collisions.push([s,other])
         }
       }
+      labels.push({s,b})
     }
   }
   if (collisions.length) errors.push(`SVG text collisions: ${JSON.stringify(collisions)}`)
   const whitespace = body ? Math.max(0,(box(body).bottom-(contentBottom || box(body).top))/box(body).height) : 0
-  if (whitespace>.38) warnings.push(`Bottom whitespace ${Math.round(whitespace*100)}%`)
-  return {id,index,errors:[...new Set(errors)],warnings,collisions,bottom_whitespace_ratio:whitespace,
+  const breathing = density==='impact' || ['cover','section','closing','thesis_hero','magazine_split'].includes(slide.dataset.layout)
+  const limit = density==='dense' ? .28 : .38
+  if (!breathing && whitespace>=limit) warnings.push(`Bottom whitespace ${Math.round(whitespace*100)}%`)
+  return {id,index,density,errors:[...new Set(errors)],warnings,collisions,bottom_whitespace_ratio:whitespace,
     logo_visible:logo,credit_visible:credit,source_truncated:truncated}
 }
 
@@ -321,6 +337,7 @@ export async function runHtmlQA(htmlPath,outDir,slideIds,opts={}) {
   const start = performance.now()
   mkdirSync(outDir,{recursive:true})
   const report = {overall_pass:false,slide_count:slideIds.length,elapsed_ms:0,viewport_checks:[],
+    logic_audit:opts.logicAudit ?? (opts.spec ? lintDeckLogic(opts.spec) : null),
     hard_errors:[],warnings:[],qa_sheets:[],slides:[],runtime_errors:0}
   const paths = []
   const url = pathToFileURL(resolve(htmlPath)).href

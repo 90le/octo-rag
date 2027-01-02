@@ -31,8 +31,26 @@ body > #overview span { display:block; opacity:.7; margin-bottom:10px }
 body > #notes { top:0; right:0; bottom:0; width:min(390px,90vw); box-sizing:border-box; padding:20px;
   overflow:auto; background:#0b1220f5; white-space:pre-wrap; overflow-wrap:anywhere; font-size:17px }
 body > #notes button { float:right }
+#deck .ml-slot-pick,#deck .ml-slot-preview {
+  position:absolute; inset:0; width:100%; height:100%; padding:0; border:0; border-radius:inherit;
+  background:transparent; cursor:pointer; object-fit:cover; z-index:2
+}
+#deck .ml-slot-preview { pointer-events:none }
+#deck .ml-slot-pick { z-index:3 }
+#deck .ml-slot-filled > :not(.ml-slot-preview,.ml-slot-reset,.ml-slot-pick) { visibility:hidden }
+#deck .ml-slot-filled { border-width:0 }
+#deck .ml-slot-reset {
+  position:absolute; bottom:10px; right:10px; z-index:4; padding:6px 10px; border:0; border-radius:5px;
+  color:white; background:#0b1220bf; cursor:pointer; opacity:0; transition:opacity 180ms ease-out
+}
+#deck :hover > .ml-slot-reset,#deck :focus-within > .ml-slot-reset { opacity:1 }
+@media (hover:none) { #deck .ml-slot-reset { opacity:1 } }
+@media screen {
+  #deck .ml-slot-drag { border-color:#3578F4 }
+  #deck .ml-slot-drag > .ml-slot-pick { outline:2px solid #3578F4; outline-offset:-2px }
+}
 @media (prefers-reduced-motion: reduce) {
-  #deck > .slide,#deck .ml-reveal,body > #controls { transition:none!important; animation:none!important }
+  #deck > .slide,#deck .ml-reveal,#deck .ml-slot-reset,body > #controls { transition:none!important; animation:none!important }
 }
 html.capture #deck > .slide,html.capture #deck .ml-reveal { transition:none!important; animation:none!important }
 @media print {
@@ -40,7 +58,7 @@ html.capture #deck > .slide,html.capture #deck .ml-reveal { transition:none!impo
   html,body,main#stage,div#deck { position:static!important; display:block!important; width:1280px!important;
     height:auto!important; overflow:visible!important; transform:none!important; background:transparent!important;
     margin:0!important; padding:0!important; print-color-adjust:exact; -webkit-print-color-adjust:exact }
-  body > #controls,body > #notes,body > #overview { display:none!important }
+  body > #controls,body > #notes,body > #overview,#deck .ml-slot-reset,#deck .ml-slot-pick { display:none!important }
   #deck > .slide { position:relative!important; display:flex!important; width:1280px!important; height:720px!important;
     break-inside:avoid; break-after:page; overflow:hidden }
   #deck > .slide:last-child { break-after:auto }
@@ -60,6 +78,73 @@ function play(reveal, speakerNotes) {
   document.documentElement.classList.toggle('capture', capture);
   byId('controls').hidden = capture;
   if (!document.fullscreenEnabled) btnFs.hidden = true;
+
+  function enableSlot(slot) {
+    if (getComputedStyle(slot).position === 'static') slot.style.position = 'relative';
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    const pick = document.createElement('button');
+    pick.className = 'ml-slot-pick';
+    pick.setAttribute('aria-label', '选择本地图片 ' + (slot.dataset.slotSubject || ''));
+    slot.append(pick);
+    const reset = document.createElement('button');
+    pick.type = reset.type = 'button';
+    reset.className = 'ml-slot-reset';
+    reset.textContent = '还原配图位';
+    let preview, reader;
+    function replace(file) {
+      if (!file?.type.startsWith('image/') || file.size > 12 * 1024 * 1024) return;
+      reader?.abort();
+      const current = new FileReader();
+      reader = current;
+      current.onload = () => {
+        const photo = new Image();
+        photo.className = 'ml-slot-preview';
+        photo.alt = slot.dataset.slotSubject || '';
+        photo.onload = () => {
+          if (reader !== current) return;
+          preview?.remove();
+          preview = photo;
+          slot.append(photo, reset);
+          slot.classList.add('ml-slot-filled');
+        };
+        photo.src = current.result;
+      };
+      current.readAsDataURL(file);
+    }
+    input.onchange = () => {
+      replace(input.files[0]);
+      input.value = '';
+    };
+    slot.addEventListener('click', e => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (e.target !== reset) return input.click();
+      reader?.abort();
+      reader = null;
+      preview.remove();
+      preview = null;
+      reset.remove();
+      slot.classList.remove('ml-slot-filled');
+      pick.focus();
+    });
+    slot.addEventListener('keydown', e => { if (e.key === ' ') e.stopPropagation(); });
+    slot.addEventListener('dragover', e => {
+      e.preventDefault();
+      slot.classList.add('ml-slot-drag');
+    });
+    slot.addEventListener('dragleave', e => {
+      if (!slot.contains(e.relatedTarget)) slot.classList.remove('ml-slot-drag');
+    });
+    slot.addEventListener('drop', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      slot.classList.remove('ml-slot-drag');
+      replace(e.dataTransfer.files[0]);
+    });
+  }
+  if (!capture) deck.querySelectorAll('[data-image-slot="true"]').forEach(enableSlot);
 
   function rescale() {
     const viewport = window.visualViewport ?? window;
