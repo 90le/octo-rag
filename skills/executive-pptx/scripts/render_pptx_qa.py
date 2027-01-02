@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
 render_pptx_qa.py — Render a real .pptx via LibreOffice Impress + pdftoppm into
-compact, VLM-ready JPEG contact sheet(s) (<= ~240 KB per sheet, up to 8 slides
-per sheet) for instant visual QA without manual slicing.
+2x2 JPEG contact sheets with 720px-wide tiles for visual QA.
 
 Usage:
-    python3 render_pptx_qa.py /workspace/output/report.pptx /workspace/tmp/qa
-    python3 render_pptx_qa.py /workspace/output/report.pptx /workspace/tmp/pptx_qa_grid.jpg
+    python3 render_pptx_qa.py /workspace/output/report.pptx /workspace/qa
+    python3 render_pptx_qa.py /workspace/output/report.pptx /workspace/qa/pptx_qa_grid.jpg
 """
 
 import math
@@ -46,7 +45,7 @@ def save_compact_image(canvas: Image.Image, out_path: Path, max_kb: int = 320):
             return
 
 
-def build_contact_sheet(slide_pngs, start_slide_num: int, cols: int = 2, target_w: int = 680) -> Image.Image:
+def build_contact_sheet(slide_pngs, start_slide_num: int, cols: int = 2, target_w: int = 720) -> Image.Image:
     thumbs = []
     for png in slide_pngs:
         with Image.open(png) as im:
@@ -84,7 +83,7 @@ def build_contact_sheet(slide_pngs, start_slide_num: int, cols: int = 2, target_
 
 
 def render_pptx_to_sheets(
-    pptx_path: Path, out_target: Path, dpi: int = 120, cols: int = 2, per_sheet: int = 8
+    pptx_path: Path, out_target: Path, dpi: int = 120, cols: int = 2, per_sheet: int = 4
 ):
     if not pptx_path.is_file():
         raise FileNotFoundError(f"PPTX not found: {pptx_path}")
@@ -98,7 +97,7 @@ def render_pptx_to_sheets(
 
         cmd_lo = [
             "soffice",
-            f"-env:UserInstallation=file://{profile_dir}",
+            f"-env:UserInstallation={profile_dir.as_uri()}",
             "--headless",
             "--norestore",
             "--nolockcheck",
@@ -167,7 +166,7 @@ def main():
         print("Usage: python3 render_pptx_qa.py <input.pptx> [output_dir_or_file]", file=sys.stderr)
         sys.exit(2)
     pptx_path = Path(sys.argv[1]).resolve()
-    out_target = Path(sys.argv[2]).resolve() if len(sys.argv) >= 3 else Path("/workspace/tmp/qa")
+    out_target = Path(sys.argv[2]).resolve() if len(sys.argv) >= 3 else Path("/workspace/qa")
     total, sheets = render_pptx_to_sheets(pptx_path, out_target)
     parts = [f"{p} (P{a}-P{b}, {p.stat().st_size // 1024}KB)" for p, a, b in sheets]
     print(f"QA_RENDER_OK slides={total} sheets={len(sheets)} files=[{', '.join(parts)}]")

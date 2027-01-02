@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 consulting_charts.py — Parameterized consulting-grade chart & infographic helpers
-for executive-pptx v1.3.0.
+for executive-pptx v2.0.0.
 
 Zero external dependencies, 100% offline, and theme-agnostic (no locked corporate
 master template). Pass any palette dictionary `theme` to generate cohesive:
@@ -33,6 +33,18 @@ DEFAULT_THEME: Dict[str, str] = {
     "surface": "#FFFFFF",      # Card fill
     "canvas": "#F5F7FB",       # Slide canvas tint
     "border": "#E2E8F0",       # Subtle divider
+}
+
+
+MINGLUE_THEME: Dict[str, str] = {
+    **DEFAULT_THEME,
+    "primary": "#1E5096",
+    "accent": "#3578F4",
+    "secondary": "#253E96",
+    "ink": "#040F2A",
+    "subtext": "#5F6B7A",
+    "canvas": "#F7F9FC",
+    "border": "#DCE3EE",
 }
 
 

@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "minglue",
+  "packVersion": "2.0.0",
+  "displayName": {
+    "zh-CN": "明略科技",
+    "en": "Minglue Technology"
+  },
+  "defaultProfile": "zh-light",
+  "starter": "starter.html",
+  "showcase": "examples/showcase.html",
+  "tokens": "tokens.json",
+  "guide": "guide.md",
+  "icons": "icons/icons.json",
+  "profiles": {
+    "zh-light": {
+      "lang": "zh-CN",
+      "tone": "light",
+      "wordmark": "logos/logo-chinese-dark.png",
+      "coverWordmark": "logos/logo-chinese-white.png",
+      "coverBackground": "decorations/cover-light-bg.png",
+      "coverArtwork": "decorations/cover-light-outline.svg",
+      "wordmarkLight": "logos/logo-chinese-dark.png",
+      "wordmarkDark": "logos/logo-chinese-white.png",
+      "darkBackground": "decorations/dark-bg.png"
+    },
+    "zh-dark": {
+      "lang": "zh-CN",
+      "tone": "dark",
+      "wordmark": "logos/logo-chinese-white.png",
+      "coverWordmark": "logos/logo-chinese-white.png",
+      "coverBackground": "decorations/cover-dark-bg.png",
+      "coverArtwork": "decorations/cover-dark-outline.svg",
+      "wordmarkLight": "logos/logo-chinese-dark.png",
+      "wordmarkDark": "logos/logo-chinese-white.png",
+      "darkBackground": "decorations/dark-bg.png"
+    },
+    "en-light": {
+      "lang": "en",
+      "tone": "light",
+      "wordmark": "logos/logo-english-dark.png",
+      "coverWordmark": "logos/logo-english-white.png",
+      "coverBackground": "decorations/cover-light-bg.png",
+      "coverArtwork": "decorations/cover-light-outline.svg",
+      "wordmarkLight": "logos/logo-english-dark.png",
+      "wordmarkDark": "logos/logo-english-white.png",
+      "darkBackground": "decorations/dark-bg.png"
+    },
+    "en-dark": {
+      "lang": "en",
+      "tone": "dark",
+      "wordmark": "logos/logo-english-white.png",
+      "coverWordmark": "logos/logo-english-white.png",
+      "coverBackground": "decorations/cover-dark-bg.png",
+      "coverArtwork": "decorations/cover-dark-outline.svg",
+      "wordmarkLight": "logos/logo-english-dark.png",
+      "wordmarkDark": "logos/logo-english-white.png",
+      "darkBackground": "decorations/dark-bg.png"
+    }
+  }
+}
