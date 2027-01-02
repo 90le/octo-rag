@@ -1406,15 +1406,6 @@ func outputDeliveryState(err error) string {
 	return "unknown"
 }
 
-// A missing parent output is expected when child originals are selected
-// during the following team handoff.
 func reportMissingSandboxOutput(ctx context.Context) {
-	if st := imTurnStateFromContext(ctx); st != nil && st.octoTeamTurn != nil {
-		team := st.octoTeamTurn
-		b := st.outputBinding
-		if b != nil && wantsTeamOutputs(imQuestionText(&b.msg)) && team.mayExport(ctx) {
-			return
-		}
-	}
 	reportOutput(ctx, OutputProgress{SaveFailed: true})
 }

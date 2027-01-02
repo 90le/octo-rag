@@ -728,3 +728,90 @@ func TestProgressGuardGQ23ForwardPaginationAndDistinctDocsDoNotTrip(t *testing.T
 		require.Equal(t, progressWrapUpNotice, notice)
 	})
 }
+
+func TestProgressGuardParallelToolFailuresDoNotAbortRound(t *testing.T) {
+	var g progressGuard
+	g.reset("compare five modules")
+
+	// Five parallel failed tool calls in a single round must count as only one
+	// unproductive round, never instantly exhausting the 5-miss streak or the
+	// 10-call unproductive search cap.
+	var batch []types.ToolCall
+	for i := range 5 {
+		batch = append(batch, types.ToolCall{
+			Name:   agenttools.ToolSearchKnowledge,
+			Args:   map[string]any{"query": fmt.Sprintf("module-%d", i)},
+			Result: &types.ToolResult{Success: false, Error: "transient backend error"},
+		})
+	}
+	notice, hold := g.observe(batch)
+	require.Empty(t, notice)
+	require.False(t, hold)
+	require.Empty(t, g.blocked)
+	require.Equal(t, 1, g.misses)
+	require.Zero(t, g.unproductiveSearchCalls)
+
+	// A parallel batch where one sibling succeeds and four siblings fail must
+	// reset misses to 0 and keep the conversation moving forward.
+	mixed := []types.ToolCall{
+		{
+			Name:   agenttools.ToolWikiSearch,
+			Args:   map[string]any{"query": "ok"},
+			Result: &types.ToolResult{Success: true, Output: "<search_results count=\"1\"><page><link>[[mod/a|A]]</link></page></search_results>"},
+		},
+		{
+			Name:   agenttools.ToolSearchKnowledge,
+			Args:   map[string]any{"query": "fail-after-ok"},
+			Result: &types.ToolResult{Success: false, Error: "backend error"},
+		},
+	}
+	notice, hold = g.observe(mixed)
+	require.Empty(t, notice)
+	require.False(t, hold)
+	require.Zero(t, g.misses)
+}
+
+func TestProgressGuardChildWorkerGetsWrapUpInsteadOfImmediateAbort(t *testing.T) {
+	r, parent := engineCollaboration(t)
+	defer parent.End(false)
+	ctx := agenttools.WithToolExecContext(t.Context(), &agenttools.ToolExecContext{
+		AssistantMessageID: "answer", ToolCallID: "spawn-1",
+	})
+	_, err := r.Spawn(ctx, parent.Scope, "seed", "mod_1", "", "{}", "summarize module 1")
+	require.NoError(t, err)
+	var work collaboration.Work
+	require.NoError(t, r.Store.Change(ctx, parent.Scope, func(g *collaboration.Group) error {
+		m := g.Members[0]
+		run := m.Runs[0]
+		run.State, run.Owner, run.Lease = "running", "worker", time.Now().Add(time.Minute)
+		work = collaboration.Work{Scope: parent.Scope, Member: *m, Run: *run}
+		return nil
+	}))
+
+	model := &mockChat{}
+	for i := range 7 {
+		model.responses = append(model.responses, progressCall(i, "repeat", `{"key":"a"}`))
+	}
+	model.responses = append(model.responses, mockResponse{chunks: []types.StreamResponse{{
+		ResponseType: types.ResponseTypeAnswer,
+		Content:      "已核实部分线索，剩余检索未返回新结果。",
+		Done:         true,
+		FinishReason: "stop",
+	}}})
+	engine := newTestEngine(t, model)
+	engine.toolRegistry = agenttools.NewToolRegistry()
+	engine.toolRegistry.RegisterTool(newCountingTool("repeat"))
+	engine.SetCollaboration(&collaboration.Binding{
+		Runtime: r,
+		Scope:   work.Scope,
+		Child:   &work,
+	})
+
+	state, err := engine.executeLoop(t.Context(), &types.AgentState{}, "summarize module 1", emptyMessages(), emptyTools(), work.Member.SessionID, work.Run.ID)
+	require.NoError(t, err)
+	require.True(t, state.IsComplete)
+	require.Contains(t, state.FinalAnswer, "已核实部分线索")
+	require.Len(t, model.calls, 8)
+	require.Contains(t, model.opts[7].RuntimeNotice, progressWrapUpNotice)
+	require.Empty(t, model.opts[7].Tools)
+}

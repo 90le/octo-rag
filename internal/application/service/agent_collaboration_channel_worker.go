@@ -39,7 +39,7 @@ func (t *channelCollaborationTurn) workerContext(
 	worker = b.WithWorkerSlot(worker, ctx)
 	worker = types.WithPrincipal(worker, t.principal)
 	worker = types.WithPrincipalAuthSource(worker, types.AuthSourceIM)
-	worker = types.WithTenantScope(worker, b.Scope.TenantID, nil, t.language)
+	worker = types.WithTenantScope(worker, b.Scope.TenantID, t.tenantInfo, t.language)
 	worker = context.WithValue(worker, types.UserIDContextKey, fmt.Sprintf("system-%d", b.Scope.TenantID))
 	worker = context.WithValue(worker, types.TenantRoleContextKey, types.TenantRoleViewer)
 	worker = types.WithRunMode(worker, types.RunModeUnattended)
@@ -77,7 +77,7 @@ func (s *AgentCollaboration) runChannel(
 		return result, true, collaboration.ErrScope
 	}
 	defer t.awaitChannelRelease()
-	grant, ok := t.worker(w.Member.Name, w.Member.AgentID)
+	grant, ok := t.workerForConfig(w.Member.Name, w.Member.AgentID, w.Member.ConfigJSON)
 	if !ok || grant.ticket != w.Member.ConfigJSON {
 		return result, true, collaboration.ErrScope
 	}

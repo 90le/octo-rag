@@ -34,8 +34,10 @@ type channelCollaborationTurn struct {
 	parentDone         context.Context
 	capability         *types.ChannelCollaboration
 	principal          types.Principal
+	tenantInfo         *types.Tenant
 	language           string
 	workers            map[string]channelWorkerGrant
+	lightweightWorker  *channelWorkerGrant
 	recovered          bool
 	experts            *channelExpertWorkers
 	parent             *collaboration.Binding
@@ -238,6 +240,15 @@ func (s *AgentCollaboration) attachChannel(
 			workers[""] = anon
 		}
 	}
+	var lightweightWorker *channelWorkerGrant
+	if _, hasDynamic := workers[""]; hasDynamic {
+		if source, ok := childSourceFromContext(ctx); ok {
+			utilityID := s.resolveLightweightUtilityModel(ctx, scope.TenantID, source.ModelID)
+			if lw, lwErr := channelMemberGrantWithUtility(ctx, &workerCfg, source, registered, types.CollaborationMember{Lightweight: true}, utilityID); lwErr == nil {
+				lightweightWorker = &lw
+			}
+		}
+	}
 	experts, roster, err := newChannelExpertWorkers(ctx, c, cfg, workers[""])
 	if err != nil {
 		return true, err
@@ -292,11 +303,17 @@ func (s *AgentCollaboration) attachChannel(
 	// cancellation root. Worker scheduling rebuilds the remaining context, so
 	// the scheduler's own context cannot be the source of task authority.
 	live = tools.CarryExecutionGuards(live, ctx)
+	tenantInfo, _ := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
+	if tenantInfo == nil && s.tenants != nil && scope.TenantID != 0 {
+		if loaded, loadErr := s.tenants.GetTenantByID(ctx, scope.TenantID); loadErr == nil {
+			tenantInfo = loaded
+		}
+	}
 	t := &channelCollaborationTurn{
-		capability: c, principal: p, language: types.LanguageFromContextOrDefault(ctx),
+		capability: c, principal: p, tenantInfo: tenantInfo, language: types.LanguageFromContextOrDefault(ctx),
 		parentSandboxGrant: parentGrant, parentSandboxCtx: parentCtx,
 		checkWorkerInputs: workerInputCheck(ctx, cfg.SearchTargets.GetAllKnowledgeBaseIDs(), parentGrant),
-		workers:           workers, experts: experts, parent: b, recovered: b.Recovered, live: live, cancel: cancel, released: make(chan struct{}),
+		workers:           workers, lightweightWorker: lightweightWorker, experts: experts, parent: b, recovered: b.Recovered, live: live, cancel: cancel, released: make(chan struct{}),
 	}
 	if parentGrant != nil {
 		// Retain cancellation only, never the parent request values.
@@ -380,6 +397,9 @@ func (s *AgentCollaboration) attachChannel(
 				}) {
 					return "", collaboration.ErrScope
 				}
+				if tools.IsLightweightWorkerRequest(ctx) && t.lightweightWorker != nil {
+					return t.lightweightWorker.ticket, nil
+				}
 				grant, ok := t.workers[""]
 				if !ok {
 					return "", collaboration.ErrScope
@@ -414,6 +434,14 @@ func (s *AgentCollaboration) attachChannel(
 		if experts != nil && !t.recovered {
 			if err := experts.selectMember(ctx, name, id); err != nil {
 				return "", err
+			}
+		}
+		if tools.IsLightweightWorkerRequest(ctx) && id == "" && t.lightweightWorker != nil && experts == nil {
+			if _, preset := t.workers[name]; !preset || name == "" {
+				if ctx.Err() != nil || t.live.Err() != nil {
+					return "", collaboration.ErrScope
+				}
+				return t.lightweightWorker.ticket, nil
 			}
 		}
 		grant, ok := t.worker(name, id)
@@ -463,7 +491,7 @@ func (s *AgentCollaboration) attachChannelWorker(
 		types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || !types.HasIMKnowledgeScope(ctx) {
 		return collaboration.ErrScope
 	}
-	grant, ok := t.worker(b.Child.Member.Name, b.Child.Member.AgentID)
+	grant, ok := t.workerForConfig(b.Child.Member.Name, b.Child.Member.AgentID, b.Child.Member.ConfigJSON)
 	if !ok || b.Child.Member.ConfigJSON != grant.snapshot {
 		return collaboration.ErrScope
 	}
@@ -748,7 +776,7 @@ func (tool *delegatedSandboxTool) Execute(ctx context.Context, args json.RawMess
 	ioCtx = types.WithSharedSandboxCaller(ioCtx, ctx)
 	ioCtx = types.WithPrincipal(ioCtx, turn.principal)
 	ioCtx = types.WithPrincipalAuthSource(ioCtx, types.AuthSourceIM)
-	ioCtx = types.WithTenantScope(ioCtx, grant.TenantID, nil, turn.language)
+	ioCtx = types.WithTenantScope(ioCtx, grant.TenantID, turn.tenantInfo, turn.language)
 	ioCtx = context.WithValue(ioCtx, types.UserIDContextKey, fmt.Sprintf("system-%d", grant.TenantID))
 	ioCtx = context.WithValue(ioCtx, types.TenantRoleContextKey, types.TenantRoleViewer)
 	ioCtx = types.WithSessionID(ioCtx, grant.SessionID)

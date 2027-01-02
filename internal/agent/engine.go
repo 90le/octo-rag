@@ -1707,8 +1707,7 @@ func (e *AgentEngine) runReActIteration(
 			return iterOutcomeBreak, err
 		}
 		canWrapUp := !guards.progressWrapUpUsed && hasCompletedToolCalls(state.RoundSteps) &&
-			e.withinIterationBudget(state.CurrentRound+1) &&
-			(e.collaboration == nil || e.collaboration.Child == nil)
+			e.withinIterationBudget(state.CurrentRound+1)
 		if b := e.collaboration; b != nil && b.Child == nil {
 			if canWrapUp && e.canWrapUpParentProgress(ctx, b) {
 				guards.progressWrapUpUsed = true
