@@ -155,15 +155,14 @@ type progressPhaseGroup struct {
 	Actions []progressActionItem
 }
 
-var (
-	chevronDownURL = buildChevronDataURL("m6 9l6 6l6-6")
-	chevronUpURL   = buildChevronDataURL("m18 15l-6-6l-6 6")
+// Approved chevron icon data URLs matching Octo server's inline_image whitelist
+// byte-for-byte (encodeURIComponent encoding: %3D, %3A, %2F). Never build via
+// url.PathEscape, which leaves =, :, / unescaped and causes HTTP 400 fallback
+// from compact AdaptiveCard to flat display mode.
+const (
+	chevronDownURL = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221em%22%20height%3D%221em%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23a1a6ab%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%222%22%20d%3D%22m6%209l6%206l6-6%22%2F%3E%3C%2Fsvg%3E"
+	chevronUpURL   = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221em%22%20height%3D%221em%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23a1a6ab%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%222%22%20d%3D%22m18%2015l-6-6l-6%206%22%2F%3E%3C%2Fsvg%3E"
 )
-
-func buildChevronDataURL(pathData string) string {
-	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"><path fill="none" stroke="#a1a6ab" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="` + pathData + `"/></svg>`
-	return "data:image/svg+xml," + url.PathEscape(svg)
-}
 
 // progressToolLabels maps known safe tool names and progress stages to concise
 // zh-CN action labels (without a leading "正在"). Unknown names are never echoed.
@@ -801,20 +800,15 @@ func renderProgressCardWithLimits(
 			groups = append(groups, buildFileSectionGroup(input.Files, !terminal, maxFileNames))
 		}
 
-		// Keep the compact toggle skeleton consistent from the very first frame
-		// when no tool, team, or file section exists yet.
-		if len(groups) == 0 {
-			rowStatus := "active"
-			switch state {
-			case "completed":
-				rowStatus = "done"
-			case "error":
-				rowStatus = "failed"
-			}
+		// Keep the compact toggle skeleton on active frames before the first
+		// tool/team/file arrives so initial sendMessage exercises WAF/card
+		// capability probing immediately; terminal frames with zero real
+		// sections omit it to stay ultra-minimal.
+		if !terminal && len(groups) == 0 {
 			groups = append(groups, progressPhaseGroup{
 				ID:      "ps",
 				Thought: "处理状态",
-				Actions: []progressActionItem{makeProgressActionItem("状态", status, rowStatus)},
+				Actions: []progressActionItem{makeProgressActionItem("状态", status, "active")},
 			})
 		}
 	}
@@ -822,7 +816,7 @@ func renderProgressCardWithLimits(
 	// Highlight actionable notices directly below summary when collapsed so users
 	// never miss approval prompts, relay choices, delivery checks, or quiet alerts.
 	visibleNotice := ""
-	if notice != "" && (expansion == ProgressExpansionCollapsed || detailLevel == ProgressDetailMinimal) {
+	if notice != "" && (expansion == ProgressExpansionCollapsed || detailLevel == ProgressDetailMinimal || len(groups) == 0) {
 		visibleNotice = notice
 	}
 
@@ -834,9 +828,11 @@ func renderProgressCardWithLimits(
 
 	var body []any
 	if mode == CardModeCompact {
-		body = buildCompactCardBody(status, summary, badge, tone, groups, notice, visibleNotice, expansion, detailLevel == ProgressDetailMinimal)
+		body = buildCompactCardBody(state, status, summary, badge, tone, groups, notice, visibleNotice, expansion, detailLevel == ProgressDetailMinimal)
 	} else {
-		body = buildDisplayCardBody(status, summary, badge, tone, groups, notice, detailLevel == ProgressDetailMinimal)
+		displayMinimal := detailLevel == ProgressDetailMinimal ||
+			(state == "completed" && tone == "Good" && input.Team == nil && (input.Files == nil || (!input.Files.SaveFailed && input.Files.Failed == 0 && input.Files.Uncertain == 0)))
+		body = buildDisplayCardBody(state, status, summary, badge, tone, groups, notice, displayMinimal)
 	}
 
 	payload := map[string]any{
@@ -882,9 +878,9 @@ func renderStoppedProgressCard(mode CardRenderMode, detailLevel ProgressDetailLe
 
 	var body []any
 	if mode == CardModeCompact {
-		body = buildCompactCardBody(status, summary, badge, tone, nil, "", "", ProgressExpansionCollapsed, true)
+		body = buildCompactCardBody("stopped", status, summary, badge, tone, nil, "", "", ProgressExpansionCollapsed, true)
 	} else {
-		body = buildDisplayCardBody(status, summary, badge, tone, nil, "", true)
+		body = buildDisplayCardBody("stopped", status, summary, badge, tone, nil, "", true)
 	}
 	payload := map[string]any{
 		"type":         17,
@@ -1245,27 +1241,65 @@ func cardChevronControls(
 	return out
 }
 
+func terminalHeaderParts(state, status, badge, tone string) (leftText, rightBadge string) {
+	glyph := "✓ "
+	if tone == "Warning" || tone == "Attention" || state == "stopped" || state == "error" {
+		glyph = "! "
+	}
+	if state == "completed" && tone == "Good" && status == "回复已发送" {
+		return "✓ 已完成", ""
+	}
+	leftText = glyph + status
+	if badge != "" && !strings.Contains(leftText, badge) {
+		if state == "completed" && tone != "Good" {
+			return leftText, ""
+		}
+		rightBadge = badge
+	}
+	return leftText, rightBadge
+}
+
 func buildCompactCardBody(
-	status, summary, badge, tone string,
+	state, status, summary, badge, tone string,
 	groups []progressPhaseGroup,
 	note, visibleNotice string,
 	expansion ProgressExpansion,
 	minimal bool,
 ) []any {
-	if minimal || (len(groups) == 0 && note == "") {
-		headerCols := []any{
-			cardColumn("auto", []any{cardTextBlock("回复进度", map[string]any{"weight": "Bolder", "size": "Medium", "spacing": "None"})}),
-			cardColumn("stretch", []any{}),
-		}
-		if badge != "" {
-			headerCols = append(headerCols, cardColumn("auto", []any{
-				cardTextBlock(badge, map[string]any{"color": tone, "isSubtle": true, "size": "Small", "spacing": "None"}),
-			}))
-		}
-		items := []any{
-			cardColumnSet(headerCols, "None"),
-			cardTextBlock(status, map[string]any{"color": tone, "spacing": "Small"}),
-			cardTextBlock(summary, map[string]any{"isSubtle": true, "size": "Small", "spacing": "None"}),
+	terminal := isTerminalProgressState(state)
+
+	if minimal || len(groups) == 0 {
+		var items []any
+		if terminal {
+			leftText, rightBadge := terminalHeaderParts(state, status, badge, tone)
+			headerCols := []any{
+				cardColumn("auto", []any{cardTextBlock(leftText, map[string]any{"color": tone, "weight": "Bolder", "size": "Default", "spacing": "None"})}),
+				cardColumn("stretch", []any{}),
+			}
+			if rightBadge != "" {
+				headerCols = append(headerCols, cardColumn("auto", []any{
+					cardTextBlock(rightBadge, map[string]any{"color": tone, "isSubtle": true, "size": "Small", "spacing": "None"}),
+				}))
+			}
+			items = []any{
+				cardColumnSet(headerCols, "None"),
+				cardTextBlock(summary, map[string]any{"isSubtle": true, "size": "Small", "spacing": "None"}),
+			}
+		} else {
+			headerCols := []any{
+				cardColumn("auto", []any{cardTextBlock("回复进度", map[string]any{"weight": "Bolder", "size": "Medium", "spacing": "None"})}),
+				cardColumn("stretch", []any{}),
+			}
+			if badge != "" {
+				headerCols = append(headerCols, cardColumn("auto", []any{
+					cardTextBlock(badge, map[string]any{"color": tone, "isSubtle": true, "size": "Small", "spacing": "None"}),
+				}))
+			}
+			items = []any{
+				cardColumnSet(headerCols, "None"),
+				cardTextBlock(status, map[string]any{"color": tone, "spacing": "Small"}),
+				cardTextBlock(summary, map[string]any{"isSubtle": true, "size": "Small", "spacing": "None"}),
+			}
 		}
 		if note != "" {
 			items = append(items, cardTextBlock(note, map[string]any{"isSubtle": true, "size": "Small", "spacing": "Small"}))
@@ -1276,7 +1310,8 @@ func buildCompactCardBody(
 	}
 
 	outerExpanded := expansion != ProgressExpansionCollapsed
-	childrenExpanded := expansion == ProgressExpansionAll
+	singleGroup := len(groups) == 1
+	childrenExpanded := expansion == ProgressExpansionAll || singleGroup
 	const (
 		outerID = "p"
 		allID   = "pa"
@@ -1295,19 +1330,51 @@ func buildCompactCardBody(
 		return targets
 	}
 
-	headerCols := []any{
-		cardColumn("auto", []any{cardTextBlock("回复进度", map[string]any{"weight": "Bolder", "size": "Medium", "spacing": "None"})}),
-		cardColumn("auto", cardChevronControls(outerID, "详情", func(exp bool) []map[string]any {
-			return disclosureTargets(outerID, exp)
-		}, false, outerExpanded)),
-		cardColumn("stretch", []any{}),
+	var headerCols []any
+	var rootItems []any
+	if terminal {
+		leftText, rightBadge := terminalHeaderParts(state, status, badge, tone)
+		headerCols = []any{
+			cardColumn("auto", []any{cardTextBlock(leftText, map[string]any{"color": tone, "weight": "Bolder", "size": "Default", "spacing": "None"})}),
+			cardColumn("auto", cardChevronControls(outerID, "详情", func(exp bool) []map[string]any {
+				return disclosureTargets(outerID, exp)
+			}, false, outerExpanded)),
+			cardColumn("stretch", []any{}),
+		}
+		if rightBadge != "" {
+			headerCols = append(headerCols, cardColumn("auto", []any{
+				cardTextBlock(rightBadge, map[string]any{"color": tone, "isSubtle": true, "size": "Small", "spacing": "None"}),
+			}))
+		}
+		if !singleGroup {
+			headerCols = append(headerCols, cardColumn("auto", cardChevronControls(allID, "全部详情", allTargets, true, expansion == ProgressExpansionAll)))
+		}
+		rootItems = []any{
+			cardColumnSet(headerCols, "None"),
+			cardTextBlock(summary, map[string]any{"isSubtle": true, "size": "Small", "spacing": "None"}),
+		}
+	} else {
+		headerCols = []any{
+			cardColumn("auto", []any{cardTextBlock("回复进度", map[string]any{"weight": "Bolder", "size": "Medium", "spacing": "None"})}),
+			cardColumn("auto", cardChevronControls(outerID, "详情", func(exp bool) []map[string]any {
+				return disclosureTargets(outerID, exp)
+			}, false, outerExpanded)),
+			cardColumn("stretch", []any{}),
+		}
+		if badge != "" {
+			headerCols = append(headerCols, cardColumn("auto", []any{
+				cardTextBlock(badge, map[string]any{"color": tone, "isSubtle": true, "size": "Small", "spacing": "None"}),
+			}))
+		}
+		if !singleGroup {
+			headerCols = append(headerCols, cardColumn("auto", cardChevronControls(allID, "全部详情", allTargets, true, expansion == ProgressExpansionAll)))
+		}
+		rootItems = []any{
+			cardColumnSet(headerCols, "None"),
+			cardTextBlock(status, map[string]any{"color": tone, "spacing": "None"}),
+			cardTextBlock(summary, map[string]any{"isSubtle": true, "size": "Small"}),
+		}
 	}
-	if badge != "" {
-		headerCols = append(headerCols, cardColumn("auto", []any{
-			cardTextBlock(badge, map[string]any{"color": tone, "isSubtle": true, "size": "Small", "spacing": "None"}),
-		}))
-	}
-	headerCols = append(headerCols, cardColumn("auto", cardChevronControls(allID, "全部详情", allTargets, true, childrenExpanded)))
 
 	detailItems := make([]any, 0, len(groups)+1)
 	for _, g := range groups {
@@ -1338,10 +1405,12 @@ func buildCompactCardBody(
 				}),
 			}))
 		}
-		gid := g.ID
-		groupHeaderCols = append(groupHeaderCols, cardColumn("auto", cardChevronControls(gid, g.Thought, func(exp bool) []map[string]any {
-			return disclosureTargets(gid, exp)
-		}, false, childrenExpanded)))
+		if !singleGroup {
+			gid := g.ID
+			groupHeaderCols = append(groupHeaderCols, cardColumn("auto", cardChevronControls(gid, g.Thought, func(exp bool) []map[string]any {
+				return disclosureTargets(gid, exp)
+			}, false, childrenExpanded)))
+		}
 
 		actionRows := make([]any, 0, len(g.Actions))
 		for idx, item := range g.Actions {
@@ -1378,11 +1447,6 @@ func buildCompactCardBody(
 		detailItems = append(detailItems, cardTextBlock(note, map[string]any{"isSubtle": true, "size": "Small"}))
 	}
 
-	rootItems := []any{
-		cardColumnSet(headerCols, "None"),
-		cardTextBlock(status, map[string]any{"color": tone, "spacing": "None"}),
-		cardTextBlock(summary, map[string]any{"isSubtle": true, "size": "Small"}),
-	}
 	if visibleNotice != "" {
 		rootItems = append(rootItems, cardTextBlock(visibleNotice, map[string]any{"isSubtle": true, "size": "Small", "spacing": "Small"}))
 	}
@@ -1399,19 +1463,31 @@ func buildCompactCardBody(
 }
 
 func buildDisplayCardBody(
-	status, summary, badge, tone string,
+	state, status, summary, badge, tone string,
 	groups []progressPhaseGroup,
 	note string,
 	minimal bool,
 ) []any {
-	title := "回复进度"
-	if badge != "" {
-		title += " · " + badge
-	}
-	body := []any{
-		cardTextBlock(title, map[string]any{"weight": "Bolder", "spacing": "None"}),
-		cardTextBlock(status, map[string]any{"color": tone, "spacing": "Small"}),
-		cardTextBlock(summary, map[string]any{"isSubtle": true, "size": "Small", "spacing": "Small"}),
+	var body []any
+	if isTerminalProgressState(state) {
+		leftText, rightBadge := terminalHeaderParts(state, status, badge, tone)
+		if rightBadge != "" {
+			leftText += " · " + rightBadge
+		}
+		body = []any{
+			cardTextBlock(leftText, map[string]any{"color": tone, "weight": "Bolder", "spacing": "None"}),
+			cardTextBlock(summary, map[string]any{"isSubtle": true, "size": "Small", "spacing": "Small"}),
+		}
+	} else {
+		title := "回复进度"
+		if badge != "" {
+			title += " · " + badge
+		}
+		body = []any{
+			cardTextBlock(title, map[string]any{"weight": "Bolder", "spacing": "None"}),
+			cardTextBlock(status, map[string]any{"color": tone, "spacing": "Small"}),
+			cardTextBlock(summary, map[string]any{"isSubtle": true, "size": "Small", "spacing": "Small"}),
+		}
 	}
 	if !minimal {
 		for _, g := range groups {
