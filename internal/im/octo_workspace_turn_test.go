@@ -1989,3 +1989,93 @@ func TestOctoWorkspaceTurnUnchangedMirror(t *testing.T) {
 		}
 	}
 }
+
+func TestMirrorIMProjectOutputsPreservesCauseAndSkipsNonRevocationSandboxReject(t *testing.T) {
+	f := newResendFixture(t)
+	ctx, _, msg, _, log := projectDeliveryContext(t, f)
+	files := []appservice.StagedIMArtifact{{FileName: "presentation.html", Data: []byte("<html>ok</html>")}}
+
+	// Container loss must surface ErrIMWorkspaceContainerLost, never ErrScopeDenied.
+	lostTurn := newContinuityTurn(log, msg.ID, "revision")
+	lostTurn.mirrorErr = types.ErrIMWorkspaceContainerLost
+	mirrored, err := mirrorIMProjectOutputs(ctx, lostTurn, nil, files)
+	require.Nil(t, mirrored)
+	require.ErrorIs(t, err, types.ErrIMWorkspaceContainerLost)
+	require.NotErrorIs(t, err, ErrScopeDenied)
+
+	// Bare ErrIMSandboxDenied while live authorization holds must skip mirroring
+	// that file instead of aborting the turn as scope_revoked.
+	skipTurn := newContinuityTurn(log, msg.ID, "revision")
+	skipTurn.mirrorErr = types.ErrIMSandboxDenied
+	mirrored, err = mirrorIMProjectOutputs(ctx, skipTurn, nil, files)
+	require.NoError(t, err)
+	require.NotNil(t, mirrored)
+	require.Empty(t, mirrored)
+
+	// Real ErrScopeDenied must still fail closed.
+	deniedTurn := newContinuityTurn(log, msg.ID, "revision")
+	deniedTurn.mirrorErr = ErrScopeDenied
+	mirrored, err = mirrorIMProjectOutputs(ctx, deniedTurn, nil, files)
+	require.Nil(t, mirrored)
+	require.ErrorIs(t, err, ErrScopeDenied)
+}
+
+func TestTeamPlanReadDistinguishesInternalCancelFromRealRevocation(t *testing.T) {
+	cases := []struct {
+		name       string
+		stopReason string
+		wantErr    error
+	}{
+		{name: "interrupted_is_not_revocation", stopReason: "interrupted", wantErr: errTeamPlanNotReady},
+		{name: "deadline_is_not_revocation", stopReason: "deadline", wantErr: errTeamPlanNotReady},
+		{name: "access_changed_is_revocation", stopReason: "access_changed", wantErr: ErrScopeDenied},
+		{name: "user_stop_is_denied", stopReason: "user_stop", wantErr: ErrScopeDenied},
+		{name: "admin_stop_is_denied", stopReason: "admin_stop", wantErr: ErrScopeDenied},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResendFixture(t)
+			ctx, req, msg, _, _ := projectDeliveryContext(t, f)
+			team := &octoTeamTurn{guarded: true, assistantID: msg.ID, authorize: func(context.Context) error { return nil }}
+			ctx = team.attach(ctx, req.octoBinding)
+			c := types.ChannelCollaborationFromContext(ctx)
+			p, ok := types.PrincipalFromContext(ctx)
+			require.True(t, ok)
+			raw, err := json.Marshal([]string{p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, c.SubareaID, c.ScopeID, c.SessionID, msg.ID})
+			require.NoError(t, err)
+			scope := collaboration.Scope{ID: msg.ID, SessionID: c.SessionID, TenantID: c.TenantID, UserID: "imc:" + goalDigest(raw)[:32]}
+			db := f.service.db
+			require.NoError(t, db.AutoMigrate(&collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
+			store := collaboration.NewStore(db)
+			require.NoError(t, store.Ensure(ctx, scope))
+			require.NoError(t, store.Change(ctx, scope, func(g *collaboration.Group) error {
+				g.LocalOwner = "owner"
+				g.Status = "cancelled"
+				g.StopReason = tc.stopReason
+				return nil
+			}))
+
+			plan := &teamPlan{
+				turn:    team,
+				binding: req.octoBinding,
+				message: msg.ID,
+			}
+			_, err = plan.read(ctx)
+			require.ErrorIs(t, err, tc.wantErr)
+
+			// For solo turns (0 subagents) whose unused group was internally
+			// cancelled, projectDeliveryPlan must still allow delivery instead of
+			// aborting with ErrScopeDenied ("相关资料或会话权限已变更").
+			if errors.Is(tc.wantErr, errTeamPlanNotReady) {
+				_, allowed, planErr := projectDeliveryPlan(ctx, msg)
+				require.NoError(t, planErr)
+				require.True(t, allowed)
+			} else {
+				_, allowed, planErr := projectDeliveryPlan(ctx, msg)
+				require.ErrorIs(t, planErr, ErrScopeDenied)
+				require.False(t, allowed)
+			}
+		})
+	}
+}

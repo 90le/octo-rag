@@ -581,6 +581,7 @@ func (e *AgentEngine) Execute(
 		"avg_cache_hit_rate":     metrics.AvgCacheHitRate,
 	})
 	finishAgentSpan(agentSpan, state, metrics, nil)
+
 	return state, nil
 }
 
@@ -952,6 +953,10 @@ loop:
 		if err := e.handleMaxIterations(ctx, query, state, sessionID, messages); err != nil {
 			return state, err
 		}
+	}
+
+	if state.Suspended == nil {
+		e.finishUnusedCollaboration(ctx)
 	}
 
 	return state, nil

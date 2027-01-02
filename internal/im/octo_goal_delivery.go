@@ -91,11 +91,21 @@ func (p *teamPlan) read(ctx context.Context) (*collaboration.Group, error) {
 			}
 		case "active":
 		case "cancelling", "cancelled":
-			logger.Warnf(ctx, "[IM] team plan cancelled stage=read_goals status=%s", g.Status)
-			return nil, ErrScopeDenied
+			logger.Warnf(ctx, "[IM] team plan cancelled stage=read_goals status=%s stop_reason=%s members=%d",
+				g.Status, g.StopReason, len(g.Members))
+			switch g.StopReason {
+			case "access_changed", "user_stop", "admin_stop":
+				return nil, ErrScopeDenied
+			default:
+				// An internal cancellation (e.g. "interrupted", "deadline",
+				// "no_progress", "budget_exhausted") when live authorization
+				// still holds (rechecked above) is NOT a permission revocation.
+				// Never masquerade it as ErrScopeDenied ("相关资料或会话权限已变更").
+				return nil, errTeamPlanNotReady
+			}
 		default:
 			logger.Warnf(ctx, "[IM] team plan unexpected status stage=read_goals status=%s", g.Status)
-			return nil, ErrScopeDenied
+			return nil, errTeamPlanNotReady
 		}
 		if attempt < maxSettleAttempts {
 			select {

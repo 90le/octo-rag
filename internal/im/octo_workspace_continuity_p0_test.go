@@ -31,11 +31,15 @@ func (c *versionedOutputCollector) PersistIMStaged(ctx context.Context, snap *ap
 
 type continuityTurn struct {
 	*fakeProjectTurnSession
-	saved map[string]string
-	fail  bool
+	saved     map[string]string
+	fail      bool
+	mirrorErr error
 }
 
 func (c *continuityTurn) MirrorOutput(_ context.Context, name string, data []byte) error {
+	if c.mirrorErr != nil {
+		return c.mirrorErr
+	}
 	if c.finished || c.fail {
 		return errors.New("unavailable")
 	}
@@ -122,7 +126,9 @@ func TestIMProjectMirrorBoundaries(t *testing.T) {
 	turn := newContinuityTurn(&projectOrderLog{}, "msg", "rev")
 	files := []appservice.StagedIMArtifact{{FileName: "note.md", Data: []byte("x")}, {FileName: "../bad", Data: []byte("x")}, {FileName: "keep.md", Data: []byte("ok")}}
 	texts := []OctoReportArtifact{{Name: "NOTE.md", Content: "duplicate"}, {Name: "straße.md", Content: "x"}, {Name: "STRASSE.md", Content: "y"}, {Name: "aux.txt", Content: "unsafe"}}
-	require.Len(t, mirrorIMProjectOutputs(t.Context(), turn, texts, files), 1)
+	mirrored, err := mirrorIMProjectOutputs(t.Context(), turn, texts, files)
+	require.NoError(t, err)
+	require.Len(t, mirrored, 1)
 	require.Equal(t, map[string]string{"keep.md": "ok"}, turn.saved)
 	f := newResendFixture(t)
 	ctx, _, msg, _, log := projectOutputContext(t, f)

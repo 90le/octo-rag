@@ -278,4 +278,17 @@ func (e *AgentEngine) completeWithEvidenceFallback(
 		},
 	})
 	e.closeAnswerStream(ctx, sessionID, answerID, false)
+	e.finishUnusedCollaboration(ctx)
+}
+
+// finishUnusedCollaboration completes a parent collaboration group when the
+// turn finishes cleanly without ever delegating child work, preventing the
+// deferred Binding.End cleanup from marking an unused group as "cancelled".
+func (e *AgentEngine) finishUnusedCollaboration(ctx context.Context) {
+	if e == nil || e.collaboration == nil || e.collaboration.Child != nil || e.collaboration.Runtime == nil || ctx == nil || ctx.Err() != nil {
+		return
+	}
+	if delegated, err := e.collaboration.HasDelegatedWork(ctx); err == nil && !delegated {
+		_, _ = e.collaboration.Runtime.Finish(e.collaboration.Context(ctx), e.collaboration.Scope, e.collaboration.Seen)
+	}
 }
