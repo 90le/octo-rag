@@ -119,10 +119,24 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 	startedAt := time.Now()
 	observer, _ := p.(ProgressDetailObserver)
 	step := 0
-	var thoughtStart time.Time
+	var thoughtBurstStart time.Time
+	var thoughtElapsed time.Duration
+	thoughtBurstIter := 0
 	thoughtChars := 0
 	var ttft time.Duration
 	outputChars := 0
+
+	closeThoughtBurst := func(now time.Time) bool {
+		if thoughtBurstStart.IsZero() {
+			return false
+		}
+		if delta := now.Sub(thoughtBurstStart); delta > 0 {
+			thoughtElapsed += delta
+		}
+		thoughtBurstStart = time.Time{}
+		thoughtBurstIter = 0
+		return true
+	}
 
 	advanceStep := func(iter int) {
 		if observer == nil || iter <= step {
@@ -134,7 +148,12 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 
 	bus.On(event.EventAgentComplete, func(_ context.Context, _ event.Event) error {
 		mu.Lock()
-		finished = true
+		if !finished {
+			finished = true
+			if observer != nil && closeThoughtBurst(time.Now()) && thoughtChars > 0 {
+				observer.ReportThoughtStats(thoughtChars, thoughtElapsed)
+			}
+		}
 		mu.Unlock()
 		return nil
 	})
@@ -146,18 +165,44 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 			}
 			// Count runes only; raw chain-of-thought text is never stored or forwarded.
 			n := utf8.RuneCountInString(data.Content)
+			now := time.Now()
 			mu.Lock()
 			defer mu.Unlock()
 			if finished {
 				return nil
 			}
 			advanceStep(data.Iteration)
+			if data.Iteration > 0 && thoughtBurstIter > 0 && data.Iteration != thoughtBurstIter {
+				closeThoughtBurst(now)
+			}
 			if n > 0 {
-				if thoughtStart.IsZero() {
-					thoughtStart = time.Now()
+				if thoughtBurstStart.IsZero() {
+					thoughtBurstStart = now
+					thoughtBurstIter = data.Iteration
 				}
 				thoughtChars += n
-				observer.ReportThoughtStats(thoughtChars, time.Since(thoughtStart))
+				dur := thoughtElapsed + now.Sub(thoughtBurstStart)
+				if data.Done {
+					closeThoughtBurst(now)
+					dur = thoughtElapsed
+				}
+				observer.ReportThoughtStats(thoughtChars, dur)
+			} else if data.Done && closeThoughtBurst(now) && thoughtChars > 0 {
+				observer.ReportThoughtStats(thoughtChars, thoughtElapsed)
+			}
+			return nil
+		})
+		// Pause thinking timer as soon as a tool call starts, even when showTools
+		// is false, so tool execution wait is never billed as model thinking time.
+		bus.On(event.EventAgentToolCall, func(_ context.Context, _ event.Event) error {
+			now := time.Now()
+			mu.Lock()
+			defer mu.Unlock()
+			if finished {
+				return nil
+			}
+			if closeThoughtBurst(now) && thoughtChars > 0 {
+				observer.ReportThoughtStats(thoughtChars, thoughtElapsed)
 			}
 			return nil
 		})
@@ -268,8 +313,12 @@ func watchToolProgress(bus *event.EventBus, p ProcessingProgress, showTools bool
 			}
 		}
 		if n > 0 {
+			now := time.Now()
+			if observer != nil && closeThoughtBurst(now) && thoughtChars > 0 {
+				observer.ReportThoughtStats(thoughtChars, thoughtElapsed)
+			}
 			if ttft == 0 {
-				ttft = max(time.Millisecond, time.Since(startedAt))
+				ttft = max(time.Millisecond, now.Sub(startedAt))
 			}
 			if !answering || answerID != e.ID {
 				if answerID != "" && answerID != e.ID {

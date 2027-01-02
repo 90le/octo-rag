@@ -270,3 +270,46 @@ func TestTurnProgressDetailObserverRespectsShowToolsFalse(t *testing.T) {
 	require.Empty(t, rec.toolFinishes)
 	require.Equal(t, 2, rec.outputChars)
 }
+
+func TestTurnProgressThinkingDurationExcludesToolWait(t *testing.T) {
+	t.Parallel()
+	b := event.NewEventBus()
+	rec := &detailTelemetryRecorder{}
+	watchToolProgress(b, rec, true)
+
+	// Burst 1: ~20ms of thinking followed immediately by a tool call.
+	require.NoError(t, b.EmitAndWait(t.Context(), event.Event{
+		Type: event.EventAgentThought,
+		Data: event.AgentThoughtData{Content: "第一轮思考", Iteration: 1},
+	}))
+	time.Sleep(20 * time.Millisecond)
+	require.NoError(t, b.EmitAndWait(t.Context(), event.Event{
+		Type: event.EventAgentToolCall,
+		Data: event.AgentToolCallData{ToolCallID: "c1", ToolName: "shell_exec", Iteration: 1},
+	}))
+
+	// Simulate a slow tool execution (120ms) that must NOT be billed to thinking.
+	time.Sleep(120 * time.Millisecond)
+	require.NoError(t, b.EmitAndWait(t.Context(), event.Event{
+		Type: event.EventAgentToolResult,
+		Data: event.AgentToolResultData{ToolCallID: "c1", ToolName: "shell_exec", Success: true, Duration: 120},
+	}))
+
+	// Burst 2: ~20ms of thinking, then final answer.
+	require.NoError(t, b.EmitAndWait(t.Context(), event.Event{
+		Type: event.EventAgentThought,
+		Data: event.AgentThoughtData{Content: "第二轮思考", Iteration: 2},
+	}))
+	time.Sleep(20 * time.Millisecond)
+	require.NoError(t, b.EmitAndWait(t.Context(), event.Event{
+		ID:   "ans-1",
+		Type: event.EventAgentFinalAnswer,
+		Data: event.AgentFinalAnswerData{Content: "已完成"},
+	}))
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	require.Equal(t, 10, rec.thoughtChars)
+	require.GreaterOrEqual(t, rec.thoughtDur, 25*time.Millisecond)
+	require.Less(t, rec.thoughtDur, 110*time.Millisecond, "tool wait duration must not inflate thinking duration")
+}

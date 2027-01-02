@@ -691,6 +691,10 @@ type loopGuards struct {
 	failedToolCallSignature    string
 	consecutiveFailedToolCalls int
 	failedToolCallNudged       bool
+	// sandboxToolRounds and convergenceStage drive non-blocking convergence
+	// reminders on long-running sandbox authoring/debugging turns.
+	sandboxToolRounds int
+	convergenceStage  int
 }
 
 func (g *loopGuards) resetPlainRounds() {
@@ -1071,6 +1075,8 @@ func (e *AgentEngine) runReActIteration(
 	historyLength := len(*messagesPtr)
 	if e.drainSteerMessages(ctx, state, messagesPtr, sessionID, assistantMessageID) > 0 {
 		guards.progress.steer((*messagesPtr)[len(*messagesPtr)-1].Content)
+		guards.sandboxToolRounds = 0
+		guards.convergenceStage = 0
 	}
 	if e.collaboration != nil {
 		events, err := e.collaboration.Poll(ctx)
@@ -1537,6 +1543,8 @@ func (e *AgentEngine) runReActIteration(
 				injected := e.drainSteerMessages(ctx, state, messagesPtr, sessionID, assistantMessageID)
 				if injected > 0 {
 					guards.progress.steer((*messagesPtr)[len(*messagesPtr)-1].Content)
+					guards.sandboxToolRounds = 0
+					guards.convergenceStage = 0
 				}
 				injected += e.injectBackground(ctx, state, messagesPtr, true)
 				if injected > 0 {
@@ -1752,6 +1760,14 @@ func (e *AgentEngine) runReActIteration(
 	}
 	if notice != "" && (notice == progressBlock || failedToolName == "") {
 		guards.pendingRuntimeNotice = notice
+	}
+	if isSandboxMutationRound(step.ToolCalls) {
+		guards.sandboxToolRounds++
+		if guards.pendingRuntimeNotice == "" && !guards.progressWrapUpPending {
+			if nudge := softConvergenceNotice(guards.sandboxToolRounds, &guards.convergenceStage); nudge != "" {
+				guards.pendingRuntimeNotice = nudge
+			}
+		}
 	}
 	if failedToolName != "" {
 		logger.Warnf(ctx, "[Agent][Round-%d] Repeated failed call to %q (%d attempts); "+

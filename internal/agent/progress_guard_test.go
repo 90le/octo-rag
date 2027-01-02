@@ -815,3 +815,26 @@ func TestProgressGuardChildWorkerGetsWrapUpInsteadOfImmediateAbort(t *testing.T)
 	require.Contains(t, model.opts[7].RuntimeNotice, progressWrapUpNotice)
 	require.Empty(t, model.opts[7].Tools)
 }
+
+func TestSoftConvergenceNoticeThresholdsAndSteerReset(t *testing.T) {
+	stage := 0
+	for r := 1; r < sandboxConvergenceStage1Rounds; r++ {
+		require.Empty(t, softConvergenceNotice(r, &stage))
+	}
+	require.Equal(t, sandboxConvergenceNotice1, softConvergenceNotice(sandboxConvergenceStage1Rounds, &stage))
+	require.Equal(t, 1, stage)
+	// Repeated calls at the same stage must not spam every round.
+	require.Empty(t, softConvergenceNotice(sandboxConvergenceStage1Rounds+1, &stage))
+
+	require.Equal(t, sandboxConvergenceNotice2, softConvergenceNotice(sandboxConvergenceStage2Rounds, &stage))
+	require.Equal(t, 2, stage)
+	require.Empty(t, softConvergenceNotice(sandboxConvergenceStage2Rounds+1, &stage))
+
+	require.Equal(t, sandboxConvergenceNotice3, softConvergenceNotice(sandboxConvergenceStage3Rounds, &stage))
+	require.Equal(t, 3, stage)
+	require.Empty(t, softConvergenceNotice(sandboxConvergenceStage3Rounds+5, &stage))
+
+	require.True(t, isSandboxMutationRound([]types.ToolCall{{Name: agenttools.ToolShellExec}}))
+	require.True(t, isSandboxMutationRound([]types.ToolCall{{Name: agenttools.ToolEditSandboxFile}}))
+	require.False(t, isSandboxMutationRound([]types.ToolCall{{Name: agenttools.ToolReadFile}}))
+}
