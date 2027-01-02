@@ -13,7 +13,21 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
-const lightweightWorkerMaxIterations = 8
+const (
+	lightweightWorkerMaxIterations      = 8
+	delegatedWorkerMaxLLMStallTimeout   = 180
+	lightweightWorkerMaxLLMStallTimeout = 90
+)
+
+func capDelegatedLLMStallTimeout(timeout, ceiling int) int {
+	if ceiling <= 0 {
+		return timeout
+	}
+	if timeout <= 0 || timeout > ceiling {
+		return ceiling
+	}
+	return timeout
+}
 
 // lightweightWorkerAllowedTools defines the strict read-only research allowlist
 // for lightweight Map-Reduce workers. It excludes shell/sandbox-container, write,
@@ -324,6 +338,9 @@ func (s *AgentCollaboration) snapshotMember(
 		}
 	}
 	if inherited := saved.Inherited; inherited != nil {
+		inherited.Config.LLMCallTimeout = capDelegatedLLMStallTimeout(
+			inherited.Config.LLMCallTimeout, delegatedWorkerMaxLLMStallTimeout,
+		)
 		if sandboxDenied {
 			clearAgentSandboxCapabilities(&inherited.Config)
 			inherited.SandboxConfigID = ""
@@ -398,6 +415,10 @@ func (s *AgentCollaboration) applyLightweightWorkerProfile(
 	if inherited.Config.MaxIterations <= 0 || inherited.Config.MaxIterations > lightweightWorkerMaxIterations {
 		inherited.Config.MaxIterations = lightweightWorkerMaxIterations
 	}
+	inherited.Config.LLMCallTimeout = capDelegatedLLMStallTimeout(
+		inherited.Config.LLMCallTimeout, lightweightWorkerMaxLLMStallTimeout,
+	)
+	saved.Agent.Config.LLMCallTimeout = inherited.Config.LLMCallTimeout
 	effort := capLightweightReasoningEffort(inherited.Config.ReasoningEffort, inherited.Config.Thinking)
 	inherited.Config.ReasoningEffort = effort
 	saved.Agent.Config.ReasoningEffort = effort

@@ -27,39 +27,114 @@ func (teamFileFailure) Error() string { return "rejected" }
 // DeliveryOutcome models a definite failure rather than a missing acknowledgement.
 func (teamFileFailure) DeliveryOutcome() string { return "failed" }
 
-// TestTeamFileRequestIsolation checks export intent and disallows paths in prose.
+// TestTeamFileRequestIsolation verifies deterministic artifact filename checks
+// and confirms plain-text child outputs never fabricate attachments from prompt keywords.
 func TestTeamFileRequestIsolation(t *testing.T) {
-	require.True(t, wantsTeamOutputs("请各位专家分别生成并发送报告文件"))
-	const question = "请每位专家解释如何创建文件"
-	require.False(t, types.ExplicitlyRequestsFile(question))
-	require.False(t, types.WantsExplicitFileSend(question))
-	require.False(t, wantsTeamOutputs(question))
-	const request = "请每位专家分别发送一份关于如何生成文件的 Markdown 文件"
-	require.True(t, types.ExplicitlyRequestsFile(request))
-	require.True(t, types.WantsExplicitFileSend(request))
-	require.True(t, wantsTeamOutputs(request))
-	for _, q := range []string{"请发送一份报告文件", "多智能体分别调查", "每个子任务写一份文件但不要发送文件", "请专家分别调查，汇总成一份报告文件发送"} {
-		require.False(t, wantsTeamOutputs(q), q)
+	require.True(t, teamFileNameAllowed("report.xlsx"))
+	require.True(t, teamFileNameAllowed("对比调研报告.md"))
+	require.False(t, teamFileNameAllowed("../secret.md"))
+	require.False(t, teamFileNameAllowed("tmp/draft.md"))
+	require.False(t, teamFileNameAllowed(".hidden.md"))
+	require.False(t, teamFileNameAllowed("run.sh"))
+
+	require.False(t, hasChannelOutputFiles(nil))
+	require.False(t, hasChannelOutputFiles([]appservice.ChannelTaskOutput{{RunID: "r1", Answer: "plain text only"}}))
+	require.True(t, hasChannelOutputFiles([]appservice.ChannelTaskOutput{{
+		RunID: "r1",
+		Files: types.MessageArtifacts{{FileName: "report.md"}},
+	}}))
+}
+
+func seedChildArtifactOutputs(
+	t *testing.T, db *gorm.DB, files *editObjects, scope collaboration.Scope,
+	name string, payloads [][]byte,
+) collaboration.Group {
+	t.Helper()
+	g := collaboration.Group{Scope: scope, Status: "completed", LocalOwner: "worker"}
+	for i, body := range payloads {
+		childSess := &types.Session{TenantID: scope.TenantID, UserID: scope.UserID, Kind: types.SessionKindAgentDelegated}
+		require.NoError(t, db.Create(childSess).Error)
+		childMsg := &types.Message{SessionID: childSess.ID, Role: "assistant", IsCompleted: true}
+		require.NoError(t, db.Create(childMsg).Error)
+
+		h := sha256.Sum256(body)
+		srcKey := fmt.Sprintf("child-%d/%s", i+1, name)
+		files.files[srcKey] = body
+		art := types.MessageArtifact{
+			URL: srcKey, FileName: name, FileType: ".md",
+			FileSize: int64(len(body)), ContentHash: hex.EncodeToString(h[:]),
+		}
+		rec := types.NewMessageArtifactRecords(childSess.ID, childMsg.ID, types.MessageArtifacts{art})
+		require.NoError(t, db.Create(&rec).Error)
+
+		result := collaboration.Result{MessageID: childMsg.ID, Answer: fmt.Sprintf("子任务 %d 已完成", i+1), Artifacts: types.MessageArtifacts{art}}
+		evtPayload, err := json.Marshal(map[string]any{"session_id": childSess.ID, "result": result})
+		require.NoError(t, err)
+		run := &collaboration.Run{ID: childMsg.ID, State: "succeeded", Result: result}
+		g.Members = append(g.Members, &collaboration.Member{ID: fmt.Sprint(i + 1), Name: fmt.Sprint(i + 1), SessionID: childSess.ID, Runs: []*collaboration.Run{run}})
+		g.NextSequence++
+		g.Events = append(g.Events, collaboration.Event{Sequence: g.NextSequence, From: fmt.Sprint(i + 1), RunID: childMsg.ID, Kind: "succeeded", Content: string(evtPayload)})
 	}
-	_, body := teamTextResult("分别生成报告文件", "sandbox:/workspace/output/wrong.pdf")
-	require.Nil(t, body)
-	_, body = teamTextResult("分别生成 PDF 文件", "draft")
-	require.Nil(t, body)
-	_, body = teamTextResult("分别生成并发送报告文件", "<think>private</think>资料")
-	require.Equal(t, []byte("资料"), body)
+	return g
+}
+
+// TestOctoTeamOutputsPlainTextNeverFabricatesAttachment confirms that subagents
+// returning only text never trigger automatic attachment fabrication, even when
+// the user prompt contains words like "子任务", "逐个", or "输出一份报告".
+func TestOctoTeamOutputsPlainTextNeverFabricatesAttachment(t *testing.T) {
+	f := newResendFixture(t)
+	db := f.service.db
+	require.NoError(t, db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
+	files := &editObjects{resendFiles: f.files}
+	f.service.defaultFileSvc = files
+	f.service.ConfigureArtifactCollector(appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{}))
+	msgs := &editMessages{MessageService: f.service.messageService, repo: repository.NewMessageRepository(db)}
+	f.service.messageService = msgs
+
+	prompt := "请帮我检索相关文档与 Wiki 页面（尽量同一轮并发检索，不要逐个慢查）；如需分模块并行摘录要点，请优先使用轻量只读子任务（lightweight=true）并发整理，再由你统一汇总，输出一份对比调研报告。"
+	req := f.admit(t, "owner", "group", prompt, "")
+	msg, err := msgs.CreateMessage(req.ctx, &types.Message{SessionID: req.session.ID, Role: "assistant", Content: "draft"})
+	require.NoError(t, err)
+	ctx := f.service.businessContext(req.ctx, req, req.scope)
+	ctx = withIMTurnState(ctx, func(s *imTurnState) {
+		s.outputBinding = req.octoBinding
+		s.textOutput = &textOutputStage{}
+	})
+	bindTextOutput(ctx, msg)
+	team := &octoTeamTurn{authorize: func(context.Context) error { return nil }}
+	ctx = team.attach(ctx, req.octoBinding)
+	c := types.ChannelCollaborationFromContext(ctx)
+	p, ok := types.PrincipalFromContext(ctx)
+	require.True(t, ok)
+	identity, err := json.Marshal([]string{p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, c.ThreadID, c.ScopeID, c.SessionID, msg.ID})
+	require.NoError(t, err)
+	digest := sha256.Sum256(identity)
+	scope := collaboration.Scope{TenantID: 7, UserID: "imc:" + hex.EncodeToString(digest[:16]), SessionID: c.SessionID, ID: msg.ID}
+	g := collaboration.Group{Scope: scope, Status: "completed", LocalOwner: "worker"}
+	run := &collaboration.Run{ID: "run-1", State: "succeeded"}
+	g.Members = append(g.Members, &collaboration.Member{ID: "1", Name: "mod_1", SessionID: "child1", Runs: []*collaboration.Run{run}})
+	g.Events = append(g.Events, collaboration.Event{From: "mod_1", RunID: "run-1", Kind: "succeeded", Content: `{"session_id":"child1","result":{"answer":"模块一调研要点"}}`})
+	raw, err := json.Marshal(g)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&collaboration.Record{ID: scope.ID, TenantID: 7, UserID: scope.UserID, SessionID: scope.SessionID, Data: string(raw), Status: g.Status, Version: 1}).Error)
+
+	answer := f.service.finalizeIMArtifacts(ctx, msg, "最终对比调研报告正文", true)
+	require.Equal(t, "最终对比调研报告正文", answer)
+	require.Empty(t, f.transport.sent)
+	require.Zero(t, files.writes)
 }
 
 // TestOctoTeamOutputsRecoverOriginal resends only the failed version after a restart.
 func TestOctoTeamOutputsRecoverOriginal(t *testing.T) {
 	f := newResendFixture(t)
 	db := f.service.db
-	require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
+	require.NoError(t, db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 	files := &editObjects{resendFiles: f.files}
 	f.service.defaultFileSvc = files
 	f.service.ConfigureArtifactCollector(appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{}))
 	msgs := &editMessages{MessageService: f.service.messageService, repo: repository.NewMessageRepository(db)}
 	f.service.messageService = msgs
-	req := f.admit(t, "owner", "group", "请各位专家分别生成并发送报告文件", "")
+	req := f.admit(t, "owner", "group", "请各位专家整理输出报告", "")
 	attempts := 0
 	req.octoBinding.adapter = &stageTestAdapter{f.transport, func(_ string) error {
 		attempts++
@@ -92,19 +167,10 @@ func TestOctoTeamOutputsRecoverOriginal(t *testing.T) {
 	require.NoError(t, err)
 	digest := sha256.Sum256(identity)
 	scope := collaboration.Scope{TenantID: 7, UserID: "imc:" + hex.EncodeToString(digest[:16]), SessionID: c.SessionID, ID: msg.ID}
-	g := collaboration.Group{Scope: scope, Status: "completed", LocalOwner: "worker"}
-	for i, answer := range []string{"first", "second", "third", "failed", "forged"} {
-		id := fmt.Sprint(i + 1)
-		run := &collaboration.Run{ID: id, State: "succeeded"}
-		if i == 3 {
-			run.CancelRequested = true
-		}
-		if i == 4 {
-			answer = "sandbox:/workspace/output/wrong.pdf"
-		}
-		g.Members = append(g.Members, &collaboration.Member{ID: id, Name: id, SessionID: "child" + id, Runs: []*collaboration.Run{run}})
-		g.Events = append(g.Events, collaboration.Event{From: id, RunID: id, Kind: "succeeded", Content: fmt.Sprintf(`{"session_id":"child%s","result":{"answer":"%s"}}`, id, answer)})
-	}
+	g := seedChildArtifactOutputs(t, db, files, scope, "协作报告.md", [][]byte{[]byte("first"), []byte("second"), []byte("third")})
+	// Add a cancelled child run (must be ignored).
+	g.Members = append(g.Members, &collaboration.Member{ID: "4", Name: "4", SessionID: "child4", Runs: []*collaboration.Run{{ID: "4", State: "succeeded", CancelRequested: true}}})
+	g.Events = append(g.Events, collaboration.Event{From: "4", RunID: "4", Kind: "succeeded", Content: `{"session_id":"child4","result":{"answer":"failed"}}`})
 	raw, err := json.Marshal(g)
 	require.NoError(t, err)
 	require.NoError(t, db.Create(&collaboration.Record{ID: scope.ID, TenantID: 7, UserID: scope.UserID, SessionID: scope.SessionID, Data: string(raw), Status: g.Status, Version: 1}).Error)
@@ -319,13 +385,13 @@ func TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining(t *testing.T) {
 		t.Helper()
 		f := newResendFixture(t)
 		db := f.service.db
-		require.NoError(t, db.AutoMigrate(&types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
+		require.NoError(t, db.AutoMigrate(&types.Session{}, &types.Message{}, &types.MessageArtifactRecord{}, &collaboration.Record{}, &collaboration.PayloadRecord{}, &collaboration.ChildRecord{}))
 		files := &editObjects{resendFiles: f.files}
 		f.service.defaultFileSvc = files
 		f.service.ConfigureArtifactCollector(appservice.NewArtifactCollector(nil, files, nil, nil, appservice.ArtifactCollectorConfig{}))
 		msgs := &editMessages{MessageService: f.service.messageService, repo: repository.NewMessageRepository(db)}
 		f.service.messageService = msgs
-		req := f.admit(t, "owner", "group", "请各位专家分别生成并发送报告文件", "")
+		req := f.admit(t, "owner", "group", "请各位专家整理输出报告", "")
 		req.octoBinding.adapter = &stageTestAdapter{f.transport, func(name string) error {
 			if onSend != nil {
 				onSend()
@@ -349,13 +415,7 @@ func TestOctoTeamOutputsUncertainAndReceiptFailureStopsRemaining(t *testing.T) {
 		require.NoError(t, err)
 		digest := sha256.Sum256(identity)
 		scope := collaboration.Scope{TenantID: 7, UserID: "imc:" + hex.EncodeToString(digest[:16]), SessionID: c.SessionID, ID: msg.ID}
-		g := collaboration.Group{Scope: scope, Status: "completed", LocalOwner: "worker"}
-		for i, ans := range []string{"first-body", "second-body"} {
-			id := fmt.Sprint(i + 1)
-			run := &collaboration.Run{ID: id, State: "succeeded"}
-			g.Members = append(g.Members, &collaboration.Member{ID: id, Name: id, SessionID: "child" + id, Runs: []*collaboration.Run{run}})
-			g.Events = append(g.Events, collaboration.Event{From: id, RunID: id, Kind: "succeeded", Content: fmt.Sprintf(`{"session_id":"child%s","result":{"answer":"%s"}}`, id, ans)})
-		}
+		g := seedChildArtifactOutputs(t, db, files, scope, "协作报告.md", [][]byte{[]byte("first-body"), []byte("second-body")})
 		raw, err := json.Marshal(g)
 		require.NoError(t, err)
 		require.NoError(t, db.Create(&collaboration.Record{

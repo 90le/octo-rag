@@ -270,12 +270,29 @@ func TestIMProjectFinalizesAuthorizedOriginals(t *testing.T) {
 				raw, err := json.Marshal([]string{p.ID, c.Platform, c.ChannelID, c.SenderID, c.AccountID, c.ChatID, c.SubareaID, c.ScopeID, c.SessionID, msg.ID})
 				require.NoError(t, err)
 				scope := collaboration.Scope{TenantID: 7, UserID: "imc:" + goalDigest(raw)[:32], SessionID: c.SessionID, ID: msg.ID}
-				run := &collaboration.Run{ID: "run", State: "succeeded", AcceptedPlanRevision: tc.revision}
-				member := &collaboration.Member{ID: "worker", Name: "worker", SessionID: "child", Runs: []*collaboration.Run{run}}
+				require.NoError(t, db.AutoMigrate(&types.Session{}))
+				childSess := &types.Session{TenantID: 7, UserID: scope.UserID, Kind: types.SessionKindAgentDelegated}
+				require.NoError(t, db.Create(childSess).Error)
+				childMsg := &types.Message{SessionID: childSess.ID, Role: "assistant", IsCompleted: true}
+				require.NoError(t, db.Create(childMsg).Error)
+				body := []byte("retained text")
+				srcKey := "child-retained/retained.md"
+				files.files[srcKey] = body
+				art := types.MessageArtifact{
+					URL: srcKey, FileName: "retained.md", FileType: ".md",
+					FileSize: int64(len(body)), ContentHash: goalDigest(body),
+				}
+				rec := types.NewMessageArtifactRecords(childSess.ID, childMsg.ID, types.MessageArtifacts{art})
+				require.NoError(t, db.Create(&rec).Error)
+				res := collaboration.Result{MessageID: childMsg.ID, Answer: "retained text", Artifacts: types.MessageArtifacts{art}}
+				evtPayload, err := json.Marshal(map[string]any{"session_id": childSess.ID, "result": res})
+				require.NoError(t, err)
+				run := &collaboration.Run{ID: childMsg.ID, State: "succeeded", AcceptedPlanRevision: tc.revision, Result: res}
+				member := &collaboration.Member{ID: "worker", Name: "worker", SessionID: childSess.ID, Runs: []*collaboration.Run{run}}
 				g := collaboration.Group{
 					Scope: scope, Status: "completed", LocalOwner: "worker", PlanRevision: tc.revision, NextSequence: 1,
 					Members: []*collaboration.Member{member}, Events: []collaboration.Event{{
-						Sequence: 1, From: member.Name, RunID: run.ID, Kind: "succeeded", Content: `{"session_id":"child","result":{"answer":"retained text"}}`,
+						Sequence: 1, From: member.Name, RunID: run.ID, Kind: "succeeded", Content: string(evtPayload),
 					}},
 				}
 				if tc.revision > 0 {

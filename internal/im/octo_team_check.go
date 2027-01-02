@@ -24,13 +24,10 @@ func (t *octoTeamTurn) checkedAnswerAt(ctx context.Context, b *octoExecutionBind
 	if group == "" || b == nil || b.service == nil {
 		return t.checkedAnswer(answer)
 	}
-	question := imQuestionText(&b.msg)
-	review := &teamEvidence{group: group, files: wantsTeamOutputs(question), question: question}
-	if plan != nil && plan.PlanRevision > 0 {
-		review.onlyCurrent(plan.ReviewGoals(nil), plan.FilesAllowed())
-	}
+	review := &teamEvidence{group: group}
 	outputs, err := appservice.ReadChannelTaskOutputs(ctx, b.service.db, b.sessionID, group)
 	if err == nil {
+		review.files = hasChannelOutputFiles(outputs)
 		review.results = make(map[string]appservice.ChannelTaskOutput, len(outputs))
 		for _, item := range outputs {
 			if _, dup := review.results[item.RunID]; dup || item.RunID == "" {
@@ -44,6 +41,9 @@ func (t *octoTeamTurn) checkedAnswerAt(ctx context.Context, b *octoExecutionBind
 				review.batch = p
 			}
 		}
+	}
+	if plan != nil && plan.PlanRevision > 0 {
+		review.onlyCurrent(plan.ReviewGoals(nil), plan.FilesAllowed())
 	}
 	return t.checkedGoals(answer, review)
 }
@@ -136,14 +136,8 @@ func (e *teamEvidence) gap(task types.ChannelCollaborationTask) string {
 		return ""
 	}
 	var missing []string
-	for i := 0; i < max(1, len(output.Files)); i++ {
-		var digest string
-		if len(output.Files) > 0 {
-			digest = output.Files[i].ContentHash
-		} else if _, data := teamTextResult(e.question, output.Answer); len(data) > 0 {
-			digest = fmt.Sprintf("%x", sha256.Sum256(data))
-		}
-		if state := e.receipt(task.RunID, i, digest); state != "" {
+	for i, file := range output.Files {
+		if state := e.receipt(task.RunID, i, file.ContentHash); state != "" {
 			missing = append(missing, fmt.Sprintf("第 %d 件%s", i+1, state))
 		}
 	}

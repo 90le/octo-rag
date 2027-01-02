@@ -873,8 +873,10 @@ func (s *Service) finishIMProjectTurn(
 		allowOutputs = allowOutputs && allowed
 		// Member and selected external originals are collected after the
 		// project seal, but need the same source evidence as staged files.
-		if allowed && st.octoTeamTurn != nil && st.outputBinding != nil {
-			deferredOutputs = wantsTeamOutputs(imQuestionText(&st.outputBinding.msg))
+		if allowed && st.octoTeamTurn != nil && st.outputBinding != nil && msg != nil && msg.ID != "" {
+			if outputs, err := appservice.ReadChannelTaskOutputs(ctx, s.db, msg.SessionID, msg.ID); err == nil {
+				deferredOutputs = hasChannelOutputFiles(outputs)
+			}
 		}
 		if src := st.externalSources; allowOutputs && src != nil {
 			src.mu.Lock()
