@@ -610,3 +610,34 @@ func TestGate2ConfirmationEdgeCases(t *testing.T) {
 		require.False(t, DocumentLookup(ctx), q)
 	}
 }
+
+func TestWorkspaceAndScriptAuthoringNeverTriggerIntentSource(t *testing.T) {
+	prompts := []string{
+		// Exact production regression: build.py in bullet 1 + "正文" in bullet 3 must NEVER classify as IntentSource.
+		"请结合当前知识库里关于「产品介绍」的资料，在沙箱中制作一份 8 页的高质量 HTML 演示文稿并交付成品：\n" +
+			"1. 在 /workspace/slides/ 下拆分模块化文件（例如 styles.css、charts.js、data.json、slides-1-4.html、slides-5-8.html、build.py），多个独立文件请同轮并行写入；\n" +
+			"2. 编写脚本拼装出最终可离线直接打开的完整单文件 /workspace/output/presentation.html（内嵌图表与样式，支持左右键翻页），运行校验脚本确认无报错且页面结构完整；\n" +
+			"3. 将最终生成的 /workspace/output/presentation.html 直接交付给我，并在正文给出 8 页大纲摘要。",
+		"在沙箱中编写 /workspace/analyze.py 处理这份表格并生成报表，最后在正文展示分析结论",
+		"帮我写一个 report.sql 统计近 30 天数据，并把结果内容汇总到表格里",
+		"生成一份包含 gen_deck.py 的工作区脚本制作 PPT 演示文稿，最后看看整体效果并在正文总结",
+		"1. 参考 config.py 命名规范创建新目录\n2. 并在正文给出说明摘要",
+	}
+	for _, q := range prompts {
+		ctx := WithToolScope(WithContract(t.Context(), q), false, false)
+		require.Equal(t, IntentNone, Classify(q), q)
+		require.Equal(t, IntentNone, IntentFromContext(ctx), q)
+		require.False(t, Requires(ctx, IntentSource), q)
+		require.False(t, NeedsEvidenceRetry(ctx, "已完成 8 页 HTML 演示文稿并给出大纲摘要。"), q)
+		require.Empty(t, FallbackReply(ctx), q)
+	}
+	// Genuine source-inspection questions must still trigger IntentSource.
+	for _, q := range []string{
+		"请检查 main.go 源码中错误码 5002 怎么处理",
+		"请查看 src/auth.go 中的登录逻辑",
+		"请解释 main.go:42 的错误处理逻辑",
+		"在沙箱复现前请先核实仓库源码中 internal/auth/login.go 的实现",
+	} {
+		require.Equal(t, IntentSource, Classify(q), q)
+	}
+}

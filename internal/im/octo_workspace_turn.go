@@ -723,14 +723,21 @@ func projectDeliveryPlan(ctx context.Context, msg *types.Message) (*teamPlan, bo
 	if err != nil {
 		// In auto mode, collaboration tools are bound up-front, but the model
 		// may complete the turn solo without ever creating a collaboration
-		// group row. Allow final delivery when no group was ever created.
+		// group row or delegating any child work. Allow final delivery when
+		// live authorization still holds and no child tasks were created.
 		if plan.revision == 0 {
 			plan.turn.mu.Lock()
 			groupID := plan.turn.status.GroupID
+			hasMembers := len(plan.turn.status.Tasks) > 0
 			auth := plan.turn.authorize
 			plan.turn.mu.Unlock()
-			if groupID == "" && (auth == nil || auth(ctx) == nil) {
-				if exists, dbErr := plan.hasGroupRow(ctx); dbErr == nil && !exists {
+			if !hasMembers && (auth == nil || auth(ctx) == nil) {
+				if groupID == "" {
+					if exists, dbErr := plan.hasGroupRow(ctx); dbErr == nil && !exists {
+						return nil, true, nil
+					}
+				}
+				if errors.Is(err, errTeamPlanNotReady) {
 					return nil, true, nil
 				}
 			}
@@ -958,11 +965,12 @@ func (s *Service) finishIMProjectTurn(
 	var mirrored map[string]string
 	_, canMirror := turn.(imProjectOutputMirror)
 	if st := imTurnStateFromContext(ctx); canMirror && allowOutputs && stage != nil && st != nil && !st.prohibitPersistence && projectPlanCurrent(ctx, msg, plan) {
-		mirrored = mirrorIMProjectOutputs(ctx, turn, texts, files)
-		if mirrored == nil {
-			logger.Warnf(ctx, "[IM] project turn denied stage=mirror_outputs")
+		var mirrorErr error
+		mirrored, mirrorErr = mirrorIMProjectOutputs(ctx, turn, texts, files)
+		if mirrorErr != nil {
+			logger.Warnf(ctx, "[IM] project turn denied stage=mirror_outputs reason_code=%s", imLogReason(mirrorErr))
 			s.abortIMProjectTurn(ctx, turn)
-			return ctx, "", ErrScopeDenied
+			return ctx, "", mirrorErr
 		}
 	}
 	manifest, changed, finishErr := turn.Finish(ctx)
@@ -1224,10 +1232,10 @@ type imProjectOutputMirror interface {
 	BindMirroredDelivery(context.Context, string, string, int, types.MessageArtifact) error
 }
 
-func mirrorIMProjectOutputs(ctx context.Context, turn appservice.IMProjectTurnSession, texts []OctoReportArtifact, files []appservice.StagedIMArtifact) map[string]string {
+func mirrorIMProjectOutputs(ctx context.Context, turn appservice.IMProjectTurnSession, texts []OctoReportArtifact, files []appservice.StagedIMArtifact) (map[string]string, error) {
 	mirror, ok := turn.(imProjectOutputMirror)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	key := cases.Fold().String
 	counts := map[string]int{}
@@ -1238,11 +1246,16 @@ func mirrorIMProjectOutputs(ctx context.Context, turn appservice.IMProjectTurnSe
 		counts[key(file.FileName)]++
 	}
 	mirrored := map[string]string{}
-	// A nil result closes the batch. Ordinary mirror conflicts omit only
-	// the affected name and keep the separate delivery eligible.
+	var fatalErr error
+	// Ordinary mirror conflicts or unsupported paths omit only the affected
+	// name and keep separate delivery eligible. Real denials or container/lease
+	// losses abort with their actual cause rather than masquerading as scope revocation.
 	save := func(name string, data []byte) {
-		if mirrored == nil || ctx.Err() != nil {
-			mirrored = nil
+		if fatalErr != nil {
+			return
+		}
+		if ctx.Err() != nil {
+			fatalErr = ctx.Err()
 			return
 		}
 		_, maxProjFile := effectiveIMProjectLimits(ctx)
@@ -1252,8 +1265,25 @@ func mirrorIMProjectOutputs(ctx context.Context, turn appservice.IMProjectTurnSe
 			return
 		}
 		if err := mirror.MirrorOutput(ctx, name, data); err != nil {
+			if errors.Is(err, types.ErrIMWorkspaceContainerLost) || errors.Is(err, types.ErrIMWorkspaceLeaseLost) {
+				fatalErr = err
+				return
+			}
 			if imProjectDenied(err) {
-				mirrored = nil
+				if errors.Is(err, ErrScopeDenied) || errors.Is(err, ErrOctoDenied) ||
+					errors.Is(err, event.ErrCompletionEvidence) || errors.Is(err, appservice.ErrWorkspaceSourceProvenance) ||
+					errors.Is(err, types.ErrOriginalNotReleased) || errors.Is(err, types.ErrOriginalVersionChanged) ||
+					errors.Is(err, errOctoTaskStopped) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					fatalErr = err
+					return
+				}
+				// Bare ErrIMSandboxDenied (e.g. non-restorable filename or limit)
+				// when live authorization still holds must not abort the turn as scope_revoked.
+				if boundaryErr := checkIMProjectBoundary(ctx); boundaryErr != nil {
+					fatalErr = boundaryErr
+					return
+				}
+				logger.Warnf(ctx, "[IM] project output mirror rejected by sandbox rule; preserving existing work and separate delivery reason_code=%s", imLogReason(err))
 				return
 			}
 			logger.Warnf(ctx, "[IM] project output not archived; preserving existing work and separate delivery")
@@ -1268,7 +1298,10 @@ func mirrorIMProjectOutputs(ctx context.Context, turn appservice.IMProjectTurnSe
 	for _, file := range files {
 		save(file.FileName, file.Data)
 	}
-	return mirrored
+	if fatalErr != nil {
+		return nil, fatalErr
+	}
+	return mirrored, nil
 }
 
 func imProjectRevisionMember(

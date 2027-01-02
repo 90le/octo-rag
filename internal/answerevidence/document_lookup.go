@@ -114,29 +114,109 @@ func maskSpans(s string, spans ...[][]int) string {
 	return string(b)
 }
 
+func hasExplicitCodeRepoCue(text string) bool {
+	return hasLineNumberReference(text) || containsAny(text,
+		"源码", "源代码", "代码查询", "代码实现", "代码位置", "代码逻辑", "源码实现", "代码库", "代码中", "代码里",
+		"仓库", "github", "source_browse", "source code", "source file", "codebase",
+		"行号", "哪一行", "第几行", "which file", "which line", "line number", "调用链")
+}
+
+func isWorkspaceOrDeliverableCreation(text string) bool {
+	return containsAny(text,
+		"/workspace/", "/tmp/", "沙箱", "工作区", "演示文稿", "幻灯片", "ppt", "pptx",
+		"制作一份", "生成一份", "拆分模块化", "编写脚本", "写一个脚本", "写一份", "帮我写",
+		"生成报表", "制作报告", "拼装", "导出为",
+		"create a ", "write a ", "generate a ", "build a ")
+}
+
+func clauseContaining(s string, start, end int) string {
+	lo := start
+	for lo > 0 && !isMajorClauseBreakBefore(s, lo) {
+		lo--
+	}
+	hi := end
+	for hi < len(s) && !isMajorClauseBreakAt(s, hi) {
+		hi++
+	}
+	return s[lo:hi]
+}
+
+func stripWorkspaceTempPaths(s string) string {
+	b := []byte(s)
+	for _, prefix := range []string{"/workspace/", "/tmp/", "/var/tmp/"} {
+		for offset := 0; offset < len(b); {
+			idx := strings.Index(string(b[offset:]), prefix)
+			if idx < 0 {
+				break
+			}
+			start := offset + idx
+			end := start + len(prefix)
+			for end < len(b) && isWorkspacePathByte(b[end]) {
+				end++
+			}
+			for i := start; i < end; i++ {
+				b[i] = ' '
+			}
+			offset = end
+		}
+	}
+	return string(b)
+}
+
+func isWorkspacePathByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') || c == '_' || c == '.' || c == '/' || c == '-'
+}
+
 func asksForExplicitSourceFile(q string) bool {
 	// A link to a blob can name the repository for a release question.
 	withoutURLs := explicitGitHubRepositoryURL.ReplaceAllString(sourceInspectionText(q), " ")
 	if scriptLine.MatchString(strings.ReplaceAll(withoutURLs, "line:", "line ")) {
 		return true
 	}
-	pathSpans := sourcePath.FindAllStringIndex(withoutURLs, -1)
-	fileSpans := sourceFile.FindAllStringIndex(withoutURLs, -1)
+	// Sandbox/workspace authoring tasks (e.g. creating /workspace/slides/build.py
+	// or building an HTML deck with a script) are never GitHub source-repo
+	// verification requests unless they also explicitly ask to inspect source code.
+	withoutWorkspace := stripWorkspaceTempPaths(withoutURLs)
+	pathSpans := sourcePath.FindAllStringIndex(withoutWorkspace, -1)
+	fileSpans := sourceFile.FindAllStringIndex(withoutWorkspace, -1)
 	if len(pathSpans) == 0 && len(fileSpans) == 0 {
 		return false
 	}
-	if hasTrailingColonLine(withoutURLs, pathSpans) || hasTrailingColonLine(withoutURLs, fileSpans) {
+	if hasTrailingColonLine(withoutWorkspace, pathSpans) || hasTrailingColonLine(withoutWorkspace, fileSpans) {
 		return true
 	}
 	// Evaluate surrounding intent without file path segments (e.g. examples/main.go).
-	surrounding := maskSpans(withoutURLs, pathSpans, fileSpans)
-	if hasDirectSourceFileCue(surrounding) || hasGenericSourceVerifyCue(surrounding) {
+	surrounding := maskSpans(withoutWorkspace, pathSpans, fileSpans)
+	explicitCodeCue := hasExplicitCodeRepoCue(surrounding)
+	if isWorkspaceOrDeliverableCreation(withoutURLs) && !explicitCodeCue {
+		return false
+	}
+	if explicitCodeCue {
 		return true
 	}
-	// A directory-qualified source path (e.g. src/auth.go) is itself an
-	// unambiguous source target unless the prompt is purely translating,
-	// editing, or drafting prose/examples.
-	return len(pathSpans) > 0 && !isProseEditOrCreate(surrounding)
+	if len(pathSpans) > 0 {
+		if hasDirectSourceFileCue(surrounding) || hasGenericSourceVerifyCue(surrounding) {
+			return true
+		}
+		// A directory-qualified source path (e.g. src/auth.go) is itself an
+		// unambiguous source target unless the prompt is purely translating,
+		// editing, or drafting prose/examples.
+		return !isProseEditOrCreate(surrounding)
+	}
+	// For bare filenames without a directory or line number (e.g. build.py in an
+	// example list), require the inspection cue in the same clause as the file so
+	// unrelated words in another bullet ("并在正文给出摘要") never misclassify.
+	for _, sp := range fileSpans {
+		clause := clauseContaining(surrounding, sp[0], sp[1])
+		if isProseEditOrCreate(clause) {
+			continue
+		}
+		if hasDirectSourceFileCue(clause) || hasGenericSourceVerifyCue(clause) {
+			return true
+		}
+	}
+	return false
 }
 
 func explicitGitHubSourceURL(q string) bool {
