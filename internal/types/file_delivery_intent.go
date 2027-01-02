@@ -67,6 +67,9 @@ func ExplicitlyProhibitsFileDelivery(text string) bool {
 		if clause == "" {
 			continue
 		}
+		if clause == "不要生成" {
+			return true
+		}
 		for _, direct := range []string{
 			"先不发", "暂不发", "暂时不发", "不发给", "不发我", "做好再说", "做好了再说",
 			"不要创建文件", "不用创建文件", "不要保存文件", "不要持久化", "只留在沙箱", "仅留在沙箱", "仅限沙箱", "只存在沙箱", "只放在沙箱", "不保存", "不落盘",
@@ -75,7 +78,7 @@ func ExplicitlyProhibitsFileDelivery(text string) bool {
 			"不要发文件", "不要发附件", "不用发文件", "不用发附件", "不发文件", "不发附件",
 			"不要文件", "不用文件", "不需要文件", "无需文件",
 			"不要附件", "不用附件", "不需要附件", "无需附件",
-			"不要生成", "不用生成文件", "不需要生成文件", "无需生成文件",
+			"不要生成文件", "不要生成附件", "不用生成文件", "不需要生成文件", "无需生成文件",
 			"不要输出文件", "不用输出文件", "禁止外发",
 			"only save in sandbox", "keep in sandbox", "no file attachment",
 		} {
@@ -96,24 +99,43 @@ func ExplicitlyProhibitsFileDelivery(text string) bool {
 		}
 		for _, action := range []string{
 			"发送", "发给", "发我", "发到", "发出来", "发出去", "发群", "外发",
-			"传给", "传我", "传送", "给任何人", "给别人", "给我",
-			"导出", "投递", "上传", "分享", "公开", "对外", "交付",
-			"send", "attach", "deliver", "export", "upload", "share",
+			"传给", "传我", "传送", "给任何人", "给别人",
+			"导出", "投递", "交付",
+			"send", "attach", "deliver", "export",
 		} {
 			if strings.Contains(clause, action) {
 				return true
 			}
 		}
-		if HasFileKeyword(clause) {
-			for _, verb := range []string{"发", "传", "写成", "存成", "存为", "创建", "生成"} {
+		// Ambiguous verbs ("给我"/"公开"/"对外"/"分享"/"上传") and file-creation
+		// verbs only prohibit file delivery when paired with an explicit
+		// file/attachment object in the same clause, never on ordinary content
+		// guidance such as "不要公开内部数据" or "不要用传统模板" or "不要发散".
+		hasExplicitFileNoun := strings.Contains(clause, "文件") || strings.Contains(clause, "附件") ||
+			strings.Contains(clause, "file") || strings.Contains(clause, "attachment")
+		if hasExplicitFileNoun {
+			for _, verb := range []string{
+				"给我", "公开", "对外", "分享", "上传", "upload", "share",
+				"写成", "存成", "存为", "创建", "生成",
+				"不要发", "不用发", "不需要发", "无需发", "禁止发", "别发", "请勿发", "切勿发",
+			} {
 				if strings.Contains(clause, verb) {
 					return true
 				}
 			}
 		}
-		// Handle concise trailing prohibitions such as "先不要发" or "不要把文件发了".
-		if strings.HasSuffix(clause, "发") || strings.HasSuffix(clause, "发了") || strings.HasSuffix(clause, "送") {
-			return true
+		// Handle concise trailing prohibitions such as "先不要发", "不要分享", or
+		// "不要把文件发了", without falsely matching unrelated words ending in "发"
+		// (e.g. "二次开发", "触发") or content guidance ("不要分享内部敏感数据").
+		for _, trailing := range []string{
+			"不要发", "别发", "不用发", "不需要发", "无需发", "请勿发", "切勿发",
+			"不要发了", "别发了", "把文件发了", "把附件发了", "把它发了",
+			"不要送", "别送",
+			"不要分享", "别分享", "不用分享", "不需要分享", "无需分享", "请勿分享", "切勿分享", "禁止分享",
+		} {
+			if strings.HasSuffix(negationText, trailing) {
+				return true
+			}
 		}
 	}
 	return false

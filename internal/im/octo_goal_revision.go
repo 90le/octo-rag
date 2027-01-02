@@ -27,19 +27,19 @@ func revisionHint(id string, status types.ChannelCollaborationStatus) string {
 	return fmt.Sprintf("\n引用原题或进度卡，回复「只要第一项，不发文件」或「去掉第二项」；重做某项回复「重做第2项」。也可复制指令并修改保留序号和目标：\n/revise %s %s 保留1 新目标\n多项写「保留1,2」，保留全部写「全部」，重做写「重做2」。", id, revisionToken(id, status))
 }
 
-func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExecutionBinding) string {
+func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExecutionBinding) (string, bool) {
 	const stale = "未修改任务。请用 /status 任务号 查看当前分工和版本，复制最新指令。"
 	if !c.valid() || b.msg.MessageID == "" || b.msg.FileKey != "" || strings.HasSuffix(b.msg.UserID, "_bot") {
-		return stale
+		return stale, true
 	}
 	if c.revision != nil {
 		if !t.applyRevisionCommand(ctx, *c.revision, b) {
-			return stale
+			return stale, true
 		}
 		if c.revisionReply != "" {
-			return c.revisionReply
+			return c.revisionReply, false
 		}
-		return "已更新目标，其他部分保持不变。"
+		return "已更新目标，其他部分保持不变。", false
 	}
 	t.mu.Lock()
 	state := t.status
@@ -50,12 +50,12 @@ func (t *octoTeamTurn) revise(ctx context.Context, c octoTeamCommand, b *octoExe
 	t.mu.Unlock()
 	cmd, reply, ok := prepareRevisionCommand(c, t.id, state, requestID)
 	if !ok {
-		return stale
+		return stale, true
 	}
 	if !t.applyRevisionCommand(ctx, cmd, b) {
-		return stale
+		return stale, true
 	}
-	return reply
+	return reply, false
 }
 
 func prepareRevisionCommand(

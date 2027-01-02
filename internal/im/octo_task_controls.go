@@ -1155,16 +1155,6 @@ func octoControlReplyForDecision(c octoTeamCommand, decision octoTaskControlDeci
 	return teamUnavailable
 }
 
-func octoCommandReplyRejected(reply string) bool {
-	return reply == teamUnavailable || reply == "" ||
-		strings.Contains(reply, "指令已失效") ||
-		strings.Contains(reply, "未能确认") ||
-		strings.Contains(reply, "尚未修改") ||
-		strings.Contains(reply, "未修改任务") ||
-		strings.Contains(reply, "暂时无法") ||
-		strings.Contains(reply, "任务已结束")
-}
-
 func (s *Service) octoTaskTargetForCommand(
 	ctx context.Context,
 	c octoTeamCommand,
