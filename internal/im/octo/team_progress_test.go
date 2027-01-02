@@ -570,7 +570,8 @@ func TestTeamProgressNoDelegationUsesPublicParentHistory(t *testing.T) {
 		require.True(t, ok)
 		raw, err := json.Marshal(res.Payload)
 		require.NoError(t, err)
-		require.Contains(t, string(raw), "停止任务 "+teamCardTaskID)
+		require.NotContains(t, string(raw), "多智能体协作")
+		require.NotContains(t, string(raw), "智能体分工")
 		require.NotContains(t, string(raw), "分配任务")
 		require.Equal(t, allowed, strings.Contains(string(raw), "检索知识库"))
 	}
@@ -683,4 +684,53 @@ func TestTeamProgressReconcilesFailedOriginalOnSameCard(t *testing.T) {
 	f.adapter.ReconcileTeamFiles(ctx, f.msg, f.msg.MessageID, teamCardTaskID, 2, true)
 	require.Empty(t, f.edits)
 	require.Empty(t, f.sends)
+}
+
+func TestTeamProgressAutoModeWithoutDelegationOmitsTeamSection(t *testing.T) {
+	t.Parallel()
+	cfg := im.TeamProgressConfig{
+		TaskID: teamCardTaskID,
+		Policy: im.OctoTeamPolicy{
+			Mode:         types.CollaborationModeAuto,
+			ProgressCard: true,
+			ShowNames:    true,
+			ShowTools:    true,
+		},
+	}
+	card := &progressCard{
+		started: time.Now().Add(-2 * time.Second),
+		message: &im.IncomingMessage{ChatType: im.ChatTypeDirect},
+		team:    newTeamProgress(cfg, time.Now().Add(-2*time.Second)),
+	}
+
+	// Neither active nor completed single-agent auto-mode replies should emit
+	// a spurious "智能体分工 / 多智能体协作" section when 0 sub-agents ran.
+	for _, state := range []string{"reasoning", "completed"} {
+		res, ok := card.renderCard(CardModeCompact, "ping", state, []string{"sandbox:done", "answer"}, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+		require.True(t, ok)
+		raw, err := json.Marshal(res.Payload)
+		require.NoError(t, err)
+		text := string(raw)
+		require.NotContains(t, text, "智能体分工")
+		require.NotContains(t, text, "多智能体协作")
+		require.NotContains(t, text, "查看详情")
+		require.NotContains(t, text, "继续追问")
+		require.NotContains(t, text, teamCardTaskID)
+	}
+
+	// Once real sub-agents are delegated, the team section renders normally.
+	card.ReportTeamProgress(teamCardTaskID, types.ChannelCollaborationStatus{
+		GroupID:  "g-real",
+		Revision: 1,
+		Tasks: []types.ChannelCollaborationTask{
+			{Name: "research_1", Started: true, Status: "running", Phase: "检索资料"},
+		},
+	})
+	delegated, ok := card.renderCard(CardModeCompact, "delegated", "reasoning", nil, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	raw, err := json.Marshal(delegated.Payload)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "智能体分工")
+	require.Contains(t, string(raw), "多智能体协作")
+	require.Contains(t, string(raw), teamCardTaskID)
 }

@@ -120,6 +120,19 @@ func TestProgressUsesSafeActionsAndObservedResults(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "Warning", dFail.StatusTone)
 	require.Contains(t, dFail.StatusLabel, "未成功")
+
+	// Eager sandbox pre-flight ("sandbox:done") must NOT inflate user-facing tool count
+	// or render a fake "工具执行 · 准备独立工作区" section on simple direct replies.
+	dPing, ok := p.renderCard(CardModeCompact, "id", "completed", []string{"sandbox:done", "answer"}, false, false, false, false, false, format.DefaultProgressMaxPayloadBytes, 0)
+	require.True(t, ok)
+	pingRaw, err := json.Marshal(dPing.Payload)
+	require.NoError(t, err)
+	pingText := string(pingRaw)
+	require.Contains(t, pingText, "✓ 已完成")
+	require.NotContains(t, pingText, "1 次工具")
+	require.NotContains(t, pingText, "工具执行")
+	require.NotContains(t, pingText, "准备独立工作区")
+	require.NotContains(t, pingText, "Action.ToggleVisibility")
 }
 
 func TestProgressParentHistoryRespectsToolPolicy(t *testing.T) {

@@ -158,16 +158,10 @@ func (t *teamProgress) applyToCardInput(input *format.ProgressCardInput, state s
 	active := state == "reasoning" || state == "answering"
 	cmdTitle, cmdHint := t.commandHints(state, group)
 
-	// Auto mode before delegation: keep single-agent parent tool timeline while
-	// still surfacing the task ID and native /stop command hints.
+	// Auto mode before any real sub-agent delegation: stay a normal single-agent
+	// card so ordinary direct replies (e.g. "ping") never display a spurious
+	// "智能体分工 / 多智能体协作" section or task control hints.
 	if len(t.Tasks) == 0 && !t.interrupted && t.StopReason != "no_progress" {
-		input.Team = &format.ProgressTeamSection{
-			TaskID:       t.TaskID,
-			Title:        t.title() + " · " + t.TaskID,
-			Tone:         "Accent",
-			CommandTitle: cmdTitle,
-			CommandHint:  cmdHint,
-		}
 		return
 	}
 
