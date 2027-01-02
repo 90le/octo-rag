@@ -119,19 +119,19 @@ func controlMember(
 	requestID string,
 	status types.ChannelCollaborationStatus,
 	control types.ChannelCollaborationControl,
-) string {
+) (string, bool) {
 	const stale = "指令已失效或当前不可操作，请重新查看任务详情。"
 	var match *types.ChannelCollaborationTask
 	for i, t := range status.Tasks {
 		if t.ID != "" && t.RunID != "" && t.ControlAction == c.action && memberSelector(id, t) == c.content {
 			if match != nil {
-				return stale
+				return stale, true
 			}
 			match = &status.Tasks[i]
 		}
 	}
 	if match == nil {
-		return stale
+		return stale, true
 	}
 	var err error
 	if control.ControlWithRequestID != nil && requestID != "" {
@@ -139,17 +139,17 @@ func controlMember(
 	} else if control.Control != nil {
 		err = control.Control(ctx, match.ID, match.RunID, c.action, match.ControlVersion)
 	} else {
-		return stale
+		return stale, true
 	}
 	if err != nil {
-		return stale
+		return stale, true
 	}
 	switch c.action {
 	case "pause":
-		return "已请求暂停该子任务。已开始的操作可能仍在执行。"
+		return "已请求暂停该子任务。已开始的操作可能仍在执行。", false
 	case "resume":
-		return "已提交恢复请求，原任务期限不变。"
+		return "已提交恢复请求，原任务期限不变。", false
 	default:
-		return "已提交该子任务的安全重试请求，请查看任务进度。"
+		return "已提交该子任务的安全重试请求，请查看任务进度。", false
 	}
 }

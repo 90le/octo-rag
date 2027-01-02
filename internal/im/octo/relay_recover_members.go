@@ -512,12 +512,12 @@ func (f *relayChannel) deliverRecoveredAnswerGap(ctx context.Context, plan, snap
 		}
 	} else {
 		answer = "未能在收答时限内取得可核实的产品答复，无法确认本题结论。"
-		if len(missing) > 0 {
-			answer += "\n\n未取得可核实答复：" + strings.Join(missing, "、") + "。"
-		}
 	}
-	if len(missing) > 0 && !strings.Contains(answer, "未取得可核实答复") {
-		answer += "\n\n未取得可核实答复：" + strings.Join(missing, "、") + "。"
+	if len(missing) > 0 {
+		footer := "未取得可核实答复：" + strings.Join(missing, "、") + "。"
+		if !strings.Contains(answer, footer) {
+			answer += "\n\n" + footer
+		}
 	}
 	answer = strings.TrimSpace(answer)
 	if utf8.RuneCountInString(answer) > 2000 {

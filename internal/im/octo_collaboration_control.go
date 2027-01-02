@@ -235,6 +235,7 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 	}
 
 	var reply string
+	var replyRejected bool
 	var followup *octoTeamFollowup
 	switch {
 	case c.nativeSlash && (c.action == teamDetails || c.action == teamStop):
@@ -246,9 +247,9 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		t := liveTeam
 		receipt, ok := b.recentTeam(mapping, c.id)
 		if t != nil && (c.action != teamAsk || !ok) {
-			reply = t.controlTurn(ctx, c, b, scope, policy)
+			reply, replyRejected = t.controlTurn(ctx, c, b, scope, policy)
 		} else if ok {
-			reply, followup = receipt.continueTurn(ctx, c, b, policy)
+			reply, followup, replyRejected = receipt.continueTurn(ctx, c, b, policy)
 		} else if target.Ref != nil && (c.action == teamDetails || c.action == teamStop) {
 			if c.action == teamStop {
 				reply = s.nativeRunCommand(ctx, c, b, scope, policy, mapping)
@@ -265,6 +266,7 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 	}
 	if reply == "" {
 		reply = teamUnavailable
+		replyRejected = true
 	}
 	if enforced && !decision.Replayed && decision.Accepted {
 		action, _ := octoTaskCommandAction(c)
@@ -275,7 +277,7 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 		case action == octoActionList || action == octoActionStatus:
 			_ = s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlApplied, octoOutcomeApplied, decision.ResultVersion, "")
-		case octoCommandReplyRejected(reply):
+		case replyRejected || reply == teamUnavailable:
 			_ = s.completeOctoTaskControl(ctx, b, b.msg.MessageID, action,
 				octoControlRejected, octoOutcomeStale, decision.ResultVersion, "action_rejected")
 		default:
@@ -296,25 +298,25 @@ func (s *Service) handleOctoTeamCommand(ctx context.Context, c octoTeamCommand, 
 
 func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *octoExecutionBinding,
 	scope *ExecutionScope, policy OctoTeamPolicy,
-) string {
+) (string, bool) {
 	if t.room != b.room() {
-		return ""
+		return "", true
 	}
 	owner := b.ownerMatches(t.owner)
 	adminStop := c.action == teamStop && c.id != "" && b.msg.ChatType == ChatTypeGroup &&
 		scope.CanManageScope && t.policy.AllowAdminStop && policy.AllowAdminStop
 	if !owner && !adminStop {
-		return ""
+		return "", true
 	}
 	if t.authorize(ctx) != nil {
-		return ""
+		return "", true
 	}
 	t.mu.Lock()
 	control, status, readUsage := t.control, t.status, t.readUsage
 	if c.action == teamStop {
 		if t.stopping || t.sending {
 			t.mu.Unlock()
-			return "任务正在结束，未重复停止。"
+			return "任务正在结束，未重复停止。", false
 		}
 		t.stopping = true
 		if t.status.StopReason == "" {
@@ -337,9 +339,9 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 			}
 		}
 		if len(status.Tasks) == 0 && c.nativeSlash {
-			return "已请求中止当前回答。已发出的消息无法撤回。"
+			return "已请求中止当前回答。已发出的消息无法撤回。", false
 		}
-		return "NO_REPLY"
+		return "NO_REPLY", false
 	}
 	closing := t.stopping || t.sending
 	t.mu.Unlock()
@@ -348,9 +350,9 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 		usage := teamUsageText(b, directTeamUsage(ctx, b, readUsage))
 		if len(status.Tasks) == 0 && status.StopReason != "no_progress" && c.nativeSlash && !closing {
 			if c.id != "" {
-				return "任务 " + c.id + " 主智能体正在执行，尚未分派子任务。" + usage
+				return "任务 " + c.id + " 主智能体正在执行，尚未分派子任务。" + usage, false
 			}
-			return "主智能体正在执行，尚未分派子任务。" + usage
+			return "主智能体正在执行，尚未分派子任务。" + usage, false
 		}
 		policy.ShowNames = policy.ShowNames && t.policy.ShowNames
 		policy.ShowTools = policy.ShowTools && t.policy.ShowTools
@@ -361,30 +363,30 @@ func (t *octoTeamTurn) controlTurn(ctx context.Context, c octoTeamCommand, b *oc
 		if !closing && control.Revise != nil && status.GroupID != "" {
 			summary += revisionHint(t.id, status)
 		}
-		return summary
+		return summary, false
 	case teamRevise:
 		return t.revise(ctx, c, b)
 	case "pause", "resume", "retry":
 		if closing || control.Control == nil {
-			return teamUnavailable
+			return teamUnavailable, true
 		}
 		return controlMember(ctx, t.id, c, b.msg.MessageID, status, control)
 	case teamAdd:
 		if closing || control.Supplement == nil {
-			return "任务暂时无法接收补充，请查看详情或在完成后继续追问。"
+			return "任务暂时无法接收补充，请查看详情或在完成后继续追问。", true
 		}
 		requestID := c.controlRequestID
 		if requestID == "" {
 			requestID = b.msg.MessageID
 		}
 		if err := control.Supplement(ctx, requestID, c.content); err != nil {
-			return "未能确认补充指令已接收，请查看详情。"
+			return "未能确认补充指令已接收，请查看详情。", true
 		}
-		return "已将补充指令交给主智能体。"
+		return "已将补充指令交给主智能体。", false
 	case teamAsk:
-		return "任务仍在进行，请用「补充指令 " + t.id + " 内容」，或在完成后继续追问。"
+		return "任务仍在进行，请用「补充指令 " + t.id + " 内容」，或在完成后继续追问。", true
 	}
-	return ""
+	return "", true
 }
 
 func directTeamUsage(ctx context.Context, b *octoExecutionBinding, read func(context.Context) *types.CollaborationUsage) *types.CollaborationUsage {
@@ -531,7 +533,7 @@ type octoTeamReplyReader interface {
 
 func (r octoTeamReceipt) continueTurn(ctx context.Context, c octoTeamCommand, b *octoExecutionBinding,
 	policy OctoTeamPolicy,
-) (string, *octoTeamFollowup) {
+) (string, *octoTeamFollowup, bool) {
 	result := r.Result
 	var answer string
 	if r.Pending || (c.action == teamAsk && result == ProcessingCompleted) {
@@ -555,15 +557,15 @@ func (r octoTeamReceipt) continueTurn(ctx context.Context, c octoTeamCommand, b 
 		case ProcessingStopped:
 			end = "已停止"
 		}
-		return TeamProgressSummary(r.ID, r.Status, policy) + "\n" + end + teamUsageText(b, r.Usage), nil
+		return TeamProgressSummary(r.ID, r.Status, policy) + "\n" + end + teamUsageText(b, r.Usage), nil, false
 	case teamAsk:
 		if answer != "" {
 			return "", &octoTeamFollowup{question: c.content, quote: &QuotedMessage{
 				Content: answer, IsBotMessage: true,
-			}}
+			}}, false
 		}
-		return "未能确认原任务已送达，请引用原回复重新提问。", nil
+		return "未能确认原任务已送达，请引用原回复重新提问。", nil, true
 	default:
-		return "任务已结束，未重复执行。", nil
+		return "任务已结束，未重复执行。", nil, true
 	}
 }

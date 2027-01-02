@@ -170,12 +170,13 @@ func (s *Service) nativeRunCommand(ctx context.Context, c octoTeamCommand, b *oc
 		if c.action != teamStop && policy.Mode == types.CollaborationModeOff {
 			return teamUnavailable
 		}
-		return t.controlTurn(ctx, c, b, scope, policy)
+		reply, _ := t.controlTurn(ctx, c, b, scope, policy)
+		return reply
 	}
 	item, found := entries[c.id]
 	if !found {
 		if receipt, ok := b.recentTeam(mapping, c.id); ok && c.action == teamDetails && policy.Mode != types.CollaborationModeOff {
-			text, _ := receipt.continueTurn(ctx, c, b, policy)
+			text, _, _ := receipt.continueTurn(ctx, c, b, policy)
 			return text
 		}
 		if ref, _, exists, available, err := s.findAuthorizedOctoTask(ctx, b, scope, policy, c.id); err == nil && available && exists && ref != nil {

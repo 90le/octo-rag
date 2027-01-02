@@ -628,15 +628,11 @@ func (a *Adapter) runRelayDispatch(ctx context.Context, in relayInput) (handled 
 	if additional {
 		return true, f.collectAdditional(ctx, prior)
 	}
-	newTopic := len(in.Assignments) == 0 && (strings.Contains(original, "新话题") || strings.Contains(original, "重新开始"))
-	if len(in.Assignments) == 1 && in.Assignments[0].Intent == oi.RelayRequest {
-		newTopic = true
-	}
-	// A newly delegated task cannot be blocked by legacy follow-up phrasing.
-	// Context is opt-in and cannot change the authorized recipient.
+	// Topic continuation is explicit via native quote or ContinueTopic.
+	// A newly delegated request never inherits a prior topic.
+	newTopic := len(in.Assignments) == 1 && in.Assignments[0].Intent == oi.RelayRequest
 	continuing := len(in.Assignments) == 1 && in.Assignments[0].ContinueTopic
-	legacyContinuation := len(in.Assignments) == 0 && oi.IsRelayContinuation(input.Question)
-	if !newTopic && (in.Message.Quote != nil || continuing || legacyContinuation) {
+	if !newTopic && (in.Message.Quote != nil || continuing) {
 		selected := ""
 		if len(in.Assignments) == 1 {
 			selected = in.Assignments[0].Target.ID
