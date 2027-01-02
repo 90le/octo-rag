@@ -1,11 +1,12 @@
 import { CHART_TYPES } from './schema.mjs'
 
-const blues = ['#1E5096', '#3578F4', '#0EA5E9', '#253E96', '#042765']
-const semantic = { growth: '#F59E0B', up: '#10B981', down: '#EF4444' }
+// Agency-grade harmonic palettes: Minglue Royal Blue as spine + complementary Teal, Amber Gold, Indigo, Emerald, Coral.
+const editorial = ['#2563EB', '#0D9488', '#D97706', '#4F46E5', '#059669', '#E11D48']
+const semantic = { growth: '#D97706', growthBright: '#F59E0B', up: '#059669', down: '#E11D48', amber: '#D97706', amberSoft: '#FEF3C7', amberInk: '#92400E', navy: '#0B224D' }
 export const PALETTES = {
-  light: { ...semantic, bg: '#FFFFFF', ink: '#042765', muted: '#506480', grid: '#DCE3EE', colors: blues },
-  dark: { ...semantic, bg: '#040F2A', ink: '#FFFFFF', muted: '#CBDBF4', grid: '#496394', colors: ['#3578F4', '#0EA5E9', '#95C5FF', '#6387F9', '#B1E5FF'] },
-  clean: { ...semantic, bg: '#FFFFFF', ink: '#0F2744', muted: '#49617C', grid: '#DCE3EE', colors: ['#0F2744', '#0EA5E9', '#1E5096', '#3578F4', '#253E96'] },
+  light: { ...semantic, bg: '#FFFFFF', ink: '#071A3E', muted: '#526580', grid: '#E2E8F0', dim: '#CBD5E1', colors: editorial },
+  dark: { ...semantic, growth: '#FBBF24', growthBright: '#FCD34D', up: '#34D399', down: '#FB7185', amber: '#FBBF24', amberSoft: '#452C0A', amberInk: '#FDE68A', navy: '#1D4ED8', bg: '#061533', ink: '#FFFFFF', muted: '#C8DBF5', grid: '#2A4370', dim: '#36507D', colors: ['#38BDF8', '#2DD4BF', '#FBBF24', '#818CF8', '#34D399', '#FB7185'] },
+  clean: { ...semantic, bg: '#FFFFFF', ink: '#0F2744', muted: '#4B6079', grid: '#E2E8F0', dim: '#CBD5E1', colors: ['#0F2744', '#0D9488', '#D97706', '#4338CA', '#059669', '#E11D48'] },
 }
 
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({
@@ -147,11 +148,11 @@ function cartesian({ c, rows, series, p, color, focus, axes, w, h }) {
       if (pos || !neg) out += text(x(i),y(pos)-13,value(pos),p.ink)
       if (neg) out += text(x(i),y(neg)+12,value(neg),p.ink)
     } else if (type === 'waterfall') {
-      if (i) out += rule(x(i-1)+bw/2,y(rows[i-1].end),x(i)-bw/2,y(rows[i-1].end),p.muted,'stroke-dasharray="4 4"')
-      out += block(start,end,!start ? color(0) : v<0 ? p.down : p.up)
-      out += text(x(i),y(Math.max(start,end))-13,value(v),p.ink)
+      if (i) out += rule(x(i-1)+bw/2,y(rows[i-1].end),x(i)-bw/2,y(rows[i-1].end),p.muted,'stroke-dasharray="3 3" opacity=".75"')
+      out += block(start,end,!start ? p.navy : v<0 ? p.down : p.up)
+      out += text(x(i),y(Math.max(start,end))-13,(start && v>0 ? '+' : '')+value(v),!start ? p.ink : v<0 ? p.down : p.up,'middle','font-weight="700"')
     } else {
-      out += block(0,v,color(0)) + text(x(i),y(v)+(v<0?12:-13),value(v),p.ink,'middle','class="bar-value"')
+      out += block(0,v,color(0)) + text(x(i),y(v)+(v<0?12:-13),value(v),p.ink,'middle','class="bar-value" font-weight="600"')
     }
   })
   if (combo) {
@@ -163,14 +164,15 @@ function cartesian({ c, rows, series, p, color, focus, axes, w, h }) {
   if (trend || combo) {
     const count = combo ? 1 : Math.max(...rows.map(r => r.values.length))
     for (let j=0; j<count; j++) {
-      const fill = count>1 ? color(j) : c.highlight!=null ? p.grid : combo ? p.growth : color(j)
+      const fill = combo ? p.growth : count>1 ? color(j) : c.highlight!=null ? p.dim : color(j)
       const points = rows.map((r,i) => [x(i),combo ? gy(r.rate) : y(r.values[j] ?? 0)])
-      if (type === 'area') out += `<polygon points="${x(0)},${y(0)} ${points.join(' ')} ${x(rows.length-1)},${y(0)}" fill="${fill}" opacity=".16"/>`
-      out += `<polyline points="${points.join(' ')}" fill="none" stroke="${fill}" stroke-width="3" stroke-linejoin="round"/>`
+      if (type === 'area') out += `<polygon points="${x(0)},${y(0)} ${points.join(' ')} ${x(rows.length-1)},${y(0)}" fill="${fill}" opacity=".14"/>`
+      out += `<polyline points="${points.join(' ')}" fill="none" stroke="${fill}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`
       points.forEach(([cx,cy],i) => {
-        out += dot(cx,cy,4.5,count>1 ? fill : focus(i,fill))
-        if (combo) out += text(cx,cy-15,fmt(rows[i].rate)+'%',p.ink,'middle','class="growth-value"')
-        else if (count === 1) out += text(cx,cy-16,value(rows[i].v),p.ink)
+        const ptColor = combo ? p.growth : count>1 ? fill : focus(i,fill)
+        out += dot(cx,cy,5.5,p.bg)+dot(cx,cy,4,ptColor)
+        if (combo) out += text(cx,cy-15,fmt(rows[i].rate)+'%',p.growth,'middle','class="growth-value" font-weight="700"')
+        else if (count === 1) out += text(cx,cy-16,value(rows[i].v),p.ink,'middle','font-weight="600"')
       })
     }
   }
@@ -211,8 +213,9 @@ function bubblePlot({ c, rows, w, h, p, color, axes, selected }) {
   const free = (box, avoidAxes = false) => box[0]>=3 && box[1]>=3 && box[2]<=w-3 && box[3]<=h-3 &&
     (!avoidAxes || ((box[3]<h/2-4 || box[1]>h/2+4) && (box[2]<w/2-4 || box[0]>w/2+4))) &&
     occupied.every(b => box[2]+3<b[0] || b[2]+3<box[0] || box[3]+3<b[1] || b[3]+3<box[1])
-  const dashed = 'stroke-dasharray="4 4" opacity=".65"'
-  let out = rect(w/2,28,w/2-20,h/2-28,'#3578F4','fill-opacity=".06"')+
+  const dashed = 'stroke-dasharray="4 4" opacity=".55"'
+  let out = rect(w/2,28,w/2-20,h/2-28,'#2563EB','fill-opacity=".07" rx="6"')+
+    rect(20,h/2,w/2-20,h/2-28,'#94A3B8','fill-opacity=".04" rx="6"')+
     rule(w/2,28,w/2,h-28,p.muted,dashed)+rule(20,h/2,w-20,h/2,p.muted,dashed)
   const corners = c.quadrants ?? c.cornerLabels ?? c.quadrantLabels ?? []
   const names = Array.isArray(corners) ? corners : ['tl','tr','bl','br'].map(k => corners[k])
@@ -232,8 +235,11 @@ function bubblePlot({ c, rows, w, h, p, color, axes, selected }) {
     out += text(cx,y,caption,p.muted)
   }
   bubbles.forEach(({x,y,r},i) => {
-    if (halo(i)) out += `<circle class="ml-bubble-halo" cx="${x}" cy="${y}" r="${r+5}" fill="none" stroke="#3578F4" stroke-width="2"/>`
-    out += dot(x,y,r,color(i),'fill-opacity=".82"')
+    if (halo(i)) {
+      out += `<circle class="ml-bubble-halo" cx="${x}" cy="${y}" r="${r+9}" fill="#2563EB" fill-opacity=".08" stroke="none"/>`
+      out += `<circle class="ml-bubble-halo" cx="${x}" cy="${y}" r="${r+5}" fill="none" stroke="${p.growthBright}" stroke-width="2.2"/>`
+    }
+    out += dot(x,y,r,color(i),'fill-opacity=".86"')
   })
   for (const {x,y,r,name} of bubbles) {
     const s = wrap(name,w*.34-20)[0], half = measure(s)/2+5
@@ -393,28 +399,31 @@ export function renderSparkline(values, tone='light', w=84, h=24) {
   w = Math.max(8,num(w))
   h = Math.max(8,num(h))
   const lo = Math.min(...data), range = Math.max(...data)-lo
-  const points = data.map((v,i)=>[3+(w-6)*i/Math.max(1,data.length-1),range ? h-3-(h-6)*(v-lo)/range : h/2])
-  const ink = tone==='dark' ? '#80C7FF' : '#3578F4'
-  return `<svg class="ml-sparkline" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><polyline points="${points.join(' ')}" fill="none" stroke="${ink}" stroke-width="2" stroke-linejoin="round"/>${dot(...points.at(-1),2.5,ink)}</svg>`
+  const points = data.map((v,i)=>[3+(w-6)*i/Math.max(1,data.length-1),range ? h-4-(h-8)*(v-lo)/range : h/2])
+  const rising = data.at(-1) >= data[0]
+  const ink = tone==='dark' ? (rising ? '#38BDF8' : '#FB7185') : (rising ? '#0D9488' : '#E11D48')
+  const area = `${points[0][0]},${h-2} ${points.join(' ')} ${points.at(-1)[0]},${h-2}`
+  return `<svg class="ml-sparkline" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><polygon points="${area}" fill="${ink}" opacity=".14"/><polyline points="${points.join(' ')}" fill="none" stroke="${ink}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>${dot(...points.at(-1),3,ink)}</svg>`
 }
 
 function bulletBars({c,rows,w,h,p,color,axes}) {
-  const left = w*.24, right = w*.76, pitch = (h-16)/rows.length
+  const left = w*.25, right = w*.76, pitch = (h-16)/rows.length
   const limit = Math.max(1,num(c.max),num(c.benchmark?.value),...rows.flatMap(r=>[r.v,num(r.raw?.target),num(r.raw?.max)]))
   const x = (v,max=limit)=>left+clamp(v/max,0,1)*(right-left)
   const maxAt = r=>num(r.raw?.max) || limit
   axes.point = i=>x(rows[i].v,maxAt(rows[i]))
   axes.benchmark = v=>[x(v),6,x(v),h-6]
   return rows.map((r,i)=>{
-    const y = 8+pitch*(i+.5), height = Math.min(pitch*.56,34)
+    const y = 8+pitch*(i+.5), height = Math.min(pitch*.52,30)
     const max = maxAt(r), target = num(r.raw?.target ?? c.benchmark?.value)
     const delta = r.raw?.delta ?? (r.raw?.target!=null ? (r.v>target?'+':'')+fmt(r.v-target) : '')
-    return text(left-12,y,wrap(r.name,left-18)[0],p.ink,'end')+
-      rect(left,y-height/2,right-left,height,p.grid,'rx="2" opacity=".55"')+
-      rect(left,y-height*.28,x(r.v,max)-left,height*.56,color(i),'rx="2"')+
-      rule(x(target,max),y-height*.69,x(target,max),y+height*.69,p.ink,'stroke-width="3"')+
+    const barFill = c.highlight!=null ? color(i) : (i%2===0 ? p.colors[0] : p.colors[1])
+    return text(left-12,y,wrap(r.name,left-18)[0],p.ink,'end','font-weight="600"')+
+      rect(left,y-height/2,right-left,height,p.grid,'rx="5" opacity=".7"')+
+      rect(left,y-height*.32,x(r.v,max)-left,height*.64,barFill,'rx="4"')+
+      rule(x(target,max),y-height*.72,x(target,max),y+height*.72,p.amber,'stroke-width="3" stroke-linecap="round"')+
       text(right+10,y,fmt(r.v)+(c.unit??''),p.ink,'start','font-weight="700"')+
-      text(w-6,y,delta,String(delta).startsWith('-')?p.down:p.up,'end')
+      text(w-6,y,delta,String(delta).startsWith('-')?p.down:p.up,'end','font-weight="700"')
   }).join('')
 }
 
@@ -482,7 +491,7 @@ function schedule({c,w,h,p,color,axes}) {
       const caption = [b.label ?? (lane.bars ? b.title : ''),b.owner,b.status].filter(Boolean).join(' · ')
       out += `<g><title>${esc(caption)}</title>`
       if (b.milestone) {
-        const mx = bx+width/2, r = Math.min(9,size/4)
+        const mx = bx+width/2, r = Math.min(10,size/3.6)
         const mainText = b.label ?? (lane.bars ? b.title : '') ?? caption
         const subText = [b.owner,b.status].filter(Boolean).join(' · ')
         const maxW = Math.min(220,Math.max(width+80,dx*1.5))
@@ -490,12 +499,13 @@ function schedule({c,w,h,p,color,axes}) {
         const subLine = subText ? wrap(subText,maxW)[0] : ''
         const half = Math.max(measure(mainLine),measure(subLine))/2+8
         const lx = clamp(mx,left+half,w-half-6)
-        out += `<path d="M${mx} ${cy-r-8} l${r} ${r} -${r} ${r} -${r} -${r} Z" fill="${color(i)}"/>`+
+        out += `<path d="M${mx} ${cy-r-8} l${r} ${r} -${r} ${r} -${r} -${r} Z" fill="${p.growthBright}" stroke="${p.amber}" stroke-width="1.5"/>`+
           text(lx,cy+11,mainLine,p.ink,'middle','font-weight="700"')+
           (subLine ? text(lx,cy+27,subLine,p.muted,'middle','font-size="11"') : '')
       } else {
-        out += rect(bx,cy-size/2,width,size,color(i),'rx="2"')+
-          text(bx+width/2,cy,wrap(caption,width-10)[0],['#CBD5E1','#95C5FF','#B1E5FF','#0EA5E9'].includes(color(i))?'#042765':'#FFFFFF')
+        const laneFill = c.highlight!=null ? color(i) : p.colors[i % 4]
+        out += rect(bx,cy-size/2,width,size,laneFill,'rx="6"')+
+          text(bx+width/2,cy,wrap(caption,width-12)[0],['#CBD5E1','#95C5FF','#B1E5FF','#FBBF24','#2DD4BF'].includes(laneFill)?'#071A3E':'#FFFFFF','middle','font-weight="600"')
       }
       out += '</g>'
     }
@@ -509,23 +519,25 @@ function annotations(c,axes,p,w,h,top,count) {
   if (c.callout) {
     const at = v=>clamp(axes.point(clamp(Math.round(num(v)),0,Math.max(0,count-1))),8,w-8)
     const a = at(c.callout.from), b = at(c.callout.to)
-    const caption = wrap(c.callout.label ?? '',w-28)[0], half = measure(caption)/2+10
-    out += `<path class="ml-callout" d="M${a} 31 V23 H${b} V31" stroke="${p.ink}" stroke-width="1.6" fill="none"/>`+
-      text(clamp((a+b)/2,half,w-half),10,caption,p.ink,'middle','font-weight="700" class="callout-label"')
+    const caption = wrap(c.callout.label ?? '',w-28)[0], half = measure(caption)/2+12
+    const cx = clamp((a+b)/2,half+2,w-half-2)
+    out += `<path class="ml-callout" d="M${a} 31 V24 H${b} V31" stroke="${p.amber}" stroke-width="1.8" fill="none"/>`+
+      rect(cx-half+2,1,half*2-4,20,p.amberSoft,`rx="10" stroke="${p.amber}" stroke-width="1"`)+
+      text(cx,11,caption,p.amberInk,'middle','font-weight="700" class="callout-label"')
   }
   if (c.benchmark) {
     const v = num(c.benchmark.value)
     const [x,y,x2,y2] = axes.benchmark(v)
     const caption = c.benchmark.label ?? fmt(v)
-    const dash = 'stroke-dasharray="5 4" stroke-width="1.5"'
-    out += rule(x,y+top,x2,y2+top,p.muted,dash+' class="ml-benchmark" opacity=".8"')
+    const dash = 'stroke-dasharray="5 4" stroke-width="1.6"'
+    out += rule(x,y+top,x2,y2+top,p.amber,dash+' class="ml-benchmark" opacity=".88"')
     if (axes.endLabel) {
       const start = w-axes.endLabel
-      out += rule(start,y+top,start+12,y+top,p.muted,dash)+
-        text(start+16,y+top,wrap(caption,axes.endLabel-18)[0],p.muted,'start','class="benchmark-label"')
+      out += rule(start,y+top,start+12,y+top,p.amber,dash)+
+        text(start+16,y+top,wrap(caption,axes.endLabel-18)[0],p.amberInk,'start','font-weight="600" class="benchmark-label"')
     } else {
-      out += rule(8,top-12,32,top-12,p.muted,dash)+
-        text(39,top-12,wrap(caption,w-55)[0],p.muted,'start','class="benchmark-label"')
+      out += rule(8,top-12,32,top-12,p.amber,dash)+
+        text(39,top-12,wrap(caption,w-55)[0],p.amberInk,'start','font-weight="600" class="benchmark-label"')
     }
   }
   return out

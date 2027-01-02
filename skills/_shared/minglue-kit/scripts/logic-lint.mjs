@@ -2,11 +2,11 @@ import { DECK_TYPES, inferDensity, inferRole } from './schema.mjs'
 
 const advice = {
   WEAK_ACTION_TITLE:'用含判断、行动或数字的标题概括本页结论。',
-  FLAT_DENSITY_RHYTHM:'在连续分析页之间安排一页核心结论或视觉案例，调整阅读节奏。',
-  LAYOUT_STREAK:'相邻页采用不同版式，突出论证的推进。',
-  NO_VISUAL_IMAGERY:'在封面、案例或产品页加入实景图、产品截图或明确的配图位。',
+  FLAT_DENSITY_RHYTHM:'在连续分析页之间安排一页核心结论或视觉冲击页，拉开疏密节奏。',
+  LAYOUT_STREAK:'相邻页采用不同版式与构图骨架，突出论证推进。',
+  NO_VISUAL_IMAGERY:'整套演示缺少图表、信息图或视觉图表达，建议把关键论据升级为数据图、架构/生态图或按需配图。',
   MISSING_PROOF_FOOTER:'补充关键结论、行动建议或数据来源。',
-  UNVARIED_CHARTS:'按比较、趋势或目标达成等问题选择不同图表。',
+  UNVARIED_CHARTS:'按比较、趋势或目标达成等问题选择不同图表，避免全篇单一柱图。',
 }
 function weakTitle(value) {
   const title = String(value ?? '').trim()
@@ -72,7 +72,8 @@ export function lintDeckLogic(spec) {
   })
   visualCoverage.chartTypes = [...types]
   if (slides.length>=6 && (densities.size===1 || flat)) issue('FLAT_DENSITY_RHYTHM')
-  if (slides.length>=8 && !visualCoverage.imageCount && !visualCoverage.imageSlotCount) issue('NO_VISUAL_IMAGERY')
+  const hasDiagramLayout = slides.some(s => ['architecture','ecosystem_hub','roadmap_gantt','pyramid','org_tree','process_chevron','bento','executive_dashboard'].includes(s.layout))
+  if (slides.length>=8 && !visualCoverage.imageCount && !visualCoverage.imageSlotCount && !visualCoverage.chartCount && !hasDiagramLayout) issue('NO_VISUAL_IMAGERY')
   if (visualCoverage.chartCount>=4 && types.size===1) issue('UNVARIED_CHARTS',null,'info')
   const recommendations = [...new Set(issues.map(i=>i.message))]
   const score = Math.max(0,100-issues.reduce((n,i)=>n+(i.severity==='warn'?5:2),0))

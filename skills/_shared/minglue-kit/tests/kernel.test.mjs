@@ -79,7 +79,7 @@ test('verified brand packs and all 90 icon lookups work in repo-relative paths',
     assert.ok(slidesHtml.includes(creditLight))
     assert.match(slidesHtml,/A&amp;B &lt;3/)
     assert.match(slidesHtml,/ml-long/)
-    assert.doesNotMatch(css,/transition:\s*all|linear-gradient|box-shadow|li::?before/)
+    assert.doesNotMatch(css,/transition:\s*all|li::?before/)
     assert.match(css,/prefers-reduced-motion/)
     if (!clean) {
       assert.ok(slidesHtml.includes(coverArtwork))
@@ -393,7 +393,9 @@ test('logic audit flags all six patterns, counts nested evidence, and never bloc
   assert.equal(audit.deckType,spec.deckType)
   assert.ok(audit.score>=0 && audit.score<100)
   assert.deepEqual(new Set(audit.issues.map(i=>i.code)),new Set(['WEAK_ACTION_TITLE','FLAT_DENSITY_RHYTHM','LAYOUT_STREAK',
-    'NO_VISUAL_IMAGERY','MISSING_PROOF_FOOTER','UNVARIED_CHARTS']))
+    'MISSING_PROOF_FOOTER','UNVARIED_CHARTS']))
+  const textOnly = kit.lintDeckLogic({slides:Array.from({length:8},(_,i)=>({layout:'pillars',title:`结论 ${i+1} 增长 10%`,items:[{title:'要点'}]}))})
+  assert.ok(textOnly.issues.some(i=>i.code==='NO_VISUAL_IMAGERY'))
   assert.equal(audit.visualCoverage.chartCount,8)
   assert.equal(audit.issues.filter(i=>i.code==='WEAK_ACTION_TITLE').length,8)
   assert.equal(kit.renderSlidesDocument(spec).slideIds.length,8)
@@ -454,7 +456,7 @@ test('annotation geometry, focal colors, clamped viewBoxes and sparkline bounds'
     }
   }
   assert.match(kit.bar(chart('bar')),/rx="2"/)
-  assert.match(kit.quadrant(chart('quadrant')),/fill="#3578F4" fill-opacity=".06"/)
+  assert.match(kit.quadrant(chart('quadrant')),/fill-opacity=".0[67]"/)
   assert.match(kit.quadrant(chart('quadrant')),/ml-bubble-halo/)
   assert.match(kit.gantt({periods,tasks:[{name:'启动',start:0,end:2,group:'增长'}]}),/增长 · 启动/)
   for (const data of [[1],[4,4],[-5,3,0]]) {

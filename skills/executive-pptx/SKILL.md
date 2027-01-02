@@ -10,20 +10,20 @@ description: 制作明略 2026 或中性咨询风格的原生可编辑宽屏 Pow
 
 ## 第一步 · 叙事逻辑与 5 套剧本选型
 
-根字段写 `title`、`deckType`、`profile`、`credit` 和非空 `slides`。按听众最后要回答的问题选 `deckType`。
+根字段写 `title`、`deckType`、`profile`、`palette`、`credit` 和非空 `slides`。按听众最后要回答的问题选 `deckType`。
 
 | 剧本 | 叙事顺序 |
 |---|---|
 | executive-decision | 要批什么 → 不行动的代价 → 方案取舍 → 收益与风险 → 请批资源和期限 |
-| client-proposal | 客户痛点 → 成功标准 → 方案如何奏效 → 同类案例 → 试点范围与验收 |
+| client-proposal | 客户痛点 → 破局主张与新旧范式对比 → 量化提效拆解 → 标杆案例 → 架构/生态 → 落地路线与试点 |
 | business-review | 目标差距 → 差距来自哪里 → 哪些动作有效 → 纠偏措施 → 负责人和复盘日 |
 | product-keynote | 用户困境 → 新体验 → 场景演示 → 可量化收益 → 邀请试用 |
 | deep-research | 核心问题 → 样本与方法 → 发现 → 反例和局限 → 决策含义 |
 
 **Action Title 法则**　先只读全部内容页标题，连起来必须是一段有力、完整的商业故事。禁止用“背景”“架构”“总结”等空泛名词作标题。
-例如“成交落后源于试用流失” → “首周辅导缩小了试点差距” → “建议先在高流失渠道扩试”。每页只证明一个判断，缺证据就标明假设。
-每页写 `layout`、`title`，可加唯一 `id`、`subtitle`、`tone`（light / dark）、`source`、`notes`。备注随文件交付，勿写私密信息。
-默认明略 2026 `zh-light`，另有 `zh-dark`、`en-light`、`en-dark`、无明略字标的 `executive-clean`。
+每页只证明一个判断，缺证据就标明假设。每页写 `layout`、`title`，可加唯一 `id`、`subtitle`、`tone`（light / dark）、`source`、`notes`。备注随文件交付，勿写私密信息。
+**封面与尾页铁律**　封面与尾页默认保持官方全出血明略 2026 蓝底大线稿（`cover` 默认 `minglue-classic`、`closing` 默认官方尾页），严禁在封面/尾页硬塞空配图框！
+**打破单调色板**　`profile` 默认 `zh-light`（另有 `zh-dark`、`en-light`、`en-dark`、无明略字标的 `executive-clean`）；同时按主题气质选 `palette`：`minglue-editorial`（默认：明略蓝主轴 + 极光青 + 琥珀金 + 靛蓝 + 翠绿/珊瑚语义，瓷白/纯白/深蓝交替）、`minglue-vivid`（科技发布）、`minglue-warm`（金融/咨询暖调）、`executive-clean`（中性顶级咨询）。每 5–7 页可穿插 1 页 `tone:"dark"` 深蓝转折页拉开视觉节奏！
 **硬规则**　默认 `credit: true`，左下保留业问署名。仅用户明确要求隐藏业问署名时才可设 `"credit":false`，中性主题也遵守。
 
 ## 第二步 · 疏密节奏铁律
@@ -35,21 +35,14 @@ description: 制作明略 2026 或中性咨询风格的原生可编辑宽屏 Pow
 - 主动交替三档，避免连续四页同密度、相邻重复同一非 Bento 版式。禁止全篇松散空洞的均分卡片。
 - `soWhat` 可写一句行动建议或 `{title,description}`。删掉标题上方无意义的标签，只给真实变化或状态加标记。
 
-## 第三步 · 四级智能配图与 imageSlot 预留位
+## 第三步 · 按需配图与定制图形原则（严禁硬配图/硬留占位框）
 
-1. 并行检索论据与 `search_knowledge(asset_type="image")`。用原始句柄并行 `read_file(path=原句柄, detail="brief")`，优先拿真实产品截图、现场照和图表素材。
-2. 当前会话已连接且获准使用生图 MCP 或生图技能时，按需生成 1–2 张与明略蓝或主题统一的插图，保存至 `/workspace/assets/`。明确标为示意图，勿冒充实拍。
-3. 表达结构、关系或时间时，优先选带纵向治理柱的 `architecture`、辐射连线的 `ecosystem_hub`、泳道甘特 `roadmap_gantt`。
-4. 缺合适实图时，给 `split-photo` 封面、标杆案例现场、产品实拍、团队或客户 Logo 墙、Bento 视觉格主动留可编辑 `imageSlot`，不要用文字填满画面。
-
-```json
-{"imageSlot":{"subject":"门店自助终端操作现场","guidance":"横向实拍，保留操作屏和双手，隐去顾客信息","ratio":"16:9","category":"scene"}}
-```
-
-写清主体、构图建议和宽高比。`category` 可选 photo、product-ui、team、logo-wall、diagram、scene。
-已有实图用 `imagePath` 或 `screenshotPath`，只填会话 input 或 assets 目录的真实绝对路径。限 PNG/JPEG/GIF/WebP、每张 ≤12 MiB，禁路径回退和符号链接。
-正文和来源禁写句柄或沙箱地址。截图用 contain 保全界面，实拍可用 cover。不得虚构客户、证言或数据。
-PowerPoint / WPS 中按虚线框尺寸裁剪并对齐照片，再删除独立提示文本与边框。标识、背景和截图保留为图片。
+- **默认不硬放 `imageSlot` 占位框**：绝不为了展示功能而强行留白或硬塞“待补配图”框，避免文稿像半成品！没有实图时，优先用 `thesis_hero`（右侧深蓝大数字矩阵）、`comparison`（珊瑚痛点 vs 蓝青破局）、`case_showcase`（三列色标案例板）、多色信息图或 Bento 自定义 `svg` 呈现完整成品感。
+- **只在真正需要时配图或留位**：
+  1. **用户提供了图片材料，或知识库确有高清强相关实图**：并行 `search_knowledge(asset_type="image")` + `read_file(path=原句柄, detail="brief")`，将真实截图/现场图填入 `imagePath` / `screenshotPath`（只填 input 或 assets 真实绝对路径，≤12 MiB，禁句柄与符号链接）。
+  2. **用户明确要求预留配图位，或特定页面待用户自贴实拍/团队照/客户 Logo**：才在对应页或 Bento 格放可编辑 `imageSlot`（写清 `subject`、`guidance`、`ratio`、`category`）。在 PowerPoint / WPS 中导出为原生虚线占位框与可编辑说明，按框替换照片即可。
+  3. **会话已连接且获准生图 MCP/工具且主题确实需要概念插画**：按需生成 1–2 张与配色统一的图存 `/workspace/assets/` 并标明示意。
+  4. **突破模板边界的定制图示**：需要飞轮、韦恩图、漏斗闭环或业务示意图时，在 `bento` 格中用 `kind:"svg"` 直接嵌入纯净离线 `<svg>`，继承全套配色与原生矢量导出！
 
 ## 第四步 · 麦肯锡图表法则
 
@@ -71,13 +64,12 @@ PowerPoint / WPS 中按虚线框尺寸裁剪并对齐照片，再删除独立提
 以下为示例数据，交付前替换为核实后的业务证据。
 
 ```json
-{"title":"试点复盘","deckType":"business-review","profile":"zh-light","credit":true,"slides":[
-  {"layout":"cover","density":"impact","title":"试点复盘","variant":"split-photo",
-   "imageSlot":{"subject":"试点门店全景","guidance":"竖构图，保留入口动线","ratio":"3:4","category":"scene"}},
+{"title":"试点复盘","deckType":"business-review","profile":"zh-light","palette":"minglue-editorial","credit":true,"slides":[
+  {"layout":"cover","density":"impact","title":"试点复盘","subtitle":"量化验证渠道增量与预算重配空间","presenter":"项目组"},
   {"layout":"bento","density":"dense","title":"试点成交增加一半，但乙店仍差两单","zones":[
-    {"kind":"kpi_strip","col":[1,12],"row":[1,2],"items":[{"label":"成交","value":18,"unit":"单","delta":"+50%","sparkline":[12,14,18]},{"label":"目标","value":20,"unit":"单"}]},
-    {"kind":"chart","col":[1,7],"row":[3,4],"chart":{"type":"bar","labels":["基期","试点期"],"data":[12,18],"highlight":1,"unit":"单"}},
-    {"kind":"table","col":[8,5],"row":[3,4],"headers":["门店","成交","目标"],"rows":[["甲",10,10],["乙",8,10]]}
+    {"kind":"kpi_strip","col":[1,12],"row":[1,1],"items":[{"label":"成交","value":18,"unit":"单","delta":"+50%","sparkline":[12,14,18]},{"label":"目标","value":20,"unit":"单"}]},
+    {"kind":"chart","col":[1,7],"row":[2,5],"chart":{"type":"bar","labels":["基期","试点期"],"data":[12,18],"highlight":1,"unit":"单"}},
+    {"kind":"table","col":[8,5],"row":[2,5],"headers":["门店","成交","目标"],"rows":[["甲",10,10],["乙",8,10]]}
   ],"soWhat":"优先复核乙店未成交原因，再决定是否扩围。","source":"示例数据，同期各七天"}
 ]}
 ```
@@ -86,8 +78,8 @@ PowerPoint / WPS 中按虚线框尺寸裁剪并对齐照片，再删除独立提
 |---|---|
 | kpi_strip | items 数组，2–5 个指标，可加 progress（0–100）、sparkline 数组 |
 | chart / image | chart 对象 / imagePath、fit、caption、frame（device / browser / plain） |
-| image_slot / logo_wall | imageSlot 对象 / items 数组含 name、imagePath、subtitle，columns 3–6 |
-| table | headers、rows，单元格可写 {text,status,bar,harvey,bold}，bar 0–100，harvey 0–4 |
+| image_slot / logo_wall | imageSlot 对象（仅需留位时） / items 数组含 name、imagePath、subtitle，columns 3–6 |
+| table / svg | headers、rows（单元格可含 status/bar/harvey/bold） / svg 定制离线矢量图代码 |
 | thesis_list / diagram | items 数组，前者 columns 1 或 2，后者 variant 选 flow / layers / hub |
 | callout / quote | value、unit、title、description、delta、bullets / quote、author、role、avatarPath |
 

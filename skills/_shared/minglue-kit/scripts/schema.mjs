@@ -16,8 +16,9 @@ export const PROFILES = Object.freeze(['zh-light', 'zh-dark', 'en-light', 'en-da
 
 export const DECK_TYPES = Object.freeze(['executive-decision', 'client-proposal', 'business-review', 'product-keynote', 'deep-research'])
 export const DENSITIES = Object.freeze(['impact', 'balanced', 'dense'])
+export const PALETTE_MODES = Object.freeze(['minglue-editorial', 'minglue-vivid', 'minglue-warm', 'executive-clean'])
 const surfaces = ['plain','tint','navy','accent','outline','bleed']
-const kinds = ['kpi_strip','chart','image','image_slot','table','thesis_list','callout','quote','diagram','logo_wall']
+const kinds = ['kpi_strip','chart','image','image_slot','table','thesis_list','callout','quote','diagram','logo_wall','svg']
 const categories = ['photo','product-ui','team','logo-wall','diagram','scene']
 const record = v => v && typeof v === 'object' && !Array.isArray(v)
 
@@ -118,6 +119,8 @@ export function normalizeSpec(rawSpec) {
   spec.deckType ??= DECK_TYPES[0]
   if (!DECK_TYPES.includes(spec.deckType)) errors.push('Unknown deckType.')
   spec.profile ??= 'zh-light'
+  spec.palette ??= spec.profile === 'executive-clean' ? 'executive-clean' : 'minglue-editorial'
+  if (!PALETTE_MODES.includes(spec.palette)) errors.push(`Unknown palette. Choose ${PALETTE_MODES.join(', ')}.`)
   spec.credit = spec.credit !== false
   spec.reveal = spec.reveal === true
   if (!PROFILES.includes(spec.profile)) errors.push(`Unknown profile. Choose ${PROFILES.join(', ')}.`)
