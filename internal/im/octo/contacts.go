@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -16,8 +17,9 @@ import (
 )
 
 const (
-	profileCacheTTL        = 5 * time.Minute
-	profileCacheMaxEntries = 512
+	profileCacheTTL         = 5 * time.Minute
+	profileCacheNegativeTTL = 2 * time.Minute
+	profileCacheMaxEntries  = 512
 )
 
 type octoUserProfile struct {
@@ -32,29 +34,48 @@ func (a *Adapter) profileClock() time.Time {
 	return time.Now()
 }
 
-func (a *Adapter) getCachedProfile(uid string) (string, bool) {
+func (a *Adapter) getCachedProfileEntry(uid string) (string, bool, bool) {
 	if a == nil || uid == "" {
-		return "", false
+		return "", false, false
 	}
 	now := a.profileClock()
 	a.profileMu.Lock()
 	defer a.profileMu.Unlock()
 	entry, ok := a.profileCache[uid]
 	if !ok {
-		return "", false
+		return "", false, false
 	}
 	if !now.Before(entry.expiresAt) {
 		delete(a.profileCache, uid)
-		return "", false
+		return "", false, false
 	}
 	entry.lastUsed = now
 	a.profileCache[uid] = entry
-	return entry.name, true
+	return entry.name, entry.missing, true
+}
+
+func (a *Adapter) getCachedProfile(uid string) (string, bool) {
+	name, _, ok := a.getCachedProfileEntry(uid)
+	return name, ok
 }
 
 func (a *Adapter) setCachedProfile(uid, name string) {
+	a.setCachedProfileEntry(uid, safeDisplayName(name), false, profileCacheTTL)
+}
+
+func (a *Adapter) setCachedProfileMissing(uid string, ttl time.Duration) {
+	if ttl <= 0 {
+		ttl = profileCacheNegativeTTL
+	}
+	a.setCachedProfileEntry(uid, "", true, ttl)
+}
+
+func (a *Adapter) setCachedProfileEntry(uid, name string, missing bool, ttl time.Duration) {
 	if a == nil || uid == "" {
 		return
+	}
+	if ttl <= 0 {
+		ttl = profileCacheTTL
 	}
 	now := a.profileClock()
 	a.profileMu.Lock()
@@ -82,8 +103,9 @@ func (a *Adapter) setCachedProfile(uid, name string) {
 		}
 	}
 	a.profileCache[uid] = cachedOctoProfile{
-		name:      safeDisplayName(name),
-		expiresAt: now.Add(profileCacheTTL),
+		name:      name,
+		missing:   missing,
+		expiresAt: now.Add(ttl),
 		lastUsed:  now,
 	}
 }
@@ -133,8 +155,10 @@ func (a *Adapter) resolveOctoUsers(ctx context.Context, uids []string) map[strin
 		if uid == "" {
 			continue
 		}
-		if name, ok := a.getCachedProfile(uid); ok {
-			resolved[uid] = name
+		if name, isMissing, ok := a.getCachedProfileEntry(uid); ok {
+			if !isMissing {
+				resolved[uid] = name
+			}
 			continue
 		}
 		if !seenMissing[uid] {
@@ -159,12 +183,53 @@ func (a *Adapter) resolveOctoUsers(ctx context.Context, uids []string) map[strin
 			return resolved
 		}
 	}
-	for _, uid := range missing {
+	if ctx.Err() != nil {
+		return resolved
+	}
+	if len(missing) == 1 {
+		uid := missing[0]
 		var user octoUserProfile
 		if a.api.request(ctx, http.MethodGet, "/v1/bot/user/info?uid="+url.QueryEscape(uid), nil, &user) == nil && user.UID == uid {
 			name := safeDisplayName(user.Name)
 			a.setCachedProfile(uid, name)
 			resolved[uid] = name
+		}
+		return resolved
+	}
+	type singleResult struct {
+		uid   string
+		name  string
+		found bool
+	}
+	results := make([]singleResult, len(missing))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+fallbackLoop:
+	for i, uid := range missing {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break fallbackLoop
+		}
+		wg.Add(1)
+		go func(idx int, targetUID string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			var user octoUserProfile
+			if a.api.request(ctx, http.MethodGet, "/v1/bot/user/info?uid="+url.QueryEscape(targetUID), nil, &user) == nil && user.UID == targetUID {
+				name := safeDisplayName(user.Name)
+				a.setCachedProfile(targetUID, name)
+				results[idx] = singleResult{uid: targetUID, name: name, found: true}
+			}
+		}(i, uid)
+	}
+	wg.Wait()
+	for _, r := range results {
+		if r.found {
+			resolved[r.uid] = r.name
 		}
 	}
 	return resolved

@@ -34,6 +34,7 @@ const Platform im.Platform = "octo"
 
 type cachedOctoProfile struct {
 	name      string
+	missing   bool
 	expiresAt time.Time
 	lastUsed  time.Time
 }
