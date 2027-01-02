@@ -36,8 +36,8 @@ type externalFileSelection struct {
 }
 
 func externalOriginalNameAllowed(q, name string) bool {
-	if teamFileNameAllowed(q, name) {
-		return true
+	if teamFileNameAllowed(name) {
+		return !types.HasNamedArtifact(q) || types.MentionsArtifactName(q, name)
 	}
 	if !slices.Contains([]string{".json", ".tsv", ".doc", ".xls", ".ppt"}, strings.ToLower(path.Ext(name))) || len(name) > 255 || name != strings.TrimSpace(name) || path.Base(name) != name || imTemporaryArtifact(name) {
 		return false

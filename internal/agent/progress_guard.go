@@ -800,6 +800,7 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 	roundDocSearchAdvanced := false
 	roundNonSearchAdvanced := false
 	roundVerifiedEvidence := false
+	roundMissed := false
 	for _, call := range calls {
 		if call.Name == "" || call.Result == nil || call.Result.Suspend != nil {
 			continue
@@ -812,7 +813,9 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 		if g.blocked[key] {
 			if isDocSearch {
 				roundDocSearch = true
-				g.unproductiveSearchCalls++
+				if call.Result.Success {
+					g.unproductiveSearchCalls++
+				}
 			}
 			skipped++
 			continue
@@ -841,13 +844,22 @@ func (g *progressGuard) observe(calls []types.ToolCall) (notice string, hold boo
 			} else {
 				roundNonSearchAdvanced = true
 			}
-			g.misses = 0
 			changed = true
 			continue
 		}
-		if isDocSearch {
+		if isDocSearch && call.Result.Success {
 			g.unproductiveSearchCalls++
 		}
+		roundMissed = true
+	}
+	if changed {
+		// At least one call in this round produced new evidence/progress;
+		// sibling failures inside the same parallel batch must not penalize or
+		// abort the conversation.
+		g.misses = 0
+	} else if roundMissed {
+		// Charge at most one miss per unproductive round so a parallel batch of
+		// failing tool calls never burns the entire streak in a single round.
 		g.misses++
 		switch {
 		case len(g.blocked) > 0 && g.misses >= 5:

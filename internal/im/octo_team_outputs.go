@@ -35,31 +35,16 @@ func teamReceiptLabel(state string) string {
 	}
 }
 
-// An explicit per-member file request authorizes the parent to export final
-// results. It never turns an ordinary team answer into a file or a child grant.
-func wantsTeamOutputs(text string) bool {
-	if !types.WantsExplicitFileSend(text) {
-		return false
-	}
-	for _, token := range []string{"合并成", "汇总成", "汇总为", "合并为", "只发一份", "一份总报告", "不要分别", "不分别"} {
-		if strings.Contains(text, token) {
-			return false
+// hasChannelOutputFiles reports whether any verified child run actually
+// persisted deliverable file artifacts. Delivery is driven strictly by real
+// persisted child artifacts rather than guessing user intent from prompt keywords.
+func hasChannelOutputFiles(outputs []appservice.ChannelTaskOutput) bool {
+	for _, output := range outputs {
+		if len(output.Files) > 0 {
+			return true
 		}
 	}
-	member, each := false, false
-	for _, token := range []string{"子任务", "子智能体", "子代理", "智能体", "成员", "专家", "每人", "每路", "每组"} {
-		if strings.Contains(text, token) {
-			member = true
-			break
-		}
-	}
-	for _, token := range []string{"每个", "每位", "每人", "每路", "每组", "分别", "各自", "各一", "所有", "全部", "逐个"} {
-		if strings.Contains(text, token) {
-			each = true
-			break
-		}
-	}
-	return member && each
+	return false
 }
 
 func (t *octoTeamTurn) mayExport(ctx context.Context) bool {
@@ -68,34 +53,7 @@ func (t *octoTeamTurn) mayExport(ctx context.Context) bool {
 	return ctx.Err() == nil && !t.stopping && !t.sending && !t.failed
 }
 
-// Only persisted child references and the final, redacted text are eligible.
-// Never interpret a path, URL or attachment command from a model's prose.
-func teamTextResult(question, text string) (string, []byte) {
-	question = strings.ToLower(question)
-	if imBareSandboxLink.MatchString(text) || strings.Contains(text, "resource://") || strings.Contains(text, "/workspace/") {
-		return "", nil
-	}
-	name := "协作报告.md"
-	if strings.Contains(question, "txt") || strings.Contains(question, "纯文本") {
-		name = "协作报告.txt"
-	}
-	for _, format := range []string{"ppt", "word", "pdf", "excel", "docx", "xlsx", "csv", "zip", "html", "图片", "幻灯片", "表格文件"} {
-		if strings.Contains(question, format) {
-			return "", nil
-		}
-	}
-	if types.HasNamedArtifact(question) && !types.MentionsArtifactName(question, name) {
-		return "", nil
-	}
-	text, _ = types.RedactSensitive(stripIMCitationTags(StripThinkBlocks(text)))
-	text = strings.TrimSpace(text)
-	if text == "" || len(text) > 1<<20 {
-		return "", nil
-	}
-	return name, []byte(text)
-}
-
-func teamFileNameAllowed(question, name string) bool {
+func teamFileNameAllowed(name string) bool {
 	if path.Base(name) != name || name != strings.TrimSpace(name) || len(name) > 255 || imTemporaryArtifact(name) {
 		return false
 	}
@@ -103,9 +61,6 @@ func teamFileNameAllowed(question, name string) bool {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" ._-（）()", r) {
 			return false
 		}
-	}
-	if types.HasNamedArtifact(question) && !types.MentionsArtifactName(question, name) {
-		return false
 	}
 	switch strings.ToLower(path.Ext(name)) {
 	case ".md", ".txt", ".csv", ".xlsx", ".docx", ".pptx", ".pdf", ".png", ".jpg", ".jpeg", ".webp":
@@ -127,14 +82,17 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	if team == nil || b == nil || stage == nil || msg == nil || msg.IsFallback || msg.Role != "assistant" || msg.SessionID != b.sessionID || msg.ID == "" || len(msg.Artifacts) != 0 || !team.mayExport(ctx) {
 		return "", false
 	}
-	question := imQuestionText(&b.msg)
-	if !wantsTeamOutputs(question) {
+	if st != nil && (st.prohibitFileDelivery || st.privateOriginalTurn) {
 		return "", false
 	}
 	stage.mu.Lock()
 	occupied := len(stage.files) > 0 || len(stage.attempted) > 0 || stage.message.ID != msg.ID || stage.message.SessionID != msg.SessionID
 	stage.mu.Unlock()
 	if occupied {
+		return "", false
+	}
+	outputs, err := appservice.ReadChannelTaskOutputs(ctx, s.db, msg.SessionID, msg.ID)
+	if err != nil || !hasChannelOutputFiles(outputs) {
 		return "", false
 	}
 	plan, planErr := currentTeamPlan(ctx)
@@ -159,10 +117,6 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	collector, ok := s.artifactCollector.(*appservice.ArtifactCollector)
 	sender, canSend := b.adapter.(generatedFileSender)
 	if !ok || !canSend || team.authorize == nil {
-		return unavailable()
-	}
-	outputs, err := appservice.ReadChannelTaskOutputs(ctx, s.db, msg.SessionID, msg.ID)
-	if err != nil || len(outputs) == 0 {
 		return unavailable()
 	}
 	check := func(c context.Context) error {
@@ -195,31 +149,19 @@ func (s *Service) deliverTeamOutputs(ctx context.Context, msg *types.Message) (s
 	validate := port.ValidateFileDeliveryAuthority
 	maxAttachBytes := effectiveIMAttachmentBytes(call)
 	for _, output := range outputs {
-		for j := 0; j < max(1, len(output.Files)); j++ {
+		for j, source := range output.Files {
 			if len(files) >= maxDirectIMArtifactFiles || validate(call) != nil {
 				missing = true
 				break
 			}
-			var data []byte
+			if !teamFileNameAllowed(source.FileName) || source.FileSize > maxAttachBytes-total {
+				missing = true
+				continue
+			}
+			data, err := s.readIMArtifact(call, source)
 			var file types.MessageArtifact
-			if len(output.Files) == 0 {
-				name, body := teamTextResult(question, output.Answer)
-				if len(body) == 0 || int64(len(body)) > maxAttachBytes-total {
-					missing = true
-					continue
-				}
-				data = body
-				file, err = collector.PersistDeliveredText(call, msg.SessionID, msg.ID, b.tenantID, name, data, validate)
-			} else {
-				source := output.Files[j]
-				if !teamFileNameAllowed(question, source.FileName) || source.FileSize > maxAttachBytes-total {
-					missing = true
-					continue
-				}
-				data, err = s.readIMArtifact(call, source)
-				if err == nil {
-					file, err = collector.CopyChannelArtifact(call, msg.SessionID, msg.ID, b.tenantID, source, data, validate)
-				}
+			if err == nil {
+				file, err = collector.CopyChannelArtifact(call, msg.SessionID, msg.ID, b.tenantID, source, data, validate)
 			}
 			if err != nil {
 				missing = true

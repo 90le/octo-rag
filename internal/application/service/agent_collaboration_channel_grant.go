@@ -23,6 +23,16 @@ type channelWorkerGrant struct {
 	prompts                   map[string]delegatedSkillRef
 }
 
+func (t *channelCollaborationTurn) workerForConfig(name, agentID, configJSON string) (channelWorkerGrant, bool) {
+	if t.lightweightWorker != nil && agentID == "" && configJSON != "" &&
+		(configJSON == t.lightweightWorker.ticket || configJSON == t.lightweightWorker.snapshot) {
+		if _, preset := t.workers[name]; !preset || name == "" {
+			return *t.lightweightWorker, true
+		}
+	}
+	return t.worker(name, agentID)
+}
+
 func (t *channelCollaborationTurn) worker(name, agentID string) (channelWorkerGrant, bool) {
 	if t.experts != nil {
 		v, ok := t.experts.grants.Load(name)
@@ -94,6 +104,13 @@ func channelMemberGrant(
 	ctx context.Context, cfg *types.AgentConfig, source childSource,
 	registered []string, member types.CollaborationMember,
 ) (channelWorkerGrant, error) {
+	return channelMemberGrantWithUtility(ctx, cfg, source, registered, member, "")
+}
+
+func channelMemberGrantWithUtility(
+	ctx context.Context, cfg *types.AgentConfig, source childSource,
+	registered []string, member types.CollaborationMember, utilityModelID string,
+) (channelWorkerGrant, error) {
 	if (member.AgentID != "" && member.AgentID != source.Agent.ID) ||
 		len(member.SkillNames) != 0 || !channelModelAllowed(source, member) {
 		return channelWorkerGrant{}, collaboration.ErrScope
@@ -101,6 +118,8 @@ func channelMemberGrant(
 	modelID := source.ModelID
 	if member.ModelID != "" {
 		modelID = member.ModelID
+	} else if member.Lightweight && utilityModelID != "" {
+		modelID = utilityModelID
 	}
 	var targets types.SearchTargets
 	for _, target := range cfg.SearchTargets {
@@ -120,6 +139,9 @@ func channelMemberGrant(
 		}
 	}
 	shared, _ := ctx.Value(workerSandboxKey{}).(*types.IMSandboxGrant)
+	if member.Lightweight {
+		shared = nil
+	}
 	narrowedKB := len(targets) < len(cfg.SearchTargets)
 	if narrowedKB && shared != nil {
 		_, originals := types.IMOriginalsFromContext(ctx)
@@ -158,19 +180,38 @@ func channelMemberGrant(
 		allowed = append(allowed, tools.ToolListSandboxFiles)
 		configID = shared.ConfigID
 	}
+	if member.Lightweight {
+		allowed = intersectPreservingRequestOrder(allowed, lightweightWorkerAllowedTools)
+		configID = ""
+	}
 	kbMode := "selected"
 	if len(ids) == 0 {
 		kbMode = "none"
 	}
 	off := false
+	maxIter := cfg.MaxIterations
+	reasoningEffort := cfg.ReasoningEffort
+	thinking := cfg.Thinking
+	llmCallTimeout := capDelegatedLLMStallTimeout(cfg.LLMCallTimeout, delegatedWorkerMaxLLMStallTimeout)
+	if member.Lightweight {
+		if maxIter <= 0 || maxIter > lightweightWorkerMaxIterations {
+			maxIter = lightweightWorkerMaxIterations
+		}
+		reasoningEffort = capLightweightReasoningEffort(reasoningEffort, thinking)
+		if reasoningEffort == "off" {
+			disabled := false
+			thinking = &disabled
+		}
+		llmCallTimeout = capDelegatedLLMStallTimeout(cfg.LLMCallTimeout, lightweightWorkerMaxLLMStallTimeout)
+	}
 	// Build an allowlisted view with only the admitted sandbox pin. Exclude MCP
 	// integrations, delivery handles, attachments, memory or operation grants.
 	child := types.AgentConfig{
 		SandboxConfigID: configID, AllowedTools: allowed, KnowledgeBases: ids, MCPSelectionMode: "none", MemoryEnabled: &off,
-		MaxIterations: cfg.MaxIterations, Temperature: cfg.Temperature, SystemPrompt: cfg.SystemPrompt,
-		UseCustomSystemPrompt: cfg.UseCustomSystemPrompt, Thinking: cfg.Thinking, ReasoningEffort: cfg.ReasoningEffort,
+		MaxIterations: maxIter, Temperature: cfg.Temperature, SystemPrompt: cfg.SystemPrompt,
+		UseCustomSystemPrompt: cfg.UseCustomSystemPrompt, Thinking: thinking, ReasoningEffort: reasoningEffort,
 		CitationEnabled: cfg.CitationEnabled, RetrieveKBOnlyWhenMentioned: cfg.RetrieveKBOnlyWhenMentioned,
-		LLMCallTimeout: cfg.LLMCallTimeout, MaxCompletionTokens: cfg.MaxCompletionTokens,
+		LLMCallTimeout: llmCallTimeout, MaxCompletionTokens: cfg.MaxCompletionTokens,
 		// Each worker resolves its own model window, not the parent's
 		// already resolved (possibly much smaller) context window.
 		MaxToolOutputChars:         cfg.MaxToolOutputChars,
@@ -183,10 +224,11 @@ func channelMemberGrant(
 				AgentMode: types.AgentModeSmartReasoning, ModelID: modelID, RerankModelID: source.Agent.Config.RerankModelID,
 				AccessLevel: types.AssistantAccessReadOnly, KBSelectionMode: kbMode, KnowledgeBases: ids,
 				AllowedTools: allowed, MemoryEnabled: &off, CitationEnabled: cfg.CitationEnabled,
+				Thinking: thinking, ReasoningEffort: reasoningEffort, LLMCallTimeout: llmCallTimeout,
 			},
 		},
 		Mode: types.RunModeUnattended, Access: types.AssistantAccessReadOnly,
-		Limits: &delegatedLimits{ModelID: modelID, KnowledgeBaseIDs: ids, SkillNames: []string{}},
+		Limits: &delegatedLimits{ModelID: modelID, Lightweight: member.Lightweight, KnowledgeBaseIDs: ids, SkillNames: []string{}},
 		Inherited: &inheritedAgentConfig{
 			Config: child, SandboxConfigID: configID, ToolNames: allowed, ModelID: modelID, SearchTargets: targets,
 		},

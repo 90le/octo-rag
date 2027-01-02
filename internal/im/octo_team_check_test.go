@@ -64,7 +64,7 @@ func TestOctoTeamGoalReviewIgnoresWithdrawnWorkOnly(t *testing.T) {
 		{ID: "b", RunID: "kept", Status: "succeeded"},
 	}}}
 	e := &teamEvidence{group: "turn", files: true, results: map[string]appservice.ChannelTaskOutput{
-		"kept": {RunID: "kept", Answer: "done"},
+		"kept": {RunID: "kept", Answer: "done", Files: types.MessageArtifacts{{FileName: "kept.md", ContentHash: "h1"}}},
 	}}
 	current := collaboration.GoalReview{Items: []collaboration.GoalItem{{TaskID: "b", RunID: "kept"}}}
 	e.onlyCurrent(current, false)

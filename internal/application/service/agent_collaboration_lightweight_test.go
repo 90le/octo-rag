@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -194,4 +195,83 @@ func TestLightweightWorkerFallbacksAndValidation(t *testing.T) {
 		Lightweight: true,
 	})
 	require.Error(t, err)
+}
+
+func TestChannelWorkerPreservesTenantInfoLightweightAndStallCap(t *testing.T) {
+	s, agents, _, ctx := collaborationService(t)
+	parent := teamParentScope()
+	parent.MaxIterations = 20
+	parent.LLMCallTimeout = 900
+	parent.ReasoningEffort = "high"
+
+	tenant := &types.Tenant{
+		ID: 7,
+		DefaultSettings: &types.DefaultSettings{
+			UtilityModelID: "utility-fast",
+		},
+	}
+	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	ctx = types.WithIMKnowledgeScope(ctx, []string{"kb1"})
+	ctx = withChildSource(ctx, childSource{Agent: agents.agent, ModelID: "primary-heavy"})
+	models := &multiModelLookup{
+		models: map[string]*types.Model{
+			"primary-heavy": {ID: "primary-heavy", TenantID: 7, Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive},
+			"utility-fast":  {ID: "utility-fast", TenantID: 7, Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive},
+		},
+	}
+	s.Bind(&sessionService{modelService: models})
+
+	registered := []string{
+		tools.ToolSearchKnowledge, tools.ToolWikiSearch, tools.ToolReadDocument,
+		tools.ToolReadFile, tools.ToolWriteSandboxFile, tools.ToolShellExec,
+	}
+	source, _ := childSourceFromContext(ctx)
+	stdGrant, err := channelMemberGrant(ctx, parent, source, registered, types.CollaborationMember{})
+	require.NoError(t, err)
+	var stdSaved delegatedConfig
+	require.NoError(t, json.Unmarshal([]byte(stdGrant.snapshot), &stdSaved))
+	require.Equal(t, delegatedWorkerMaxLLMStallTimeout, stdSaved.Inherited.Config.LLMCallTimeout)
+	require.False(t, stdSaved.Limits.Lightweight)
+
+	utilityID := s.resolveLightweightUtilityModel(ctx, 7, source.ModelID)
+	require.Equal(t, "utility-fast", utilityID)
+	lwGrant, err := channelMemberGrantWithUtility(ctx, parent, source, registered, types.CollaborationMember{Lightweight: true}, utilityID)
+	require.NoError(t, err)
+	var lwSaved delegatedConfig
+	require.NoError(t, json.Unmarshal([]byte(lwGrant.snapshot), &lwSaved))
+	require.True(t, lwSaved.Limits.Lightweight)
+	require.Equal(t, "utility-fast", lwSaved.modelID())
+	require.Equal(t, lightweightWorkerMaxIterations, lwSaved.Inherited.Config.MaxIterations)
+	require.Equal(t, lightweightWorkerMaxLLMStallTimeout, lwSaved.Inherited.Config.LLMCallTimeout)
+	require.Equal(t, "low", lwSaved.Inherited.Config.ReasoningEffort)
+	require.Empty(t, lwSaved.Inherited.SandboxConfigID)
+	require.NotContains(t, lwGrant.tools, tools.ToolWriteSandboxFile)
+	require.NotContains(t, lwGrant.tools, tools.ToolShellExec)
+	require.Contains(t, lwGrant.tools, tools.ToolSearchKnowledge)
+
+	// Verify workerContext carries TenantInfoContextKey so search_knowledge
+	// retriever initialization never fails with ErrTenantInfoMissing.
+	turn := &channelCollaborationTurn{
+		tenantInfo:        tenant,
+		language:          "zh-CN",
+		workers:           map[string]channelWorkerGrant{"": stdGrant},
+		lightweightWorker: &lwGrant,
+		live:              t.Context(),
+	}
+	gotLW, ok := turn.workerForConfig("mod_1", "", lwGrant.ticket)
+	require.True(t, ok)
+	require.Equal(t, lwGrant.ticket, gotLW.ticket)
+	gotStd, ok := turn.workerForConfig("mod_2", "", stdGrant.ticket)
+	require.True(t, ok)
+	require.Equal(t, stdGrant.ticket, gotStd.ticket)
+
+	binding := &collaboration.Binding{
+		Scope: collaboration.Scope{TenantID: 7, UserID: "imc:test", SessionID: "s1", ID: "g1"},
+		Child: &collaboration.Work{Member: collaboration.Member{SessionID: "child-1"}},
+	}
+	workerCtx, cancel := turn.workerContext(t.Context(), binding, []string{"kb1"})
+	defer cancel()
+	gotTenant, ok := workerCtx.Value(types.TenantInfoContextKey).(*types.Tenant)
+	require.True(t, ok)
+	require.Same(t, tenant, gotTenant)
 }
