@@ -23,6 +23,14 @@ const (
 	maxEvidenceHistory            = 1024
 	maxConsecutiveDocSearchRounds = 8
 	maxUnproductiveSearchCalls    = 10
+
+	sandboxConvergenceStage1Rounds = 24
+	sandboxConvergenceStage2Rounds = 42
+	sandboxConvergenceStage3Rounds = 65
+
+	sandboxConvergenceNotice1 = "Checkpoint: this task has spent many rounds iterating in the sandbox. Review whether the core deliverable is ready, batch independent edits or checks in parallel, and avoid lengthy trial-and-error bisecting loops."
+	sandboxConvergenceNotice2 = "Convergence reminder: this task has spent over 40 sandbox rounds. Stop micro-debugging edge cases or bisecting helper scripts; converge directly to a clean, working deliverable in /workspace/output/ and finish."
+	sandboxConvergenceNotice3 = "Final convergence reminder: wrap up immediately. Verify the primary deliverable in /workspace/output/ exists and is non-empty, deliver it, and clearly note any remaining caveat instead of continuing to iterate."
 )
 
 // Only hashes survive a round. The bounded history is rebuilt from the normal
@@ -81,12 +89,50 @@ func (e *AgentEngine) restoreProgressGuard(query string, state *types.AgentState
 	// hasn't run. Evidence for the earlier goal cannot close the new goal.
 	for _, step := range state.RoundSteps[max(0, len(state.RoundSteps)-128):] {
 		guards.progress.observe(step.ToolCalls)
+		if isSandboxMutationRound(step.ToolCalls) {
+			guards.sandboxToolRounds++
+		}
 	}
 	if steered {
 		guards.progress.verified = false
 		guards.progress.freshOnly = true
+		guards.sandboxToolRounds = 0
+		guards.convergenceStage = 0
 	}
 	return guards
+}
+
+func isSandboxMutationRound(calls []types.ToolCall) bool {
+	for _, call := range calls {
+		switch call.Name {
+		case agenttools.ToolShellExec, agenttools.ToolShellExecAsync,
+			agenttools.ToolWriteSandboxFile, agenttools.ToolEditSandboxFile:
+			return true
+		}
+	}
+	return false
+}
+
+// softConvergenceNotice emits a non-blocking transient runtime reminder when a
+// long sandbox-heavy turn crosses round milestones, helping break trial-and-error
+// debug loops without interrupting productive work or mutating the system prompt.
+func softConvergenceNotice(sandboxRounds int, stage *int) string {
+	if stage == nil {
+		return ""
+	}
+	switch {
+	case sandboxRounds >= sandboxConvergenceStage3Rounds && *stage < 3:
+		*stage = 3
+		return sandboxConvergenceNotice3
+	case sandboxRounds >= sandboxConvergenceStage2Rounds && *stage < 2:
+		*stage = 2
+		return sandboxConvergenceNotice2
+	case sandboxRounds >= sandboxConvergenceStage1Rounds && *stage < 1:
+		*stage = 1
+		return sandboxConvergenceNotice1
+	default:
+		return ""
+	}
 }
 
 type blockedActionsKey struct{}
